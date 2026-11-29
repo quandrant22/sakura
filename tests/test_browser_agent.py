@@ -1269,7 +1269,7 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
     assert a4["action"] == {"tool": "page_scroll", "args": {"direction": "bottom"}}
     assert a5["action"] == {"tool": "tabs_new", "args": {"url": url}}
 
-    # Если кнопка «Следующая страница» отключена (disabled) — сразу обновление вкладки
+    # Если кнопка «Следующая страница» отключена (disabled) — сначала один observe, затем обновление вкладки
     task2 = new_task("пройди тест")
     desk2 = Desk(task2)
     fake.solve = [solve_resp({"refs": ["f0:e12"]})]
@@ -1277,7 +1277,9 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
     asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled)))
     asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled),
                            last_result={**OK, "detail": {"questions": q}}))
+    a_wait = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
     a_reload = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
+    assert a_wait["action"]["tool"] == "page_observe"
     assert a_reload["action"] == {"tool": "tabs_new", "args": {"url": url}}
 
 

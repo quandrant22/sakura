@@ -1079,6 +1079,10 @@ async def generate_agent(contents, *, chain, system: str = "", tools=None,
                 continue
             reserved = limiter.take(model) or 0.0
             params = {k: v for k, v in filter_params(model, cfg).items() if v is not None}
+            if "thinking_config" not in params and model.startswith("gemini-3"):
+                tc = _thinking(model)
+                if tc is not None:
+                    params["thinking_config"] = tc
             started = time.monotonic()
             try:
                 response = await generate_raw(model, contents, timeout=timeout, **params)

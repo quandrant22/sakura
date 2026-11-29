@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 
 import config
@@ -257,7 +258,8 @@ async def solve(question: dict, crop: bytes | None = None, *, seconds_left=None,
     from google.genai import types as T
 
     from sakura_core.llm import agent_chain, generate_agent
-    short = seconds_left is not None and seconds_left < SHORT_LEFT_S
+    fast_mode = os.getenv("QUIZ_FAST", "0").strip().lower() in ("1", "true", "yes")
+    short = fast_mode or (seconds_left is not None and seconds_left < SHORT_LEFT_S)
     parts = []
     if crop:
         parts.append(T.Part(inline_data=T.Blob(mime_type="image/jpeg", data=crop)))

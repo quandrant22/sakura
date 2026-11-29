@@ -1293,6 +1293,10 @@ def _moodle_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solv
                     "note": "Прокручиваю страницу вниз в поисках кнопки перехода"}
     page_idxs = set(task.quiz.get("page_idxs") or ())
     has_failed = any(a.get("status") == "failed" for a in task.answers if a.get("index") in page_idxs)
+    if not has_failed and next_any is not None and task.pending.get("waited_next") != cur_url:
+        task.pending["waited_next"] = cur_url
+        return {"tool": "page_observe", "args": {},
+                "note": "Жду разблокировки кнопки перехода"}
     if not has_failed and task.pending.get("reloaded_url") != cur_url:
         task.pending["reloaded_url"] = cur_url
         if page_idxs:
