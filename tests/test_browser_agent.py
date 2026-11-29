@@ -1228,3 +1228,41 @@ def test_guard_blocks_manual_click_on_solved_quiz_option(env, fake):
     out = asyncio.run(run())
     assert out["action"]["args"]["ref"] == "f0:e99"
     assert "ЗАПРЕЩЕНО нажимать элементы вопроса" in request_text(fake.nav_requests()[-1])
+
+
+def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reloads(env, fake):
+    task = new_task("пройди тест")
+    desk = Desk(task)
+    url = "https://e.muiv.ru/mod/quiz/attempt.php?attempt=1&cmid=2&page=0"
+    q = [{"index": 1, "kind": "single", "text": "?", "ref": "f0:e10",
+          "options": [{"ref": "f0:e11", "name": "A"}, {"ref": "f0:e12", "name": "B"}]}]
+    fake.solve = [solve_resp({"refs": ["f0:e12"]})]
+    els_with_next = [element(1), element(2),
+                     element(11, role="radio", name="A"),
+                     element(12, role="radio", name="B", checked=True),
+                     element(50, name="Следующая страница")]
+    els_no_next = [element(1), element(2),
+                   element(11, role="radio", name="A"),
+                   element(12, role="radio", name="B", checked=True)]
+
+    async def run():
+        # 1. На новой странице Moodle сразу вызывается page_questions без навигатора
+        a1 = await desk.step(observation=obs(url=url, elements=els_with_next))
+        # 2. Решатель вписывает ответ
+        a2 = await desk.step(observation=obs(url=url, elements=els_with_next),
+                             last_result={**OK, "detail": {"questions": q}})
+        # 3. После заполнения сразу нажимает «Следующая страница» без вызова LLM
+        a3 = await desk.step(observation=obs(url=url, elements=els_with_next), last_result=OK)
+        return a1, a2, a3
+
+    a1, a2, a3 = asyncio.run(run())
+    assert a1["action"]["tool"] == "page_questions"
+    assert a2["action"]["tool"] == "page_fill_form"
+    assert a3["action"] == {"tool": "page_act", "args": {"ref": "f0:e50", "action": "click"}}
+    assert fake.nav_requests() == []  # навигатор вообще не вызывался!
+
+    # Если кнопка «Следующая страница» пропала: сначала скролл вниз, потом обновление вкладки
+    a4 = asyncio.run(desk.step(observation=obs(url=url, elements=els_no_next), last_result=OK))
+    a5 = asyncio.run(desk.step(observation=obs(url=url, elements=els_no_next), last_result=OK))
+    assert a4["action"] == {"tool": "page_scroll", "args": {"direction": "bottom"}}
+    assert a5["action"] == {"tool": "tabs_new", "args": {"url": url}}

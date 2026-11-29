@@ -1062,6 +1062,8 @@
   function hasMedia(box) {
     for (const m of box.querySelectorAll("img, video, audio, canvas, svg, picture, iframe, object, embed")) {
       if (!shown(m)) continue;
+      if (m.closest && m.closest(".questionflag, .editquestion, .info")) continue;
+      if (m.classList && (m.classList.contains("icon") || m.classList.contains("questionflagimage"))) continue;
       if (tagOf(m) === "audio") return true;
       const r = m.getBoundingClientRect();
       const w = Math.max(r.width, Number(m.getAttribute("width")) || 0, m.naturalWidth || 0);

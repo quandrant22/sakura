@@ -1123,6 +1123,11 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
             action = await quiz_step(task, obs, last_result)
             if not task.active:
                 return {"status": "fail", "reason": f"задача {task.state}"}
+        if action is None:
+            quiz_solved = (bool(cur_url) and task.quiz.get("url") == cur_url
+                           and bool(task.quiz.get("refs"))
+                           and not task.quiz.get("queue") and not task.quiz.get("batch"))
+            action = _moodle_fast_action(task, obs, cur_url, quiz_solved)
         hint = ""
         if action is None:
             hint = _form_hint(task, obs)
@@ -1147,9 +1152,6 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
             dead_hint = _dead_click_hint(dead)
             if dead_hint:
                 hint = (hint + " " if hint else "") + dead_hint
-            quiz_solved = (bool(cur_url) and task.quiz.get("url") == cur_url
-                           and bool(task.quiz.get("refs"))
-                           and not task.quiz.get("queue") and not task.quiz.get("batch"))
             if quiz_solved:
                 hint = (hint + " " if hint else "") + (
                     "Вопросы на этой странице уже решены и вписаны сервером — НЕ нажимай варианты ответов, "
@@ -1257,6 +1259,39 @@ def _guard_nav_click(tool: str, args: dict, dead: dict, quiz_solved: bool, quiz_
         return (f"ЗАПРЕЩЕНО нажимать элементы вопроса ({ref}) — сервер уже вписал ответы теста! "
                 f"Вызови page_act только для кнопки перехода на следующую страницу или завершения теста.")
     return ""
+
+
+def _moodle_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> dict | None:
+    """Быстрый детерминированный шаг для страниц Moodle без вызова LLM:
+    1) на новой странице /mod/quiz/attempt.php сразу вызывает page_questions;
+    2) после заполнения всех вопросов сразу жмёт «Следующая страница» (если её не видно —
+       прокручивает вниз, затем при необходимости обновляет вкладку)."""
+    if "/mod/quiz/attempt.php" not in cur_url:
+        return None
+    last_tool = task.steps[-1].get("tool") if task.steps else None
+    if task.quiz.get("url") != cur_url and last_tool != "page_questions":
+        return {"tool": "page_questions", "args": {}, "note": "Читаю вопрос со страницы"}
+    if not quiz_solved:
+        return None
+    els = [e for e in obs.get("elements") or [] if isinstance(e, dict)]
+    next_btn = next((e for e in els if e.get("enabled") is not False
+                     and " ".join(str(e.get("name") or "").lower().split())
+                     in ("следующая страница", "next page")), None)
+    if next_btn and next_btn.get("ref"):
+        return {"tool": "page_act", "args": {"ref": next_btn["ref"], "action": "click"},
+                "note": "Перехожу на следующую страницу"}
+    has_finish = any(FINISH_RE.search(str(e.get("name") or "")) for e in els)
+    if has_finish:
+        return None
+    if task.pending.get("scrolled_bottom") != cur_url:
+        task.pending["scrolled_bottom"] = cur_url
+        return {"tool": "page_scroll", "args": {"direction": "bottom"},
+                "note": "Прокручиваю страницу вниз в поисках кнопки перехода"}
+    if task.pending.get("reloaded_url") != cur_url:
+        task.pending["reloaded_url"] = cur_url
+        return {"tool": "tabs_new", "args": {"url": cur_url},
+                "note": "Обновляю страницу теста: кнопка перехода не найдена"}
+    return None
 
 
 LOOP_WINDOW = 12        # шагов, в которых ищем повторяющийся неуспех
