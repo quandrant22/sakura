@@ -352,7 +352,7 @@ async def navigate(task: bt.BrowserTask, obs: dict, hint: str = "") -> tuple[str
             build_request(task, obs, hint + extra), chain=config.BROWSER_MODEL_CHAIN,
             system=SYSTEM, tools=tools, tool_config=tool_config, max_tokens=NAV_MAX_TOKENS,
             thinking_level=config.BROWSER_NAV_THINKING or None,
-            on_event=recorder(task, "nav"))
+            on_event=recorder(task, "nav"), fast_failover=True)
         task.tokens_used += result.tokens
         parsed = parse_tool_call(result.response)
         if parsed is None:

@@ -31,8 +31,10 @@ const CONNECT_TIMEOUT_MS = 2000;
 let reconnectDelay = 3000;
 const RECONNECT_MAX = 30000;
 
-let ws        = null;
-let connected = false;
+let ws            = null;
+let connected     = false;
+let connectedPort = null;
+let isConnecting  = false;
 
 // ── WebSocket ──────────────────────────────────────────────────────
 
@@ -40,10 +42,14 @@ function connect(portIdx = 0) {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
+  if (portIdx === 0) {
+    isConnecting = true;
+  }
   if (portIdx >= PORTS.length) {
     // Ни один порт не ответил как Сакура — ждём и начинаем с начала.
     console.log("[Sakura] Агент не найден ни на одном порту из", PORTS,
                 "— повтор через", reconnectDelay, "мс");
+    isConnecting = false;
     setTimeout(() => connect(0), reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
     return;
@@ -68,6 +74,8 @@ function connect(portIdx = 0) {
     sock.onopen = sock.onclose = sock.onerror = null;
     try { sock.close(); } catch (_) {}
     if (ws === sock) ws = null;
+    connected = false;
+    connectedPort = null;
     connect(portIdx + 1);
   };
 
@@ -92,6 +100,8 @@ function connect(portIdx = 0) {
       sock.removeEventListener("message", onHello);
       sock.onmessage = handleMessages;
       connected = true;
+      connectedPort = PORTS[portIdx];
+      isConnecting = false;
       reconnectDelay = 3000;
       console.log("[Sakura] Подключено к агенту:", url,
                   "версия", msg.version || "?");
@@ -107,6 +117,7 @@ function connect(portIdx = 0) {
     if (ws !== sock) return;  // событие брошенного сокета
     const wasConnected = connected;
     connected = false;
+    connectedPort = null;
     ws = null;
     if (wasConnected) {
       console.log("[Sakura] Обрыв — реконнект через", reconnectDelay, "мс");
@@ -1075,7 +1086,26 @@ async function handleCommand(msg) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "get_status") {
-    sendResponse({ connected });
+    sendResponse({
+      connected,
+      port: connectedPort,
+      isConnecting,
+      version: chrome.runtime.getManifest().version,
+    });
+    return false;
+  }
+  if (msg.type === "reconnect") {
+    if (ws) {
+      const old = ws;
+      ws = null;
+      try { old.close(); } catch (_) {}
+    }
+    connected = false;
+    connectedPort = null;
+    reconnectDelay = 1000;
+    connect(0);
+    sendResponse({ ok: true });
+    return false;
   }
   return true;
 });

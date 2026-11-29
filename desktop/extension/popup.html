@@ -1,59 +1,261 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
-<meta charset="utf-8">
-<style>
-  body {
-    width: 220px;
-    padding: 12px 16px;
-    font-family: -apple-system, sans-serif;
-    font-size: 13px;
-    color: #e0e0e0;
-    background: #1a1a2e;
-    margin: 0;
-  }
-  .header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #ff4444;
-    flex-shrink: 0;
-  }
-  .dot.connected { background: #9a7fb5; box-shadow: 0 0 6px #9a7fb5; }
-  .title { font-weight: 600; color: #c9a7eb; }
-  .status { color: #888; font-size: 12px; }
-  .divider { border: none; border-top: 1px solid #333; margin: 8px 0; }
-  .info { color: #666; font-size: 11px; line-height: 1.5; }
-</style>
+  <meta charset="utf-8">
+  <style>
+    :root {
+      --bg: #090611;
+      --panel: rgba(22, 16, 36, 0.85);
+      --panel-border: rgba(255, 255, 255, 0.08);
+      --text: #F3F1F7;
+      --text-muted: #8E879E;
+      --pink: #FF6AE3;
+      --pink-glow: rgba(255, 106, 227, 0.35);
+      --online: #3EE5A2;
+      --online-glow: rgba(62, 229, 162, 0.4);
+      --connecting: #FFD373;
+      --connecting-glow: rgba(255, 211, 115, 0.4);
+      --offline: #FF5C5C;
+      --offline-glow: rgba(255, 92, 92, 0.35);
+      --cyan: #5CE1FF;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      width: 270px;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      font-size: 13px;
+      color: var(--text);
+      background: radial-gradient(circle at 85% 15%, rgba(255, 106, 227, 0.12) 0%, transparent 60%),
+                  radial-gradient(circle at 15% 85%, rgba(92, 225, 255, 0.08) 0%, transparent 60%),
+                  var(--bg);
+      user-select: none;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-icon {
+      font-size: 16px;
+      filter: drop-shadow(0 0 6px var(--pink-glow));
+    }
+
+    .brand-name {
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: 0.3px;
+      background: linear-gradient(135deg, #FF9EEA 0%, var(--pink) 50%, var(--cyan) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .badge-version {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--panel-border);
+      color: var(--text-muted);
+    }
+
+    /* Status Card */
+    .status-card {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+      backdrop-filter: blur(10px);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }
+
+    .dot-wrapper {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--connecting);
+      box-shadow: 0 0 8px var(--connecting-glow);
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .dot.connected {
+      background: var(--online);
+      box-shadow: 0 0 10px var(--online-glow);
+    }
+
+    .dot.connecting {
+      background: var(--connecting);
+      box-shadow: 0 0 10px var(--connecting-glow);
+      animation: pulse 1.4s infinite ease-in-out;
+    }
+
+    .dot.disconnected, .dot.error {
+      background: var(--offline);
+      box-shadow: 0 0 8px var(--offline-glow);
+    }
+
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); opacity: 0.8; }
+      50% { transform: scale(1.25); opacity: 1; }
+    }
+
+    .status-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .status-title {
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    .status-subtitle {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Capabilities list */
+    .caps-box {
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .cap-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11.5px;
+      color: #C2BED1;
+    }
+
+    .cap-bullet {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--pink);
+      box-shadow: 0 0 4px var(--pink-glow);
+    }
+
+    /* Actions */
+    .btn-reconnect {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 106, 227, 0.25);
+      background: linear-gradient(135deg, rgba(255, 106, 227, 0.12), rgba(92, 225, 255, 0.08));
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .btn-reconnect:hover {
+      background: linear-gradient(135deg, rgba(255, 106, 227, 0.22), rgba(92, 225, 255, 0.15));
+      border-color: rgba(255, 106, 227, 0.45);
+      box-shadow: 0 0 12px rgba(255, 106, 227, 0.2);
+    }
+
+    .btn-reconnect:active {
+      transform: scale(0.98);
+    }
+
+    .reconnect-icon {
+      display: inline-block;
+      transition: transform 0.5s ease;
+    }
+
+    .reconnect-icon.spin {
+      animation: spin 0.6s linear infinite;
+    }
+
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+  </style>
 </head>
 <body>
-<div class="header">
-  <div class="dot" id="dot"></div>
-  <div class="title">Сакура</div>
-</div>
-<div class="status" id="status">Подключение...</div>
-<hr class="divider">
-<div class="info">
-  Расширение управляет браузером<br>
-  по команде Сакуры через агент.
-</div>
-<script>
-  chrome.runtime.sendMessage({ type: "get_status" }, (resp) => {
-    const dot    = document.getElementById("dot");
-    const status = document.getElementById("status");
-    if (resp?.connected) {
-      dot.classList.add("connected");
-      status.textContent = "Подключено к агенту";
-    } else {
-      status.textContent = "Нет подключения";
-    }
-  });
-</script>
+  <div class="header">
+    <div class="brand">
+      <span class="brand-icon">🌸</span>
+      <span class="brand-name">Сакура</span>
+    </div>
+    <div class="badge-version" id="version-badge">v3.2.0</div>
+  </div>
+
+  <div class="status-card">
+    <div class="dot-wrapper">
+      <div class="dot connecting" id="status-dot"></div>
+    </div>
+    <div class="status-info">
+      <div class="status-title" id="status-title">Проверка связи...</div>
+      <div class="status-subtitle" id="status-subtitle">Инициализация расширения</div>
+    </div>
+  </div>
+
+  <div class="caps-box">
+    <div class="cap-item">
+      <div class="cap-bullet"></div>
+      <span>Решатель тестов (Quiz Engine)</span>
+    </div>
+    <div class="cap-item">
+      <div class="cap-bullet"></div>
+      <span>Анализ DOM-структуры и кадры</span>
+    </div>
+    <div class="cap-item">
+      <div class="cap-bullet"></div>
+      <span>Пакетное заполнение форм</span>
+    </div>
+  </div>
+
+  <button class="btn-reconnect" id="reconnect-btn" type="button">
+    <span class="reconnect-icon" id="reconnect-icon">↻</span>
+    <span>Переподключить</span>
+  </button>
+
+  <script src="popup.js"></script>
 </body>
 </html>

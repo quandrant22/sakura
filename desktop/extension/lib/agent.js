@@ -364,6 +364,22 @@
       async "agent_window.open"(a) {
         const url = safeUrl(a.url);
         if (!url) return result("error", "адрес только http(s) или about:blank");
+        if (url === "about:blank" && a.prefer_active) {
+          try {
+            let active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+            let webTab = (active || []).find((t) => t.url && /^https?:\/\//i.test(t.url));
+            if (!webTab) {
+              active = await chrome.tabs.query({ active: true });
+              const webTabs = (active || []).filter((t) => t.url && /^https?:\/\//i.test(t.url));
+              webTabs.sort((x, y) => (y.lastAccessed || 0) - (x.lastAccessed || 0));
+              webTab = webTabs[0];
+            }
+            if (webTab) {
+              return result("done", "используется текущая активная вкладка",
+                { data: { window_id: webTab.windowId, tab_id: webTab.id, extra_tabs: 0, refocused: false } });
+            }
+          } catch (_) { /* продолжаем с новым окном */ }
+        }
         let prev = null;
         try { prev = await chrome.windows.getLastFocused(); } catch (_) { prev = null; }
         // Отдельное окно агента без фокуса: пользователь продолжает работать в своём.

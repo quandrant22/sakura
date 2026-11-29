@@ -242,7 +242,8 @@ class BrowserAgent:
         return _normalize(r)
 
     async def _open_window(self, t: _Task) -> None:
-        r = await self._call(t, "agent_window.open", {"url": t.start_url or "about:blank"}, 20)
+        args = {"url": t.start_url} if t.start_url else {"url": "about:blank", "prefer_active": True}
+        r = await self._call(t, "agent_window.open", args, 20)
         if r["ok"]:
             t.window_id, t.tab_id = r["data"]["window_id"], r["data"]["tab_id"]
             t.last_result = None

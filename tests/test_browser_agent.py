@@ -853,6 +853,7 @@ def test_navigator_minimal_thinking_solver_default(env, fake, monkeypatch):
     task = new_task()
     asyncio.run(Desk(task).step())
     assert fake.calls[-1][1]["thinking_level"] == "minimal"
+    assert fake.calls[-1][1]["fast_failover"] is True
     monkeypatch.setattr(config, "BROWSER_NAV_THINKING", "")
     asyncio.run(Desk(new_task()).step())
     assert fake.calls[-1][1]["thinking_level"] is None
