@@ -1288,3 +1288,22 @@ def test_agent_chain_allows_gemini_fallback_when_enabled(monkeypatch):
         "gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-3.1-flash-lite")
     monkeypatch.setenv("BROWSER_ALLOW_GEMINI", "0")
     assert llm.agent_chain(config.QUIZ_MODEL_CHAIN, "QUIZ_MODEL_CHAIN") == config.QUIZ_MODEL_CHAIN
+
+
+def test_match_rows_with_row_ref_and_vyberite_placeholder():
+    q = {
+        "index": 11,
+        "kind": "match",
+        "text": "Сопоставьте факторы",
+        "ref": "f0:e10",
+        "rows": [{"row_ref": "f0:e11", "text": "Парольная фраза"},
+                 {"row_ref": "f0:e12", "text": "USB ключ"}],
+        "options": [{"name": "Выберите..."}, {"name": "Знание"}, {"name": "Владение"}],
+    }
+    rows, texts = qs.pair_parts(q)
+    assert rows == [{"ref": "f0:e11", "name": "Парольная фраза"},
+                    {"ref": "f0:e12", "name": "USB ключ"}]
+    assert texts == ["Знание", "Владение"]
+    ans = qs.validate(q, {"pairs": [{"row_ref": "f0:e11", "option_text": "Знание"},
+                                    {"row_ref": "f0:e12", "option_text": "Владение"}]})
+    assert ans["pairs"][0]["row_ref"] == "f0:e11"

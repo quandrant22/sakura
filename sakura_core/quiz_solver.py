@@ -96,19 +96,22 @@ def pair_parts(question: dict) -> tuple[list[dict], list[str]] | None:
     kind = kind_of(question)
     if kind not in ("match", "order"):
         return None
-    rows = [r for r in question.get("rows") or [] if isinstance(r, dict) and r.get("ref")]
+    rows = [r for r in question.get("rows") or []
+            if isinstance(r, dict) and (r.get("ref") or r.get("row_ref"))]
     if rows:
         texts = [_label(o) for o in question.get("options") or [] if isinstance(o, dict)]
         texts += [str(c).strip() for c in question.get("choices") or []]
     elif question.get("choices"):
-        rows = [o for o in question.get("options") or [] if isinstance(o, dict) and o.get("ref")]
+        rows = [o for o in question.get("options") or []
+                if isinstance(o, dict) and (o.get("ref") or o.get("row_ref"))]
         texts = [str(c).strip() for c in question.get("choices") or []]
     elif kind == "match":
         return [], []                       # match без строк — решать нечем
     else:
         return None
-    texts = list(dict.fromkeys(t for t in texts if t))
-    return [{"ref": r["ref"], "name": _label(r)} for r in rows], texts
+    texts = [t for t in dict.fromkeys(t for t in texts if t)
+             if not re.match(r"^(выбрать|выберите|choose)(?:\.\.\.|…)?$", t, re.I)]
+    return [{"ref": r.get("ref") or r.get("row_ref"), "name": _label(r)} for r in rows], texts
 
 
 def needs_crop(question: dict) -> bool:

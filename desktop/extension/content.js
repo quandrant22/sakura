@@ -1097,9 +1097,9 @@
     }
     return cut(t, 150) || nameOf(sel);
   }
-  // Варианты списка без заглушки «Выбрать...».
+  // Варианты списка без заглушки «Выбрать...» / «Выберите...».
   function choiceTexts(sel) {
-    return Array.from(sel.options).map((o) => cut(textOf(o), 80)).filter((t) => t && !/^(выбрать|choose)/i.test(t));
+    return Array.from(sel.options).map((o) => cut(textOf(o), 80)).filter((t) => t && !/^(выбрать|выберите|choose)/i.test(t));
   }
   // Списки номеров 1…n в каждой строке — это порядок, а не сопоставление.
   function numberedRows(selects) {
