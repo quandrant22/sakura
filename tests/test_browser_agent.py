@@ -1158,3 +1158,73 @@ def test_retry_asks_answer_only_and_first_temperature_from_config(monkeypatch):
     assert calls[0][1]["temperature"] == 0.3 and '"reasoning"' in calls[0][0]
     assert '"reasoning"' not in calls[1][0] and "Без рассуждений" in calls[1][0]
     assert [d["ok"] for k, d in events if k == "attempt"] == [False, True]
+
+
+def test_nav_frames_disabled_skips_auto_frames_unless_explicit_shot(env, fake, monkeypatch):
+    monkeypatch.setattr(config, "BROWSER_NAV_FRAMES", False, raising=False)
+    task = new_task()
+    task.last_url = "https://quiz.example/page1"
+    desk = Desk(task)
+    # 1. Сменился URL и пришёл автоскрин: need_shot не просит page_shot, в nav кадры не уходят
+    fake.nav = [fc("page_scroll", direction="down", note="листаю"),
+                fc("page_shot", note="хочу кадр"),
+                fc("page_act", ref="f0:e1", action="click", note="жму")]
+    asyncio.run(desk.step(observation=obs(url="https://quiz.example/page2"), frames=[frame()]))
+    assert images(fake.nav_requests()[-1]) == 0
+    # 2. Навигатор сам вызвал page_shot → следующий шаг получит явный кадр
+    out = asyncio.run(desk.step(observation=obs(url="https://quiz.example/page2"), last_result=OK))
+    assert out["action"]["tool"] == "page_shot"
+    asyncio.run(desk.step(observation=obs(url="https://quiz.example/page2"), last_result=OK, frames=[frame()]))
+    assert images(fake.nav_requests()[-1]) == 1
+
+
+def test_dead_click_guard_stops_repeating_click_on_same_url(env, fake):
+    task = new_task()
+    desk = Desk(task)
+    bad = fc("page_act", ref="f0:e6", action="click", note="жму Вопрос 6")
+    good = fc("page_act", ref="f0:e9", action="click", note="жму Далее")
+    fake.nav = [bad, bad, bad, bad, good]
+    page = obs(url="https://quiz.example/attempt?page=4",
+               elements=[element(1), element(2), element(3),
+                         element(6, name="Вопрос 6"), element(9, name="Следующая страница")])
+
+    async def run():
+        await desk.step(observation=page)
+        await desk.step(observation=page, last_result=OK)
+        await desk.step(observation=page, last_result=OK)
+        return await desk.step(observation=page, last_result=OK)
+
+    out = asyncio.run(run())
+    # На 4-м шаге bad отклонён, переспрошен и выбран good ("Следующая страница")
+    assert out["action"]["args"]["ref"] == "f0:e9"
+    assert "не меняет страницу" in request_text(fake.nav_requests()[-1])
+
+
+def test_guard_blocks_manual_click_on_solved_quiz_option(env, fake):
+    task = new_task()
+    desk = Desk(task)
+    q = [{"index": 4, "kind": "single", "text": "Битность?", "ref": "f0:e10",
+          "options": [{"ref": "f0:e11", "name": "8"}, {"ref": "f0:e12", "name": "16"}]}]
+    fake.nav = [fc("page_questions", note="вопросы"),
+                fc("page_act", ref="f0:e12", action="click", note="кликну 16"),
+                fc("page_act", ref="f0:e99", action="click", note="Следующая страница")]
+    fake.solve = [solve_resp({"refs": ["f0:e12"]})]
+    els = [element(1), element(2),
+           element(11, role="radio", name="8"),
+           element(12, role="radio", name="16"),
+           element(99, name="Следующая страница")]
+    q_obs = obs(url="https://quiz.example/q4", elements=els)
+    q_obs_filled = obs(url="https://quiz.example/q4",
+                       elements=[element(1), element(2),
+                                 element(11, role="radio", name="8"),
+                                 element(12, role="radio", name="16", checked=True),
+                                 element(99, name="Следующая страница")])
+
+    async def run():
+        await desk.step(observation=q_obs)
+        await desk.step(observation=q_obs, last_result={**OK, "detail": {"questions": q}})
+        return await desk.step(observation=q_obs_filled, last_result=OK)
+
+    out = asyncio.run(run())
+    assert out["action"]["args"]["ref"] == "f0:e99"
+    assert "ЗАПРЕЩЕНО нажимать элементы вопроса" in request_text(fake.nav_requests()[-1])

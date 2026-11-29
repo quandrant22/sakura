@@ -32,6 +32,7 @@ import binascii
 import json
 import logging
 import math
+import os
 import re
 import time
 
@@ -315,6 +316,13 @@ def render_quiz(task: bt.BrowserTask) -> str:
     return "Тест: " + "; ".join(f"вопрос {i} ({kinds[i]}): {status[i]}" for i in sorted(kinds))
 
 
+def _nav_frames_enabled() -> bool:
+    val = getattr(config, "BROWSER_NAV_FRAMES", None)
+    if val is not None:
+        return bool(val)
+    return os.getenv("BROWSER_NAV_FRAMES", "1").strip().lower() in ("1", "true", "yes")
+
+
 def build_request(task: bt.BrowserTask, obs: dict, hint: str = "") -> list:
     """Части запроса навигатора: цель, сводка, журнал, тест, кадры, снимок."""
     from google.genai import types as T
@@ -330,7 +338,11 @@ def build_request(task: bt.BrowserTask, obs: dict, hint: str = "") -> list:
         head.append(f"Сервер: {hint}")
     head.append(f"Сейчас шаг {task.step}{left}. Вызови один инструмент.")
     parts = [T.Part(text="\n".join(head))]
+    send_frames = _nav_frames_enabled()
+    explicit_shot = bool(task.steps and task.steps[-1].get("tool") == "page_shot")
     for f in task.frames:
+        if not send_frames and not (explicit_shot and f.step == task.step):
+            continue
         what = "вкладка" if f.kind == "page" else f"вопрос {f.q_index}"
         parts.append(T.Part(text=f"Кадр шага {f.step} ({what}):"))
         parts.append(T.Part(inline_data=T.Blob(mime_type=f.mime, data=f.data)))
@@ -407,6 +419,12 @@ def need_shot(task: bt.BrowserTask, obs: dict, frames: list) -> str | None:
         return None
     if task.steps and task.steps[-1]["tool"] == "page_shot":
         return None                       # кадр уже просили — не зацикливаться
+    if not _nav_frames_enabled():
+        if len(obs.get("elements") or []) < 5:
+            return "мало элементов"
+        if obs.get("has_canvas") or obs.get("has_video") or obs.get("cross_origin_frames"):
+            return "canvas/видео/чужие фреймы"
+        return None
     if task.last_url and obs.get("url") and obs.get("url") != task.last_url:
         return "сменился адрес"
     if task.stale_streak >= 2:
@@ -1095,6 +1113,8 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
     if obs.get("captcha_detected"):
         return await _pause(task, "captcha", "Реши капчу в окне агента и скажи «готово»")
     last_result = data.get("last_result")
+    cur_url = str(obs.get("url") or "")
+    dead = _update_dead_clicks(task, cur_url, has_form_errors=bool(form_errors(obs)))
     try:
         action, confirmed = None, False
         if task.held_action and task.pending.pop("confirmed", False):
@@ -1124,12 +1144,32 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
                     f"{tool_} уже {n_} раз за последние шаги вернул {st_}. Не повторяй его так же: "
                     f"смени подход (page_observe, page_shot, другой ref), пропусти этот "
                     f"вопрос или поле, либо заверши задачу (done/fail).")
+            dead_hint = _dead_click_hint(dead)
+            if dead_hint:
+                hint = (hint + " " if hint else "") + dead_hint
+            quiz_solved = (bool(cur_url) and task.quiz.get("url") == cur_url
+                           and bool(task.quiz.get("refs"))
+                           and not task.quiz.get("queue") and not task.quiz.get("batch"))
+            if quiz_solved:
+                hint = (hint + " " if hint else "") + (
+                    "Вопросы на этой странице уже решены и вписаны сервером — НЕ нажимай варианты ответов, "
+                    "сразу жми кнопку перехода («Следующая страница», «Далее» или «Закончить попытку»).")
             every = config.BROWSER_SUMMARIZE_EVERY
             if every and task.step % every == 0:
                 await summarize(task)
             tool, args, note = await navigate(task, obs, hint)
             if not task.active:
                 return {"status": "fail", "reason": f"задача {task.state}"}
+            reject = _guard_nav_click(tool, args, dead, quiz_solved, task.quiz.get("refs") or set())
+            if reject:
+                tool, args, note = await navigate(task, obs, (hint + " " if hint else "") + reject)
+                if not task.active:
+                    return {"status": "fail", "reason": f"задача {task.state}"}
+                if tool == "page_act" and args.get("action") == "click":
+                    bad_ref = str(args.get("ref") or "")
+                    if dead["counts"].get(bad_ref, 0) >= 4:
+                        bad_name = dead["names"].get(bad_ref, bad_ref)
+                        return await _terminal(task, "fail", f"зациклилась: клик по «{bad_name}» не меняет страницу")
             action = {"tool": tool, "args": args, "note": note}
             if tool in ("done", "fail"):
                 text = str(args.get("summary" if tool == "done" else "reason") or note)[:500]
@@ -1166,11 +1206,57 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
         return {"status": "wait", "retry_after": LLM_FAIL_WAIT_S}
     if action["tool"] == "page_questions":
         task.pending["await"] = "questions"
+    if action["tool"] == "page_act":
+        act_ref = str(action["args"].get("ref") or "")
+        el_name = str((_elements(obs).get(act_ref) or {}).get("name") or act_ref)[:60]
+        task.pending["last_act"] = {"url": cur_url, "ref": act_ref,
+                                    "action": action["args"].get("action"), "name": el_name}
+    else:
+        task.pending.pop("last_act", None)
     if submits(action["tool"], action["args"], obs):
         task.pending["submitted"] = obs.get("url") or "?"
     task.record(action["tool"], action.get("note") or "—")
     task.last_url = obs.get("url") or task.last_url
     return {"action": {"tool": action["tool"], "args": action["args"]}}
+
+
+def _update_dead_clicks(task: bt.BrowserTask, cur_url: str, *, has_form_errors: bool = False) -> dict:
+    """Считает клики на одном и том же URL, которые не сменили страницу."""
+    last_act = task.pending.pop("last_act", None)
+    dead = task.pending.get("dead_clicks")
+    if not isinstance(dead, dict) or dead.get("url") != cur_url:
+        dead = {"url": cur_url, "counts": {}, "names": {}}
+        task.pending["dead_clicks"] = dead
+    if (not has_form_errors and last_act and cur_url and last_act.get("url") == cur_url
+            and last_act.get("action") == "click"):
+        ref = last_act.get("ref") or ""
+        if ref:
+            dead["counts"][ref] = dead["counts"].get(ref, 0) + 1
+            dead["names"][ref] = last_act.get("name") or ref
+    return dead
+
+
+def _dead_click_hint(dead: dict) -> str:
+    bad = [(ref, cnt) for ref, cnt in (dead.get("counts") or {}).items() if cnt >= 2]
+    if not bad:
+        return ""
+    parts = [f"«{dead['names'].get(ref, ref)}» ({ref}, {cnt}×)" for ref, cnt in bad[:3]]
+    return ("Клик по " + ", ".join(parts) + " не меняет страницу — НЕ нажимай повторно! "
+            "Используй кнопку «Следующая страница», «Далее», «Закончить попытку» или page_scroll.")
+
+
+def _guard_nav_click(tool: str, args: dict, dead: dict, quiz_solved: bool, quiz_refs: set) -> str:
+    if tool != "page_act" or args.get("action") != "click":
+        return ""
+    ref = str(args.get("ref") or "")
+    if dead.get("counts", {}).get(ref, 0) >= 3:
+        name = dead.get("names", {}).get(ref, ref)
+        return (f"ЗАПРЕЩЕНО нажимать «{name}» ({ref}) — страница от него не меняется. "
+                f"Выбери ДРУГОЙ элемент («Следующая страница», «Закончить попытку») или вызови fail.")
+    if quiz_solved and ref in quiz_refs:
+        return (f"ЗАПРЕЩЕНО нажимать элементы вопроса ({ref}) — сервер уже вписал ответы теста! "
+                f"Вызови page_act только для кнопки перехода на следующую страницу или завершения теста.")
+    return ""
 
 
 LOOP_WINDOW = 12        # шагов, в которых ищем повторяющийся неуспех
