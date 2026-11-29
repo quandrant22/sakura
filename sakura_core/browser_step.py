@@ -56,8 +56,8 @@ SUMMARY_MAX = 1500
 NAV_MAX_TOKENS = 2048
 FORM_RETRIES = 3
 FILL_ATTEMPTS = 2
-LLM_FAILS_MAX = 3
-LLM_FAIL_WAIT_S = 15
+LLM_FAILS_MAX = 5
+LLM_FAIL_WAIT_S = 10
 PROGRESS_EVERY_S = 10.0
 
 SUBMIT_RE = re.compile(r"отправ|submit|войти|вход|sign\s*in|log\s*in|подтверд|оплат|pay|"
@@ -355,13 +355,14 @@ def build_request(task: bt.BrowserTask, obs: dict, hint: str = "") -> list:
 
 async def navigate(task: bt.BrowserTask, obs: dict, hint: str = "") -> tuple[str, dict, str]:
     """Один инструмент от навигатора. Нет note — один повтор, затем «—»."""
-    from sakura_core.llm import AgentLLMError, generate_agent
+    from sakura_core.llm import AgentLLMError, agent_chain, generate_agent
     tools, tool_config = _tools()
     extra = ""
     got = None
     for attempt in (1, 2):
         result = await generate_agent(
-            build_request(task, obs, hint + extra), chain=config.BROWSER_MODEL_CHAIN,
+            build_request(task, obs, hint + extra),
+            chain=agent_chain(config.BROWSER_MODEL_CHAIN, "BROWSER_MODEL_CHAIN"),
             system=SYSTEM, tools=tools, tool_config=tool_config, max_tokens=NAV_MAX_TOKENS,
             thinking_level=config.BROWSER_NAV_THINKING or None,
             on_event=recorder(task, "nav"), fast_failover=True)
@@ -383,16 +384,17 @@ async def navigate(task: bt.BrowserTask, obs: dict, hint: str = "") -> tuple[str
 async def summarize(task: bt.BrowserTask) -> None:
     from google.genai import types as T
 
-    from sakura_core.llm import generate_agent
+    from sakura_core.llm import agent_chain, generate_agent
     journal = task.journal()
     if not journal:
         return
     prompt = SUMMARY_PROMPT.format(goal=task.goal, summary=task.summary or "—",
                                    journal=render_journal(task))
-    result = await generate_agent([T.Part(text=prompt)], chain=config.BROWSER_MODEL_CHAIN,
+    result = await generate_agent([T.Part(text=prompt)],
+                                  chain=agent_chain(config.BROWSER_MODEL_CHAIN, "BROWSER_MODEL_CHAIN"),
                                   max_tokens=1024,
                                   thinking_level=config.BROWSER_NAV_THINKING or None,
-                                  on_event=recorder(task, "nav"))
+                                  on_event=recorder(task, "nav"), fast_failover=True)
     task.tokens_used += result.tokens
     text = ""
     try:
@@ -1289,9 +1291,10 @@ def _moodle_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solv
             task.pending["scrolled_bottom"] = cur_url
             return {"tool": "page_scroll", "args": {"direction": "bottom"},
                     "note": "Прокручиваю страницу вниз в поисках кнопки перехода"}
-    if task.pending.get("reloaded_url") != cur_url:
+    page_idxs = set(task.quiz.get("page_idxs") or ())
+    has_failed = any(a.get("status") == "failed" for a in task.answers if a.get("index") in page_idxs)
+    if not has_failed and task.pending.get("reloaded_url") != cur_url:
         task.pending["reloaded_url"] = cur_url
-        page_idxs = set(task.quiz.get("page_idxs") or ())
         if page_idxs:
             task.answers = [a for a in task.answers if a.get("index") not in page_idxs]
         task.quiz.pop("url", None)

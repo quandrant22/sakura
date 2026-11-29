@@ -1279,3 +1279,12 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
                            last_result={**OK, "detail": {"questions": q}}))
     a_reload = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
     assert a_reload["action"] == {"tool": "tabs_new", "args": {"url": url}}
+
+
+def test_agent_chain_allows_gemini_fallback_when_enabled(monkeypatch):
+    monkeypatch.setenv("BROWSER_ALLOW_GEMINI", "1")
+    monkeypatch.setenv("QUIZ_MODEL_CHAIN", "gemma-4-26b-a4b-it,gemma-4-31b-it,gemini-3.1-flash-lite")
+    assert llm.agent_chain(config.QUIZ_MODEL_CHAIN, "QUIZ_MODEL_CHAIN") == (
+        "gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("BROWSER_ALLOW_GEMINI", "0")
+    assert llm.agent_chain(config.QUIZ_MODEL_CHAIN, "QUIZ_MODEL_CHAIN") == config.QUIZ_MODEL_CHAIN

@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -347,17 +348,47 @@ def _gemma_thinking(tc):
 # ── Клиент ───────────────────────────────────────────────────────────────
 
 
-def get_client(api_key: str):
-    """Клиент на ключ, закэшированный на процесс."""
+def get_client(api_key: str, *, api_version: Optional[str] = None):
+    """Клиент на ключ (и api_version при необходимости), закэшированный на процесс."""
     global _created
-    client = _clients.get(api_key)
+    cache_key: object = (api_key, api_version) if api_version else api_key
+    client = _clients.get(cache_key)
     if client is None:
         from google import genai
-        client = genai.Client(api_key=api_key)
-        _clients[api_key] = client
+        kwargs = {"http_options": {"api_version": api_version}} if api_version else {}
+        client = genai.Client(api_key=api_key, **kwargs)
+        _clients[cache_key] = client
         _created += 1
         log.debug("[llm] создан genai.Client (ключ …%s)", api_key[-6:])
     return client
+
+
+def drop_client(api_key: str, *, api_version: Optional[str] = None) -> None:
+    """Удалить клиент из кэша процесса (для пересоздания/ротации)."""
+    cache_key: object = (api_key, api_version) if api_version else api_key
+    _clients.pop(cache_key, None)
+
+
+async def close_clients() -> None:
+    """Асинхронно закрыть все закэшированные клиенты Gemini API."""
+    clients = list(_clients.values())
+    _clients.clear()
+    for client in clients:
+        aio = getattr(client, "aio", None)
+        aclose = getattr(aio, "aclose", None) if aio is not None else None
+        if callable(aclose):
+            try:
+                res = aclose()
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as err:
+                log.debug("[llm] aio.aclose failed: %s", type(err).__name__)
+        close = getattr(client, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as err:
+                log.debug("[llm] client.close failed: %s", type(err).__name__)
 
 
 def created_count() -> int:
@@ -375,6 +406,93 @@ def pick_key(api_key: Optional[str] = None) -> str:
     return keys[0]
 
 
+def _build_generate_config(
+    model_name: str,
+    *,
+    system: str = "",
+    max_tokens: int = 512,
+    temperature: float = 0.85,
+    safety: bool = True,
+    thinking: bool = True,
+    response_mime_type: Optional[str] = None,
+    response_schema=None,
+    audience: str = "master",
+):
+    from google.genai import types as _t
+
+    cfg_kwargs = dict(
+        system_instruction=system or None,
+        max_output_tokens=max_tokens,
+        temperature=temperature,
+    )
+    if safety:
+        cfg_kwargs["safety_settings"] = _safety_settings(audience)
+    if thinking:
+        tc = _thinking(model_name)
+        if tc is not None:
+            cfg_kwargs["thinking_config"] = tc
+    if response_mime_type:
+        cfg_kwargs["response_mime_type"] = response_mime_type
+    if response_schema is not None:
+        cfg_kwargs["response_schema"] = response_schema
+    return _t.GenerateContentConfig(**filter_params(model_name, cfg_kwargs))
+
+
+def _gemma_limiter(model_name: str):
+    if not (model_name or "").lower().startswith("gemma-"):
+        return None
+    try:
+        from sakura_core import rate_limiter
+        return rate_limiter.get()
+    except Exception:
+        return None
+
+
+def _try_take_gemma(limiter, model_name: str, has_fallback: bool) -> tuple[bool, float]:
+    """Проверить квоту Gemma. (True, reserved) — можно вызывать, (False, 0.0) — skip."""
+    if limiter is None:
+        return True, 0.0
+    if has_fallback and (
+        limiter.exhausted_until(model_name) is not None or limiter.wait(model_name) > 0
+    ):
+        log.info("[llm] gemma quota busy/exhausted for %s — fast skip to fallback", model_name)
+        return False, 0.0
+    return True, float(limiter.take(model_name) or 0.0)
+
+
+def _finish_gemma(
+    limiter, model_name: str, reserved: float, *,
+    ok: bool, error: Exception | None = None, tokens: int = 0,
+) -> None:
+    if limiter is None:
+        return
+    if ok:
+        limiter.on_success(model_name)
+        limiter.on_tokens(model_name, tokens or int(reserved), reserved)
+        return
+    limiter.on_tokens(model_name, 0, reserved)
+    if error is None:
+        return
+    if _error_kind(error) == "rate_limit":
+        limiter.on_429(model_name, retry_delay(error), quota_per_day(error))
+    elif _server_error(error):
+        limiter.on_server_error(model_name)
+
+
+def _mark_key_used_safe(api_key: str) -> None:
+    try:
+        config.mark_key_used(api_key)
+    except Exception as err:
+        log.debug("[llm] mark_key_used failed: %s", type(err).__name__)
+
+
+def _mark_key_rl_safe(api_key: str) -> None:
+    try:
+        config.mark_key_rate_limited(api_key)
+    except Exception as err:
+        log.debug("[llm] mark_key_rate_limited failed: %s", type(err).__name__)
+
+
 async def generate(contents, *, system: str = "", model: Optional[str] = None,
                    max_tokens: int = 512, temperature: float = 0.85,
                    timeout: float = DEFAULT_TIMEOUT_S,
@@ -383,7 +501,7 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                    response_mime_type: Optional[str] = None,
                    response_schema=None,
                    chain=None, audience: str = "master") -> str:
-    """Generate with bounded retries and a single request-wide time budget."""
+    """Generate with bounded retries, native client.aio transport and a single time budget."""
     models = _models_to_try(model, chain, contents)
     chain_path = _chain_path(chain, contents)
     started = time.monotonic()
@@ -401,7 +519,7 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
         tried_keys: set[str] = set()
         transient_retries = 0
         has_fallback = model_index < len(models) - 1
-        # Срок этой модели: у не последней — доля бюджета, у последней — весь остаток.
+        limiter = _gemma_limiter(model_name)
         model_deadline = started + timeout
         if has_fallback:
             model_deadline = min(model_deadline,
@@ -410,55 +528,54 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
             remaining = model_deadline - time.monotonic()
             if remaining <= 0:
                 break
+            can_run, reserved = _try_take_gemma(limiter, model_name, has_fallback)
+            if not can_run:
+                break
             attempt_started = time.monotonic()
             try:
-                client = await asyncio.wait_for(
-                    asyncio.to_thread(get_client, current_key), timeout=remaining,
+                client = get_client(current_key)
+                cfg = _build_generate_config(
+                    model_name, system=system, max_tokens=max_tokens,
+                    temperature=temperature, safety=safety, thinking=thinking,
+                    response_mime_type=response_mime_type,
+                    response_schema=response_schema, audience=audience,
                 )
-                remaining = model_deadline - time.monotonic()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError()
-
-                def _invoke(m=model_name, c=client):
-                    from google.genai import types as _t
-
-                    cfg_kwargs = dict(
-                        system_instruction=system or None,
-                        max_output_tokens=max_tokens,
-                        temperature=temperature,
+                aio_models = getattr(getattr(client, "aio", None), "models", None)
+                if aio_models is not None:
+                    response = await asyncio.wait_for(
+                        aio_models.generate_content(
+                            model=model_name, contents=contents, config=cfg,
+                        ),
+                        timeout=remaining,
                     )
-                    if safety:
-                        cfg_kwargs["safety_settings"] = _safety_settings(audience)
-                    if thinking:
-                        tc = _thinking(m)
-                        if tc is not None:
-                            cfg_kwargs["thinking_config"] = tc
-                    if response_mime_type:
-                        cfg_kwargs["response_mime_type"] = response_mime_type
-                    if response_schema is not None:
-                        cfg_kwargs["response_schema"] = response_schema
-                    return c.models.generate_content(
-                        model=m,
-                        contents=contents,
-                        config=_t.GenerateContentConfig(**filter_params(m, cfg_kwargs)),
+                else:
+                    response = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            client.models.generate_content,
+                            model=model_name, contents=contents, config=cfg,
+                        ),
+                        timeout=remaining,
                     )
-
-                response = await asyncio.wait_for(asyncio.to_thread(
-                    _invoke,
-                ), timeout=remaining)
+                usage = getattr(response, "usage_metadata", None)
+                tokens = int(getattr(usage, "total_token_count", 0) or 0)
                 text = (response.text or "").strip()
                 if not text:
                     raise _EmptyResponseError("model returned empty text")
+                _finish_gemma(limiter, model_name, reserved, ok=True, tokens=tokens)
+                _mark_key_used_safe(current_key)
                 log.info(
                     "[llm] success model=%s chain=%s elapsed=%.2fs",
                     model_name, chain_path, time.monotonic() - started,
                 )
                 return text
             except Exception as error:
+                _finish_gemma(limiter, model_name, reserved, ok=False, error=error)
                 elapsed = time.monotonic() - attempt_started
                 _log_attempt_failure(model_name, current_key, error, elapsed)
                 kind = _error_kind(error)
                 if kind == "rate_limit":
+                    if not has_fallback:
+                        _mark_key_rl_safe(current_key)
                     tried_keys.add(current_key)
                     next_key = _next_key_after_limit(current_key, tried_keys, model_name, error)
                     if next_key:
@@ -466,7 +583,6 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                         transient_retries = 0
                         continue
                 elif _error_code(error) == "TIMEOUT" and has_fallback:
-                    # Модель зависла — повтор на ней же только съест остаток; к запасной.
                     if not api_key:
                         _cool_after_failure(current_key, model_name)
                     break
@@ -490,58 +606,80 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                         api_key: Optional[str] = None,
                         safety: bool = True, thinking: bool = True,
                         chain=None, audience: str = "master") -> AsyncIterator[str]:
-    """Stream incrementally, retrying only before the first emitted token."""
-    loop = asyncio.get_running_loop()
-    import threading
+    """Stream incrementally via native client.aio, cancelling cleanly without zombie threads."""
+    _SENTINEL = object()
 
     async def _one_stream(client, model_name: str, deadline: float):
-        queue: asyncio.Queue = asyncio.Queue()
-
-        def _enqueue(item) -> None:
-            try:
-                loop.call_soon_threadsafe(queue.put_nowait, item)
-            except RuntimeError:
-                pass
-
-        def _produce() -> None:
-            try:
-                from google.genai import types as _t
-
-                cfg_kwargs = dict(
-                    system_instruction=system or None,
-                    max_output_tokens=max_tokens,
-                    temperature=temperature,
-                )
-                if safety:
-                    cfg_kwargs["safety_settings"] = _safety_settings(audience)
-                if thinking:
-                    tc = _thinking(model_name)
-                    if tc is not None:
-                        cfg_kwargs["thinking_config"] = tc
-                for chunk in client.models.generate_content_stream(
-                    model=model_name,
-                    contents=contents,
-                    config=_t.GenerateContentConfig(**filter_params(model_name, cfg_kwargs)),
-                ):
-                    text = getattr(chunk, "text", None)
-                    if text:
-                        _enqueue(text)
-            except Exception as error:
-                _enqueue(error)
-            finally:
-                _enqueue(None)
-
-        threading.Thread(target=_produce, daemon=True).start()
-        while True:
+        cfg = _build_generate_config(
+            model_name, system=system, max_tokens=max_tokens,
+            temperature=temperature, safety=safety, thinking=thinking,
+            audience=audience,
+        )
+        aio_models = getattr(getattr(client, "aio", None), "models", None)
+        if aio_models is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise asyncio.TimeoutError()
-            item = await asyncio.wait_for(queue.get(), timeout=remaining)
-            if item is None:
+            stream_call = aio_models.generate_content_stream(
+                model=model_name, contents=contents, config=cfg,
+            )
+            stream = (
+                await asyncio.wait_for(stream_call, timeout=remaining)
+                if inspect.isawaitable(stream_call) else stream_call
+            )
+            if hasattr(stream, "__aiter__"):
+                it = stream.__aiter__()
+                try:
+                    while True:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            raise asyncio.TimeoutError()
+                        try:
+                            chunk = await asyncio.wait_for(it.__anext__(), timeout=rem)
+                        except StopAsyncIteration:
+                            return
+                        yield chunk
+                finally:
+                    aclose = getattr(stream, "aclose", None)
+                    if callable(aclose):
+                        try:
+                            res = aclose()
+                            if inspect.isawaitable(res):
+                                await res
+                        except Exception:
+                            pass
                 return
-            if isinstance(item, Exception):
-                raise item
-            yield item
+            sync_iter = iter(stream)
+        else:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError()
+            sync_iter = iter(await asyncio.wait_for(
+                asyncio.to_thread(
+                    client.models.generate_content_stream,
+                    model=model_name, contents=contents, config=cfg,
+                ),
+                timeout=remaining,
+            ))
+        try:
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise asyncio.TimeoutError()
+                chunk = await asyncio.wait_for(
+                    asyncio.to_thread(next, sync_iter, _SENTINEL),
+                    timeout=rem,
+                )
+                if chunk is _SENTINEL:
+                    return
+                yield chunk
+        finally:
+            close_fn = getattr(sync_iter, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
 
     models = _models_to_try(model, chain, contents)
     chain_path = _chain_path(chain, contents)
@@ -561,33 +699,52 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
         tried_keys: set[str] = set()
         transient_retries = 0
         has_fallback = model_index < len(models) - 1
+        limiter = _gemma_limiter(model_name)
         while current_key:
             remaining = timeout - (time.monotonic() - started)
             if remaining <= 0:
                 return
+            can_run, reserved = _try_take_gemma(limiter, model_name, has_fallback)
+            if not can_run:
+                break
             attempt_started = time.monotonic()
             emitted = False
+            key_marked = False
             first_token_elapsed = None
+            stream_tokens_used = 0
             try:
-                client = await asyncio.wait_for(
-                    asyncio.to_thread(get_client, current_key), timeout=remaining,
-                )
+                client = get_client(current_key)
                 remaining = timeout - (time.monotonic() - started)
                 if remaining <= 0:
                     raise asyncio.TimeoutError()
-                async for text in _one_stream(client, model_name, deadline):
+                async for chunk in _one_stream(client, model_name, deadline):
+                    usage = getattr(chunk, "usage_metadata", None)
+                    total = int(getattr(usage, "total_token_count", 0) or 0) if usage else 0
+                    if total > 0:
+                        stream_tokens_used = total
+                    text = getattr(chunk, "text", None)
+                    if not text:
+                        continue
                     emitted = True
+                    if not key_marked:
+                        key_marked = True
+                        _mark_key_used_safe(current_key)
                     if first_token_elapsed is None:
                         first_token_elapsed = time.monotonic() - started
                     yield text
                 if not emitted:
                     raise RuntimeError("empty stream")
+                _finish_gemma(limiter, model_name, reserved, ok=True, tokens=stream_tokens_used)
                 log.info(
                     "[llm] success model=%s chain=%s first_token=%.2fs",
                     model_name, chain_path, first_token_elapsed,
                 )
                 return
             except Exception as error:
+                if emitted:
+                    _finish_gemma(limiter, model_name, reserved, ok=True, tokens=stream_tokens_used)
+                else:
+                    _finish_gemma(limiter, model_name, reserved, ok=False, error=error)
                 elapsed = time.monotonic() - attempt_started
                 _log_attempt_failure(model_name, current_key, error, elapsed)
                 if emitted:
@@ -600,6 +757,8 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                     return
                 kind = _error_kind(error)
                 if kind == "rate_limit":
+                    if not has_fallback:
+                        _mark_key_rl_safe(current_key)
                     tried_keys.add(current_key)
                     next_key = _next_key_after_limit(current_key, tried_keys, model_name, error)
                     if next_key:
@@ -843,6 +1002,18 @@ def quota_per_day(error: Exception) -> bool:
                 if "perday" in f"{v.get('quotaId', '')}{v.get('quotaMetric', '')}".lower():
                     return True
     return False
+
+
+def agent_chain(default_chain: tuple, env_name: str) -> tuple:
+    """Цепочка моделей агента браузера: при BROWSER_ALLOW_GEMINI=1 берёт список из env
+    (позволяя резерв Gemini Flash-Lite при 503 на обеих Gemma)."""
+    if os.getenv("BROWSER_ALLOW_GEMINI", "0").strip().lower() in ("1", "true", "yes"):
+        raw = os.getenv(env_name, "").strip()
+        if raw:
+            parsed = tuple(m.strip() for m in raw.split(",") if m.strip())
+            if parsed:
+                return parsed
+    return default_chain
 
 
 async def generate_agent(contents, *, chain, system: str = "", tools=None,
@@ -1370,7 +1541,7 @@ async def ask_gemini(
     Мастера: sakura_core/vision/ask.py); search=None — поиск по
     needs_search(user_message), False — не искать (вызывающий уже нашёл и
     передал факты в extra_system)."""
-    from config import MAIN_MODEL, get_active_key, mark_key_used
+    from config import MAIN_MODEL, get_active_key
 
     _t_mono = __import__("time").monotonic
     _t0 = _t_mono()
@@ -1412,8 +1583,8 @@ async def ask_gemini(
             reply = "Мастер, я отвечала по памяти, без поиска в интернете, поэтому ссылок нет."
         if save_history:
             from memory.memory import add_to_history
-            add_to_history("user", user_message)
-            add_to_history("model", reply)
+            await asyncio.to_thread(add_to_history, "user", user_message)
+            await asyncio.to_thread(add_to_history, "model", reply)
         return reply
 
     # Продолжение разговора после вопроса по экрану: поиск с темой экрана.
@@ -1445,7 +1616,8 @@ async def ask_gemini(
     if not key:
         return "Мастер, все API ключи исчерпаны на сегодня."
     turn_extra = "\n\n".join(p.strip() for p in turn_extra_parts if p and p.strip())
-    contents = _build_contents(
+    contents = await asyncio.to_thread(
+        _build_contents,
         user_message, extra_system=turn_extra, history_limit=history_limit,
         channel=channel,
     )
@@ -1457,7 +1629,6 @@ async def ask_gemini(
         )
         _t_llm = _t_mono() - _t0
         reply    = clean_reply(response)
-        mark_key_used(key)
     except Exception as e:
         log.error(f"[ask_gemini] {e}")
         reply = ""
@@ -1486,17 +1657,17 @@ async def ask_gemini(
         )
         if not is_intimate:
             from memory.memory import add_to_history
-            add_to_history("user", user_message)
-            add_to_history("model", reply)
+            await asyncio.to_thread(add_to_history, "user", user_message)
+            await asyncio.to_thread(add_to_history, "model", reply)
             # Ленивый импорт: extract_and_remember → ask_gemini (цикл через функции)
             from sakura_core.memory_tasks import extract_and_remember
             spawn(extract_and_remember(user_message, reply), name="remember-from-chat")
             from memory.memory import should_summarize
             from sakura_core.memory_tasks import summarize_session
-            if should_summarize():
+            if await asyncio.to_thread(should_summarize):
                 spawn(summarize_session(), name="summarize-session")
             from modules.context import get_full_context
-            ctx_snap = get_full_context()
+            ctx_snap = await asyncio.to_thread(get_full_context)
             from modules.timeline import extract_and_save_from_dialogue
             spawn(asyncio.to_thread(
                 extract_and_save_from_dialogue, user_message, reply, ctx_snap
@@ -1537,6 +1708,14 @@ async def _handle_gemini_error(
     return ""
 
 
+def _tts_tone_from_llm() -> bool:
+    try:
+        from modules import tts_server
+        return bool(getattr(tts_server, "TTS_TONE_FROM_LLM", False))
+    except Exception:
+        return False
+
+
 async def ask_gemini_voice(
     user_message : str,
     websocket    = None,
@@ -1555,7 +1734,7 @@ async def ask_gemini_voice(
     «первый звук»/«ответ готов» считаются от приёма, а не от старта
     ответа (параллельная классификация входит в замер).
     """
-    from config import MAIN_MODEL, FALLBACK_MODEL, get_active_key, mark_key_used
+    from config import MAIN_MODEL, FALLBACK_MODEL, get_active_key
     from memory.memory import add_to_history
 
     key = get_active_key()
@@ -1577,7 +1756,7 @@ async def ask_gemini_voice(
     len_hint = _LEN_HINT.get(length, "")
     if len_hint:
         full_system = f"{full_system}\n\n{len_hint}"
-    if channel == "voice":
+    if channel == "voice" and _tts_tone_from_llm():
         voice_hints = (
             "\n\nУПРАВЛЕНИЕ ГОЛОСОМ И ИНТОНАЦИЯМИ (TTS):\n"
             "Ты можешь задавать эмоциональный тон своей речи с помощью тега в начале фразы (он вырезается и не читается вслух):\n"
@@ -1626,7 +1805,8 @@ async def ask_gemini_voice(
     elif search_needed:
         full_system += SEARCH_NOT_FOUND
 
-    contents = _build_contents(
+    contents = await asyncio.to_thread(
+        _build_contents,
         user_message, extra_system=voice_extra,
         history_limit=config.VOICE_HISTORY_LIMIT, channel=channel,
     )
@@ -1655,7 +1835,6 @@ async def ask_gemini_voice(
                                        max_tokens=max_tok, temperature=0.85,
                                        timeout=llm_timeout, chain=config.VOICE_MODEL_CHAIN)
             full_text = response
-            mark_key_used(key)
     except Exception as e:
         log.error(f"[Voice] {e}")
         try:
@@ -1674,7 +1853,6 @@ async def ask_gemini_voice(
                                    max_tokens=max_tok, timeout=8.0,
                                    chain=config.VOICE_MODEL_CHAIN)
                 full_text = r
-                mark_key_used(key)
         except Exception as e2:
             log.error(f"[Voice fallback] {e2}")
             if websocket:
@@ -1713,8 +1891,11 @@ async def ask_gemini_voice(
         or is_intimate_content(clean_text)
     )
     if not is_intimate:
-        add_to_history("user",  user_message)
-        add_to_history("model", clean_text)
+        await asyncio.to_thread(add_to_history, "user", user_message)
+        await asyncio.to_thread(add_to_history, "model", clean_text)
+        if clean_text:
+            from sakura_core.memory_tasks import extract_and_remember
+            spawn(extract_and_remember(user_message, clean_text), name="voice-remember-from-chat")
     else:
         from modules.intimacy_mode import remember_turn as _im_remember
         _im_remember(channel, user_message, clean_text)
@@ -1768,7 +1949,7 @@ async def ask_gemini_as_guest(
     user_name    : str,
     role         : str,
 ) -> str:
-    from config import MAIN_MODEL, get_active_key, mark_key_used
+    from config import MAIN_MODEL, get_active_key
     from modules.users import add_guest_message
 
     key = get_active_key()
@@ -1776,21 +1957,20 @@ async def ask_gemini_as_guest(
         return "Извини, сейчас недоступна."
 
     try:
-        full_system = _build_guest_system(role, user_name, user_id)
-        contents    = _build_guest_contents(user_id, user_message)
+        full_system = await asyncio.to_thread(_build_guest_system, role, user_name, user_id)
+        contents    = await asyncio.to_thread(_build_guest_contents, user_id, user_message)
 
         response = await generate(
             contents, system=full_system, model=MAIN_MODEL,
             chain=config.MODEL_CHAIN, audience="guest",
         )
         reply    = clean_reply(response)
-        mark_key_used(key)
 
         if not reply:
             reply = "Не смогла ответить. Попробуй ещё раз."
 
-        add_guest_message(user_id, "user",  user_message, name=user_name)
-        add_guest_message(user_id, "model", reply)
+        await asyncio.to_thread(add_guest_message, user_id, "user", user_message, name=user_name)
+        await asyncio.to_thread(add_guest_message, user_id, "model", reply)
 
         return reply
 

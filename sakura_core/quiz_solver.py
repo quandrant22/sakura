@@ -253,7 +253,7 @@ async def solve(question: dict, crop: bytes | None = None, *, seconds_left=None,
     ChainExhausted) пробрасываются — их обрабатывает шаг задачи."""
     from google.genai import types as T
 
-    from sakura_core.llm import generate_agent
+    from sakura_core.llm import agent_chain, generate_agent
     short = seconds_left is not None and seconds_left < SHORT_LEFT_S
     parts = []
     if crop:
@@ -280,7 +280,7 @@ async def solve(question: dict, crop: bytes | None = None, *, seconds_left=None,
         else:
             extra = {"temperature": first_temp} if first_temp is not None else {}
         result = await generate_agent(
-            parts + [T.Part(text=prompt)], chain=config.QUIZ_MODEL_CHAIN,
+            parts + [T.Part(text=prompt)], chain=agent_chain(config.QUIZ_MODEL_CHAIN, "QUIZ_MODEL_CHAIN"),
             response_mime_type="application/json", response_schema=_schema(reasoning=not retry),
             max_tokens=512 if (short or retry) else config.QUIZ_MAX_TOKENS,
             limiter=limiter, on_event=on_event, fast_failover=True, **extra)
