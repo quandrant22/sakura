@@ -607,6 +607,7 @@ async def quiz_step(task: bt.BrowserTask, obs: dict, last_result) -> dict | None
                  if not item.get("answered") and item["index"] not in skipped
                  and (final or item["index"] not in answered)]
         task.quiz = q = {"url": obs.get("url"), "questions": known, "refs": refs,
+                         "page_idxs": [item["index"] for item in questions],
                          "queue": queue, "batch": [], "phase": None, "solved": set(),
                          "final": final, "labels": q.get("labels", {}), "shot": set(),
                          "fills": {}}
@@ -1264,8 +1265,8 @@ def _guard_nav_click(tool: str, args: dict, dead: dict, quiz_solved: bool, quiz_
 def _moodle_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> dict | None:
     """Быстрый детерминированный шаг для страниц Moodle без вызова LLM:
     1) на новой странице /mod/quiz/attempt.php сразу вызывает page_questions;
-    2) после заполнения всех вопросов сразу жмёт «Следующая страница» (если её не видно —
-       прокручивает вниз, затем при необходимости обновляет вкладку)."""
+    2) после заполнения всех вопросов сразу жмёт «Следующая страница»;
+       если она отключена (disabled) или пропала — скроллит/обновляет вкладку."""
     if "/mod/quiz/attempt.php" not in cur_url:
         return None
     last_tool = task.steps[-1].get("tool") if task.steps else None
@@ -1274,23 +1275,28 @@ def _moodle_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solv
     if not quiz_solved:
         return None
     els = [e for e in obs.get("elements") or [] if isinstance(e, dict)]
-    next_btn = next((e for e in els if e.get("enabled") is not False
-                     and " ".join(str(e.get("name") or "").lower().split())
+    next_any = next((e for e in els
+                     if " ".join(str(e.get("name") or "").lower().split())
                      in ("следующая страница", "next page")), None)
-    if next_btn and next_btn.get("ref"):
-        return {"tool": "page_act", "args": {"ref": next_btn["ref"], "action": "click"},
+    if next_any and next_any.get("enabled") is not False and next_any.get("ref"):
+        return {"tool": "page_act", "args": {"ref": next_any["ref"], "action": "click"},
                 "note": "Перехожу на следующую страницу"}
-    has_finish = any(FINISH_RE.search(str(e.get("name") or "")) for e in els)
-    if has_finish:
-        return None
-    if task.pending.get("scrolled_bottom") != cur_url:
-        task.pending["scrolled_bottom"] = cur_url
-        return {"tool": "page_scroll", "args": {"direction": "bottom"},
-                "note": "Прокручиваю страницу вниз в поисках кнопки перехода"}
+    if next_any is None:
+        has_finish = any(e.get("role") == "button" and FINISH_RE.search(str(e.get("name") or "")) for e in els)
+        if has_finish:
+            return None
+        if task.pending.get("scrolled_bottom") != cur_url:
+            task.pending["scrolled_bottom"] = cur_url
+            return {"tool": "page_scroll", "args": {"direction": "bottom"},
+                    "note": "Прокручиваю страницу вниз в поисках кнопки перехода"}
     if task.pending.get("reloaded_url") != cur_url:
         task.pending["reloaded_url"] = cur_url
+        page_idxs = set(task.quiz.get("page_idxs") or ())
+        if page_idxs:
+            task.answers = [a for a in task.answers if a.get("index") not in page_idxs]
+        task.quiz.pop("url", None)
         return {"tool": "tabs_new", "args": {"url": cur_url},
-                "note": "Обновляю страницу теста: кнопка перехода не найдена"}
+                "note": "Обновляю страницу теста: кнопка перехода недоступна"}
     return None
 
 

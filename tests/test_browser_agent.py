@@ -1261,8 +1261,21 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
     assert a3["action"] == {"tool": "page_act", "args": {"ref": "f0:e50", "action": "click"}}
     assert fake.nav_requests() == []  # навигатор вообще не вызывался!
 
-    # Если кнопка «Следующая страница» пропала: сначала скролл вниз, потом обновление вкладки
+    # Если кнопка «Следующая страница» пропала (даже при ссылке «Закончить попытку» в сайдбаре):
+    # сначала скролл вниз, потом обновление вкладки
+    els_no_next = [*els_no_next, element(60, role="link", name="Закончить попытку...")]
     a4 = asyncio.run(desk.step(observation=obs(url=url, elements=els_no_next), last_result=OK))
     a5 = asyncio.run(desk.step(observation=obs(url=url, elements=els_no_next), last_result=OK))
     assert a4["action"] == {"tool": "page_scroll", "args": {"direction": "bottom"}}
     assert a5["action"] == {"tool": "tabs_new", "args": {"url": url}}
+
+    # Если кнопка «Следующая страница» отключена (disabled) — сразу обновление вкладки
+    task2 = new_task("пройди тест")
+    desk2 = Desk(task2)
+    fake.solve = [solve_resp({"refs": ["f0:e12"]})]
+    els_disabled = [*els_no_next, element(50, name="Следующая страница", enabled=False)]
+    asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled)))
+    asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled),
+                           last_result={**OK, "detail": {"questions": q}}))
+    a_reload = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
+    assert a_reload["action"] == {"tool": "tabs_new", "args": {"url": url}}
