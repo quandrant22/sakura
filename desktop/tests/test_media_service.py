@@ -280,6 +280,9 @@ def test_agent_routes_to_builtin_and_payload_uses_builtin_track(media, monkeypat
     p = a._payload("ping")
     assert p["current_track"]["title"] == "Song"
     assert p["active_window"].endswith("YouTube — Sakura Player")
+    assert "device_name" not in p
+    monkeypatch.setattr(agent_module.config, "DEVICE_NAME", "МосТех", raising=False)
+    assert a._payload("register")["device_name"] == "МосТех"
 
 
 def test_open_external_only_library_files(media, monkeypatch):
