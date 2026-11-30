@@ -480,6 +480,8 @@ class Agent:
             "focus_seconds": focus_seconds,
             "activity_level": round(self._activity_level, 2),
         }
+        if getattr(config, "DEVICE_NAME", ""):
+            payload["device_name"] = config.DEVICE_NAME
         if kind == "register":
             payload["proto"] = 2
             # Сервер может попросить кадр экрана (docs/VISION.md).

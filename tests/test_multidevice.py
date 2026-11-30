@@ -238,7 +238,8 @@ def test_unknown_device_id_does_not_crash(monkeypatch, tmp_path):
     device_manager.update_device("mostech", active_window="w")
     assert device_manager.device_name("mystery") == "mystery"
     assert "mystery" in device_manager.get_device_status()
-    assert "Рабочий ноутбук" in device_manager.get_device_status()
+    assert "МосТех" in device_manager.get_device_status()
+    assert proto_devices._name("mostech") == "МосТех"
     monkeypatch.setattr(ps, "get_active_device", lambda: "mystery")
     assert "mystery" in device_manager.get_device_context()
     assert proto_devices._name("mystery") == "mystery"

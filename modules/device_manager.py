@@ -13,7 +13,7 @@ _DEVICE_INFO = {
                 "acc": "игровой компьютер", "short": "игровой"},
     "laptop":  {"name": "Ноутбук",         "type": "laptop",
                 "acc": "ноутбук", "short": "ноутбук"},
-    "mostech": {"name": "Рабочий ноутбук", "type": "laptop",
+    "mostech": {"name": "МосТех",          "type": "laptop",
                 "acc": "рабочий ноутбук", "short": "рабочий"},
     "phone":   {"name": "Телефон",         "type": "phone", "always_notify": True},
 }
