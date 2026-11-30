@@ -1309,3 +1309,65 @@ def test_match_rows_with_row_ref_and_vyberite_placeholder():
     ans = qs.validate(q, {"pairs": [{"row_ref": "f0:e11", "option_text": "Знание"},
                                     {"row_ref": "f0:e12", "option_text": "Владение"}]})
     assert ans["pairs"][0]["row_ref"] == "f0:e11"
+
+
+def test_idle_loop_guard_hints_then_fails(env, fake):
+    fake.nav = [fc("tabs_list", note="ищу вкладку")] * 12
+    desk = Desk(new_task("пройди тест"))
+
+    async def run():
+        outs = []
+        for _ in range(10):
+            o = await desk.step(observation=obs(url="https://mail.ru"), last_result=OK)
+            outs.append(o)
+            if o.get("status") == "fail":
+                break
+        return outs
+
+    outs = asyncio.run(run())
+    assert outs[-1]["status"] == "fail"
+    assert "tabs_list 8 раз подряд" in outs[-1]["reason"]
+    assert any("НЕ повторяй его" in request_text(req) for req in fake.nav_requests()[4:])
+
+
+def test_quiz_stale_refill_refreshes_questions(env, fake):
+    fake.solve = [solve_resp({"refs": ["f0:e12"]}), solve_resp({"refs": ["f0:e22"]})]
+    task = new_task("пройди тест")
+    desk = Desk(task)
+    url = "https://e.muiv.ru/mod/quiz/attempt.php?attempt=1&page=5"
+    q1 = [{"index": 6, "kind": "single", "text": "Q?", "ref": "f0:e10",
+           "options": [{"ref": "f0:e11", "name": "A"}, {"ref": "f0:e12", "name": "B"}]}]
+    q2 = [{"index": 6, "kind": "single", "text": "Q?", "ref": "f0:e20",
+           "options": [{"ref": "f0:e21", "name": "A"}, {"ref": "f0:e22", "name": "B"}]}]
+    els2 = [element(50, name="Следующая страница"),
+            element(21, role="radio", name="A"),
+            element(22, role="radio", name="B", checked=True)]
+
+    async def run():
+        a1 = await desk.step(observation=obs(url=url))
+        a2 = await desk.step(observation=obs(url=url), last_result={**OK, "detail": {"questions": q1}})
+        a3 = await desk.step(observation=obs(url=url),
+                             last_result={"ok": False, "status": "stale", "detail": "элементы из устаревшего снимка"})
+        a4 = await desk.step(observation=obs(url=url), last_result=OK)
+        a5 = await desk.step(observation=obs(url=url, elements=els2),
+                             last_result={**OK, "detail": {"questions": q2}})
+        a6 = await desk.step(observation=obs(url=url, elements=els2), last_result=OK)
+        return a1, a2, a3, a4, a5, a6
+
+    a1, a2, a3, a4, a5, a6 = asyncio.run(run())
+    assert a1["action"]["tool"] == "page_questions"
+    assert a2["action"]["tool"] == "page_fill_form"
+    assert a3["action"]["tool"] == "page_observe"
+    assert a4["action"]["tool"] == "page_questions"
+    assert a5["action"]["tool"] == "page_fill_form"
+    assert a5["action"]["args"]["fields"] == [{"ref": "f0:e22", "checked": True}]
+    assert a6["action"] == {"tool": "page_act", "args": {"ref": "f0:e50", "action": "click"}}
+
+
+def test_stop_if_active_cancels_running_task(env):
+    assert asyncio.run(bs.stop_if_active("pc")) is None
+    task = new_task("пройди тест")
+    msg = asyncio.run(bs.stop_if_active("pc"))
+    assert msg == "Остановила задачу в браузере."
+    assert task.state == "cancelled"
+    assert bt.active_tasks() == []

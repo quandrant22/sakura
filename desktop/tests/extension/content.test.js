@@ -622,4 +622,25 @@ describe("сопоставление и порядок: rows/options и пары
     expect(s.status).toBe("stale");
     expect(s.stale_refs).toHaveLength(1);
   });
+
+  test("single select исключает «Выберите...» и находит длинный усечённый («…») вариант", async () => {
+    const longOpt = "Асимметричный алгоритм шифрования на основе эллиптических кривых с длиной ключа не менее " +
+      "двухсот пятидесяти шести бит в стандарте ГОСТ Р 34.10-2012 для электронной подписи";
+    document.body.innerHTML = `<div class="que">
+      <div class="qtext">Вопрос <span class="qno">5</span></div>
+      <select id="q5_sel">
+        <option value="0">Выберите...</option>
+        <option value="1">${longOpt}</option>
+        <option value="2">Симметричный блочный шифр</option>
+      </select>
+    </div>`;
+    A.observe({ snapshot_id: "s1" });
+    const [q5] = A.questions({ snapshot_id: "s1" }).questions;
+    expect(q5.kind).toBe("single");
+    expect(q5.options.map((o) => o.text)).toHaveLength(2);
+    expect(q5.options[0].text.endsWith("…")).toBe(true);
+    const r = await A.fill({ snapshot_id: "s1", settle_ms: 0, values: { [q5.input_ref]: q5.options[0].text } });
+    expect(r.status).toBe("done");
+    expect(document.getElementById("q5_sel").value).toBe("1");
+  });
 });

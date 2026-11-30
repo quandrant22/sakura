@@ -528,14 +528,24 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
     # как посторонняя команда.
     from sakura_core.tts_control import is_tts_stop
     if is_tts_stop(text_lower):
+        stopped_msg = None
         try:
             from modules.state import tts_is_reading, tts_request_stop
             if tts_is_reading(device_id or "laptop"):
                 tts_request_stop(device_id or "laptop")
-                await stream_tts_to_device("Хорошо, остановилась.", ws_dev,
-                                           device_id or "laptop", literal=True)
+                stopped_msg = "Хорошо, остановилась."
         except Exception:
             pass
+        try:
+            from sakura_core.browser_step import stop_if_active as _stop_browser
+            b_msg = await _stop_browser(device_id)
+            if b_msg:
+                stopped_msg = b_msg
+        except Exception:
+            pass
+        if stopped_msg and ws_dev:
+            await stream_tts_to_device(stopped_msg, ws_dev,
+                                       device_id or "laptop", literal=True)
         return
 
     # ── Подтверждение выключения/перезагрузки/сна: «да»/«нет» откуда угодно ──

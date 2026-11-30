@@ -299,16 +299,26 @@ async def handle_message(message: Message):
     from modules.intimacy_mode import redact as _im_redact
     _im_mark(text, "tg_private")
     log.info(f"[вход] {_im_redact(text[:300], 'tg_private')}")
-    update_master_status(text)
+    await asyncio.to_thread(update_master_status, text)
 
     from sakura_core.tts_control import is_tts_stop
     if is_tts_stop(text_lower):
+        replies = []
         try:
             from modules.state import tts_request_stop_anywhere
             if tts_request_stop_anywhere():
-                await bot.send_message(MASTER_ID, "Хорошо, остановилась.")
+                replies.append("Хорошо, остановилась.")
         except Exception:
             pass
+        try:
+            from sakura_core.browser_step import stop_if_active as _stop_browser
+            b_msg = await _stop_browser()
+            if b_msg:
+                replies.append(b_msg)
+        except Exception:
+            pass
+        if replies:
+            await bot.send_message(MASTER_ID, "\n".join(replies))
         return
 
     from sakura_core import power_confirm
@@ -411,7 +421,7 @@ async def handle_message(message: Message):
                                        channel="tg_private")
             await send_as_conversation(message.chat.id, _hybrid)
 
-        _tg_win = _active_device_window(_laptop_dev)
+        _tg_win = await asyncio.to_thread(_active_device_window, _laptop_dev)
         if await v3_fast_path(text, data={"active_window": _tg_win},
                               device_ws=_laptop_ws, device_id=_laptop_dev,
                               register_command=_tg_register_command, ack=message.answer,

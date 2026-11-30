@@ -748,7 +748,11 @@
     const w = lower(want);
     if (!w) return null;
     const t = list.map((o) => [o, lower(textFn(o))]);
-    const hit = t.find(([, x]) => x === w) || t.find(([, x]) => x.startsWith(w)) || t.find(([, x]) => x && x.includes(w));
+    let hit = t.find(([, x]) => x === w) || t.find(([, x]) => x.startsWith(w)) || t.find(([, x]) => x && x.includes(w));
+    if (!hit && /(?:…|\.\.\.)$/.test(w)) {
+      const wp = w.replace(/(?:…|\.\.\.)$/, "").trim();
+      if (wp.length >= 6) hit = t.find(([, x]) => x.startsWith(wp)) || t.find(([, x]) => x.includes(wp));
+    }
     return hit ? hit[0] : null;
   }
 
@@ -912,7 +916,7 @@
     if (opts.length) return pickOptions(opts, value);
     if (isCustomSelect(el)) return pickCustom(el, Array.isArray(value) ? value[0] : value);
     const inner = Array.from(el.querySelectorAll("input, textarea, select, [contenteditable='true']"))
-      .filter((x) => typeOf(x) !== "hidden");
+      .filter((x) => typeOf(x) !== "hidden" && shown(x));
     if (inner.length === 1) return fillOne(inner[0], value);
     return { status: "unsupported", detail: "не поле ввода" };
   }
@@ -1099,7 +1103,7 @@
   }
   // Варианты списка без заглушки «Выбрать...» / «Выберите...».
   function choiceTexts(sel) {
-    return Array.from(sel.options).map((o) => cut(textOf(o), 80)).filter((t) => t && !/^(выбрать|выберите|choose)/i.test(t));
+    return Array.from(sel.options).map((o) => cut(textOf(o), 150)).filter((t) => t && !/^(выбрать|выберите|choose)/i.test(t));
   }
   // Списки номеров 1…n в каждой строке — это порядок, а не сопоставление.
   function numberedRows(selects) {
@@ -1159,7 +1163,8 @@
     } else if (selects.length === 1) {
       q.kind = selects[0].multiple ? "multi" : "single";
       q.input_ref = refFor(selects[0]);
-      q.options = Array.from(selects[0].options).filter((o) => norm(o.value) || textOf(o))
+      q.options = Array.from(selects[0].options)
+        .filter((o) => (norm(o.value) || textOf(o)) && !/^(выбрать|выберите|choose)/i.test(textOf(o)))
         .map((o) => ({ ref: refFor(o), text: cut(textOf(o), 150), checked: o.selected }));
       take(selects);
     } else if (texts.length) {

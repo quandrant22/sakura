@@ -615,6 +615,8 @@ async def quiz_step(task: bt.BrowserTask, obs: dict, last_result) -> dict | None
                          "fills": {}}
         log.info(f"[browser] {task.task_id}: тест — вопросов {len(questions)}, "
                  f"решать {len(queue)}{' (проверка перед завершением)' if final else ''}")
+    if task.pending.pop("need_questions", False):
+        return {"tool": "page_questions", "args": {}, "note": "Перечитываю вопросы со страницы"}
     if not q.get("questions"):
         return None
     while True:
@@ -632,6 +634,26 @@ async def quiz_step(task: bt.BrowserTask, obs: dict, last_result) -> dict | None
             sent = q.get("sent") or []
             skipped = _unsupported(task, last_result, sent)
             errors = _fill_errors(task, last_result, sent)
+            cur_url = str(obs.get("url") or q.get("url") or "")
+            stale = (isinstance(last_result, dict) and last_result.get("status") == "stale") or any(
+                "устаревш" in msg.lower() for msg in errors.values()
+            )
+            stale_cnt = (task.pending.get("stale_reloads", 0)
+                         if task.pending.get("stale_url") == cur_url else 0)
+            if stale and stale_cnt < 2:
+                task.pending["stale_url"] = cur_url
+                task.pending["stale_reloads"] = stale_cnt + 1
+                task.pending["need_questions"] = True
+                sent_set = set(sent)
+                task.answers = [a for a in task.answers if a.get("index") not in sent_set]
+                task.quiz = {"labels": q.get("labels", {})}
+                log.info(f"[browser] {task.task_id}: устаревший снимок при заполнении {sent} — "
+                         f"обновляю элементы ({stale_cnt + 1}/2)")
+                return {"tool": "page_observe", "args": {},
+                        "note": "Снимок устарел — обновляю элементы страницы"}
+            if not stale:
+                task.pending.pop("stale_reloads", None)
+                task.pending.pop("stale_url", None)
             refill = []
             for idx in sent:
                 question = q["questions"][idx]
@@ -1152,6 +1174,17 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
                     f"{tool_} уже {n_} раз за последние шаги вернул {st_}. Не повторяй его так же: "
                     f"смени подход (page_observe, page_shot, другой ref), пропусти этот "
                     f"вопрос или поле, либо заверши задачу (done/fail).")
+            idle = idle_loop_guard(task)
+            if idle and idle[1] >= IDLE_FAIL:
+                tool_, n_ = idle
+                return await _terminal(task, "fail", f"зациклилась: {tool_} {n_} раз подряд "
+                                       f"без продвижения; последнее: {task.last_note or '—'}")
+            if idle:
+                tool_, n_ = idle
+                hint = (hint + " " if hint else "") + (
+                    f"{tool_} вызван {n_} раз подряд без результата — НЕ повторяй его! "
+                    f"Переключись на нужную вкладку (tabs_activate), открой URL (tabs_new), "
+                    f"нажми элемент (page_act) или заверши задачу (done/fail).")
             dead_hint = _dead_click_hint(dead)
             if dead_hint:
                 hint = (hint + " " if hint else "") + dead_hint
@@ -1311,6 +1344,9 @@ LOOP_WINDOW = 12        # шагов, в которых ищем повторя�
 LOOP_HINT = 3           # с какого повтора — подсказка навигатору
 LOOP_FAIL = 8           # с какого — задача fail (навигатор подсказку не слушает)
 _LOOP_OK = ("done", "sent", "confirm")
+_IDLE_TOOLS = frozenset({"tabs_list", "page_observe"})
+IDLE_HINT = 4           # подряд холостых шагов → подсказка навигатору
+IDLE_FAIL = 8           # подряд холостых шагов → fail (вечный цикл tabs_list)
 
 
 def loop_guard(task: bt.BrowserTask) -> tuple[str, int, str] | None:
@@ -1322,6 +1358,18 @@ def loop_guard(task: bt.BrowserTask) -> tuple[str, int, str] | None:
         return None
     tool = fails[-1]["tool"]
     return tool, sum(1 for s in fails if s["tool"] == tool), fails[-1]["status"]
+
+
+def idle_loop_guard(task: bt.BrowserTask) -> tuple[str, int] | None:
+    """(последний tool, подряд шагов в _IDLE_TOOLS) даже при status == 'done'."""
+    if not task.steps or task.steps[-1].get("tool") not in _IDLE_TOOLS:
+        return None
+    n = 0
+    for s in reversed(task.steps):
+        if s.get("tool") not in _IDLE_TOOLS:
+            break
+        n += 1
+    return (task.steps[-1]["tool"], n) if n >= IDLE_HINT else None
 
 
 def _form_hint(task: bt.BrowserTask, obs: dict) -> str:
@@ -1488,6 +1536,14 @@ async def stop(device_id: str | None = None) -> tuple[str, bool]:
     for task in tasks:
         await cancel(task, "остановлено по команде")
     return "Остановила задачу в браузере.", True
+
+
+async def stop_if_active(device_id: str | None = None) -> str | None:
+    """Если есть активная задача в браузере — остановить её по короткому «стоп»."""
+    if not config.BROWSER_AGENT or not bt.active_tasks():
+        return None
+    msg, _ = await stop(device_id)
+    return msg
 
 
 def _register() -> None:
