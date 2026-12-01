@@ -32,7 +32,7 @@ EXPECTED_DOMAINS = {"browser": 10, "app": 3, "close_window": 1, "ext": 2, "game_
                     "music": 45, "system": 7, "open": 1, "screenshot": 1, "youtube": 13,
                     "kettle": 5, "files": 6, "window": 7, "power": 3, "process": 2, "clipboard": 3,
                     "display": 2, "audio": 1, "net": 2, "keys": 3, "ui": 4, "computer": 1,
-                    "companion": 8, "scrap_mechanic": 8}
+                    "companion": 8, "scrap_mechanic": 8, "snowrunner": 20}
 
 
 class FakeWS:
@@ -117,6 +117,12 @@ def _patch_hands_side_effects(monkeypatch) -> list:
         get_state=lambda: (calls.append(("sm.get_state", ())), SimpleNamespace(metrics={"bag_nav": "10м", "elevator_nav": "20м"}))[1],
     )
     monkeypatch.setattr(telemetry_registry, "get_telemetry_provider", lambda game: fake_sm)
+    from desktop.core import snowrunner as snowrunner_mod
+    monkeypatch.setattr(
+        snowrunner_mod,
+        "dispatch_action",
+        lambda subcmd, arg="": (calls.append(("snowrunner.dispatch", (subcmd, arg))), (True, f"sr:{subcmd}"))[1],
+    )
     return calls
 
 
@@ -133,7 +139,7 @@ def _agent(calls):
 
 
 def test_registry_has_62_agent_actions_and_wire_for_each():
-    assert len(AGENT_CAPS) == 140
+    assert len(AGENT_CAPS) == 160
     assert dict(Counter(c["id"].split(".")[0] for c in AGENT_CAPS)) == EXPECTED_DOMAINS
     assert sorted(WIRE) == sorted(c["id"] for c in AGENT_CAPS)
 

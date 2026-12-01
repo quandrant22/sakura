@@ -229,3 +229,36 @@ def test_hands_and_offline_intent():
     assert match_god is not None
     assert match_god[0] == "scrap_mechanic.godmode_on"
 
+
+def test_hearing_sm_command_morphology(monkeypatch):
+    from unittest.mock import MagicMock
+    from desktop.core.hearing import Hearing
+
+    mock_agent = MagicMock()
+    hearing = Hearing(agent=mock_agent)
+
+    # Мокаем проверку процесса, чтобы возвращала True
+    monkeypatch.setattr("desktop.core.hearing.Hearing._maybe_scrap_mechanic_command", hearing._maybe_scrap_mechanic_command)
+
+    # Проверяем морфологические вариации
+    # Включаем мок psutil.process_iter
+    class MockProc:
+        info = {'name': 'ScrapMechanic.exe'}
+
+    monkeypatch.setattr("psutil.process_iter", lambda attrs: [MockProc()])
+
+    # 1. Отхиль меня с точкой и регистром
+    assert hearing._maybe_scrap_mechanic_command("Отхиль меня.") is True
+    # 2. Телепортирую на -ю
+    assert hearing._maybe_scrap_mechanic_command("Телепортирую к рюкзаку.") is True
+    # 3. Тпни к вещам
+    assert hearing._maybe_scrap_mechanic_command("Тпни к вещам!") is True
+    # 4. Телепорт к лифту
+    assert hearing._maybe_scrap_mechanic_command("Телепортируй к выходу") is True
+    # 5. Режим бога
+    assert hearing._maybe_scrap_mechanic_command("Включи режим бога...") is True
+    assert hearing._maybe_scrap_mechanic_command("Отключи бессмертие!") is True
+    # 6. Убей всех ботов
+    assert hearing._maybe_scrap_mechanic_command("Уничтожь всех роботов в комнате") is True
+
+

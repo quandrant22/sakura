@@ -85,6 +85,7 @@ KNOWN_GAMES: dict[str, str] = {
     "scrapmechanic.exe": "Scrap Mechanic",
     "scrap mechanic.exe": "Scrap Mechanic",
     "scrapmechanic_x64.exe": "Scrap Mechanic",
+    "snowrunner.exe": "SnowRunner",
 }
 EMULATORS = frozenset({
     "yuzu.exe", "suyu.exe", "citron.exe", "ryujinx.exe", "rpcs3.exe", "pcsx2.exe", "pcsx2-qt.exe", "dolphin.exe",

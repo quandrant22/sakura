@@ -39,6 +39,40 @@ export function VoiceSection() {
   };
   return (
     <div className="px-4 pb-3 text-sm">
+      <div className="grid grid-cols-[220px_1fr] items-center gap-4 border-b border-line py-3">
+        <div>
+          <div className="text-ink">Вейк-ворд «Сакура»</div>
+          <div className="text-xs text-ink-dim">Реагировать на голосовое слово «Сакура» с микрофона ПК</div>
+        </div>
+        <label className="flex cursor-pointer items-center gap-2 text-ink">
+          <input
+            type="checkbox"
+            aria-label="Вейк-ворд Сакура"
+            checked={Boolean(s?.wake_word_enabled ?? true)}
+            onChange={(e) => void set("wake_word_enabled", e.target.checked)}
+          />
+          <span className="text-xs text-ink-dim">
+            {(s?.wake_word_enabled ?? true) ? "Включено" : "Выключено (только хоткей / жест)"}
+          </span>
+        </label>
+      </div>
+      <div className="grid grid-cols-[220px_1fr] items-center gap-4 border-b border-line py-3">
+        <div>
+          <div className="text-ink">Активация жестом с часов</div>
+          <div className="text-xs text-ink-dim">Тихо включать микрофон ПК по жесту с Galaxy Watch 4 (в играх и Discord)</div>
+        </div>
+        <label className="flex cursor-pointer items-center gap-2 text-ink">
+          <input
+            type="checkbox"
+            aria-label="Активация жестом с часов"
+            checked={Boolean(s?.watch_gesture_enabled ?? true)}
+            onChange={(e) => void set("watch_gesture_enabled", e.target.checked)}
+          />
+          <span className="text-xs text-ink-dim">
+            {(s?.watch_gesture_enabled ?? true) ? "Разрешено" : "Отключено"}
+          </span>
+        </label>
+      </div>
       <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
         <div><div className="text-ink">Чувствительность «Сакура»</div><div className="text-xs text-ink-dim">Авто подстраивается под шум</div></div>
         <select aria-label="Чувствительность слова Сакура" className={input} value={String(s?.wake_sensitivity ?? "auto")}

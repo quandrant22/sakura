@@ -879,6 +879,12 @@ def execute_command(action: str) -> dict:
             return {"result": f"отправлена команда в чат: {chat_arg}" if ok else "ошибка отправки в чат"}
         return {"result": f"неизвестная команда Scrap Mechanic: {arg}"}
 
+    if verb == "snowrunner":
+        from desktop.core.snowrunner import dispatch_action
+        subcmd, _, subarg = arg.partition(":")
+        ok, detail = dispatch_action(subcmd, subarg)
+        return {"ok": ok, "result": detail}
+
     if verb == "music":
         from desktop.core.browser import (
             music_album,

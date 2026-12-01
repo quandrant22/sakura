@@ -30,6 +30,17 @@ DEFAULT_SM_PATHS = [
 ]
 
 
+CMD_TO_SLASH: Dict[str, str] = {
+    "heal": "/s_heal",
+    "godmode_on": "/s_god_on",
+    "godmode_off": "/s_god_off",
+    "godmode_toggle": "/s_god",
+    "tp_to_bag": "/s_bag",
+    "tp_to_elevator": "/s_lift",
+    "kill_nearby_bots": "/s_kill",
+}
+
+
 def find_scrap_mechanic_dir() -> Optional[str]:
     """Поиск корневой директории игры Scrap Mechanic."""
     # 1. Проверяем apps_cache.json
@@ -293,6 +304,33 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
         """Уничтожить всех враждебных роботов в радиусе 30 метров."""
         return self.send_command("kill_nearby_bots")
 
+    def send_chat_command(self, cmd_or_slash: str) -> bool:
+        """Отправляет слэш-команду в текстовый чат Scrap Mechanic через Enter -> Ctrl+V -> Enter."""
+        slash = CMD_TO_SLASH.get(cmd_or_slash, cmd_or_slash)
+        if not slash.startswith("/"):
+            slash = "/" + slash
+        try:
+            import pyautogui
+            import pyperclip
+            old_clip = pyperclip.paste()
+            pyperclip.copy(slash)
+            time.sleep(0.02)
+            pyautogui.press("enter")
+            time.sleep(0.05)
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.05)
+            pyautogui.press("enter")
+            time.sleep(0.02)
+            try:
+                pyperclip.copy(old_clip)
+            except Exception:
+                pass
+            log.info("[scrap_mechanic] Напечатана команда в чат игры: %s", slash)
+            return True
+        except Exception as e:
+            log.warning("[scrap_mechanic] Ошибка отправки команды в чат: %s", e)
+            return False
+
     def get_state(self) -> Optional[GameState]:
         """Считывает данные телеметрии (из лога или файла) и генерирует GameState с навигацией."""
         now = time.time()
@@ -336,11 +374,10 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
 
             # Ищем ближайший рюкзак в текущем мире
             current_world_bags = [b for b in bags if b.get("in_current_world", True)]
-            target_bags = current_world_bags if current_world_bags else bags
 
-            if target_bags:
+            if current_world_bags:
                 # Сортируем по дистанции
-                sorted_bags = sorted(target_bags, key=lambda b: float(b.get("distance", 99999.0)))
+                sorted_bags = sorted(current_world_bags, key=lambda b: float(b.get("distance", 99999.0)))
                 cb = sorted_bags[0]
                 bx = float(cb.get("x", px))
                 by = float(cb.get("y", py))
@@ -351,6 +388,17 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
                 closest_bag_dir = b_dir
                 closest_bag_height = b_h
                 bag_nav_str = f"{b_dir}, {b_dist:.0f}м, {b_h}"
+            elif bags:
+                # Рюкзак есть, но в другом мире/на другом этаже склада!
+                sorted_bags = sorted(bags, key=lambda b: float(b.get("distance", 99999.0)))
+                cb = sorted_bags[0]
+                ow_id = int(float(cb.get("world_id", 0)))
+                floor_names = {1: "на улице", 4: "на 1-м этаже склада", 5: "на 2-м этаже склада", 6: "на 3-м этаже склада", 7: "на 3-м этаже склада"}
+                fname = floor_names.get(ow_id, f"в мире {ow_id}")
+                closest_bag_dist = float(cb.get("distance", 99999.0))
+                closest_bag_dir = "в лифте"
+                closest_bag_height = fname
+                bag_nav_str = f"внутри склада ({fname}), поднимись на лифте"
 
             # 2. Навигация к лифту склада
             elev_nav_str = "лифтов не найдено"
@@ -436,7 +484,7 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
             summary_parts = [f"HP: {hp:.0f}"]
             if godmode:
                 summary_parts.append("Бессмертие: ВКЛ")
-            if target_bags:
+            if bags:
                 summary_parts.append(f"Рюкзак: {bag_nav_str}")
             if target_elevs:
                 summary_parts.append(f"Лифт: {elev_nav_str}")

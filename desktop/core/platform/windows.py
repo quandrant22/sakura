@@ -55,6 +55,85 @@ def _query_idle() -> float:
     return ms / 1000.0
 
 
+# ── Аппаратные ScanCodes через SendInput (для DirectX/Havok игр) ──────
+
+_SCANCODE_VK_MAP: dict[str, int] = {
+    **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+    "space": 0x20,
+    "lshift": 0xA0,
+    "shift": 0xA0,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "enter": 0x0D,
+    "esc": 0x1B,
+}
+_SCANCODE_EXTENDED = frozenset({"up", "down", "left", "right"})
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_uint32),
+        ("time", ctypes.c_uint32),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("ki", _KEYBDINPUT), ("padding", ctypes.c_byte * 24)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint32), ("union", _INPUT_UNION)]
+
+
+def _send_scancode_event(vk: int, *, key_up: bool = False, extended: bool = False) -> None:
+    if os.name != "nt":
+        return
+    user32 = ctypes.windll.user32
+    scan = user32.MapVirtualKeyW(vk, 0)
+    flags = 0x0008  # KEYEVENTF_SCANCODE
+    if extended:
+        flags |= 0x0001  # KEYEVENTF_EXTENDEDKEY
+    if key_up:
+        flags |= 0x0002  # KEYEVENTF_KEYUP
+    extra = ctypes.c_ulong(0)
+    inp = _INPUT(
+        type=1,  # INPUT_KEYBOARD
+        union=_INPUT_UNION(ki=_KEYBDINPUT(0, scan, flags, 0, ctypes.pointer(extra))),
+    )
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+
+
+def send_scancode_keys(keys: tuple[str, ...], *, hold_s: float = 0.09) -> bool:
+    """Нажать одну клавишу или аккорд (например lshift+left) через аппаратные ScanCodes."""
+    if not keys or os.name != "nt":
+        return False
+    vks = []
+    for k in keys:
+        kl = k.lower().strip()
+        if kl not in _SCANCODE_VK_MAP:
+            return False
+        vks.append((kl, _SCANCODE_VK_MAP[kl]))
+    try:
+        for name, vk in vks[:-1]:
+            _send_scancode_event(vk, key_up=False, extended=name in _SCANCODE_EXTENDED)
+            time.sleep(0.03)
+        main_name, main_vk = vks[-1]
+        _send_scancode_event(main_vk, key_up=False, extended=main_name in _SCANCODE_EXTENDED)
+        time.sleep(max(0.04, hold_s))
+        _send_scancode_event(main_vk, key_up=True, extended=main_name in _SCANCODE_EXTENDED)
+        for name, vk in reversed(vks[:-1]):
+            time.sleep(0.02)
+            _send_scancode_event(vk, key_up=True, extended=name in _SCANCODE_EXTENDED)
+        return True
+    except Exception:
+        return False
+
+
 _SESSION_EXPIRED = 2  # AudioSessionStateExpired
 
 

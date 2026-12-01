@@ -163,6 +163,8 @@ def _legacy_action(action: str, arg: str = "") -> str:
         return f"ext:{EXT_NAMES[verb]}"
     if domain == "scrap_mechanic":
         return f"sm:{verb}"
+    if domain == "snowrunner":
+        return f"snowrunner:{verb}:{arg}" if arg else f"snowrunner:{verb}"
     if action == "close_window.браузер":
         return "close_window:браузер"
     if action == "game_mode.on":
@@ -308,9 +310,11 @@ class Agent:
         self.bus.emit("user_text", text=text, source=source)
         self._set_state("thinking")
 
-        # Перехват локальных команд для Scrap Mechanic (если игра запущена)
-        if hasattr(self, "hearing") and self.hearing and hasattr(self.hearing, "_maybe_scrap_mechanic_command"):
-            if self.hearing._maybe_scrap_mechanic_command(text):
+        # Перехват локальных команд для игр (Scrap Mechanic / SnowRunner)
+        if hasattr(self, "hearing") and self.hearing:
+            if hasattr(self.hearing, "_maybe_scrap_mechanic_command") and self.hearing._maybe_scrap_mechanic_command(text):
+                return
+            if hasattr(self.hearing, "_maybe_snowrunner_command") and self.hearing._maybe_snowrunner_command(text):
                 return
 
         loop = getattr(self, "_loop", None)
@@ -848,6 +852,24 @@ class Agent:
             await _send_ack(res)
             return
 
+        if action in ("voice.listen_now", "wake.gesture"):
+            if arg == "watch_gesture" and not getattr(self, "watch_gesture_enabled", True):
+                await _send_ack(R.noop("активация жестом с часов отключена"))
+                return
+            hearing = getattr(self, "hearing", None)
+            if hearing is None or not getattr(hearing, "mic_enabled", True):
+                await _send_ack(R.failed("микрофон ПК выключен"))
+                return
+            try:
+                self.player.interrupt()
+            except Exception:
+                pass
+            hearing.open_followup()
+            self._set_state("listening")
+            log.info("[voice] удалённое пробуждение микрофона ПК (%s)", arg or action)
+            await _send_ack(R.done("микрофон ПК активирован"))
+            return
+
         if action == "game_mode:on":
             self.bus.emit("game_mode", on=True)
             await _send_ack(R.done("игровой режим включён"))
@@ -1037,7 +1059,10 @@ class Agent:
         # ── Фолбэк: execute_command (hands.py) ──────────────────────
         try:
             # arg приходит отдельно («volume» + «70») — склеиваем в «volume:70»
-            full = f"{action}:{arg}" if arg and ":" not in action else action
+            if action.startswith("snowrunner:") and arg:
+                full = f"{action}:{arg}"
+            else:
+                full = f"{action}:{arg}" if arg and ":" not in action else action
             out = await asyncio.to_thread(execute_command, full)
             if full in ("system:shutdown", "system:restart") and R.from_legacy(out.get("result"))["ok"]:
                 self.bus.emit("power_pending", action=full.split(":")[1], seconds=config.SHUTDOWN_DELAY_S)

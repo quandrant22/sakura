@@ -56,9 +56,12 @@ class GameHudDirector:
             "out_of_ammo": 10.0,
             "overspeed": 20.0,
             "crash": 15.0,
+            "low_fuel": 45.0,
+            "damage": 12.0,
         }
         self.last_event_time: dict[str, float] = {k: 0.0 for k in self.cooldowns}
         self.low_hp_warned: bool = False
+        self.low_fuel_warned: bool = False
 
         # Windows DPI Awareness
         ensure_dpi_aware()
@@ -224,6 +227,28 @@ class GameHudDirector:
                 if now - self.last_event_time["crash"] >= self.cooldowns["crash"]:
                     self.last_event_time["crash"] = now
                     self.on_event("crash", f"резкая остановка с {int(speed)} км/ч")
+
+        # 4. Топливо (ETS2 / SnowRunner)
+        fuel = metrics.get("fuel_pct")
+        if fuel is None:
+            fuel = metrics.get("fuel_bar")
+        if fuel is not None and isinstance(fuel, (int, float)):
+            if fuel <= 20.0:
+                if not self.low_fuel_warned or (now - self.last_event_time["low_fuel"] >= self.cooldowns["low_fuel"]):
+                    self.low_fuel_warned = True
+                    self.last_event_time["low_fuel"] = now
+                    self.on_event("low_fuel", f"осталось {int(fuel)}% топлива")
+            elif fuel > 35.0:
+                self.low_fuel_warned = False
+
+        # 5. Повреждения техники (SnowRunner / симуляторы)
+        dmg = metrics.get("damage_bar")
+        if dmg is None:
+            dmg = metrics.get("damage_engine")
+        if dmg is not None and isinstance(dmg, (int, float)) and dmg >= 60.0:
+            if now - self.last_event_time["damage"] >= self.cooldowns["damage"]:
+                self.last_event_time["damage"] = now
+                self.on_event("damage", f"повреждения {int(dmg)}%")
 
     def _check_diff_broadcast(self, state: GameState, now: float):
         """Отправка состояния только при реальном изменении (diff) или по таймеру heartbeat."""

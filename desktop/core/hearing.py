@@ -717,6 +717,8 @@ class Hearing(threading.Thread):
         self.mic_enabled   = os.getenv("SAKURA_MIC_OFF") != "1"
         # Чувствительность слова «Сакура»: auto (по шуму) | low | normal | high (Настройки → Голос).
         self.wake_sensitivity = "auto"
+        # Опциональный вейк-ворд (при False микрофон можно будить хоткеем или жестом с часов).
+        self.wake_word_enabled = True
         from desktop.core.voice_tuning import NoiseFloor
         self.noise = NoiseFloor()
         self._timeline_sequence = 0
@@ -953,7 +955,7 @@ class Hearing(threading.Thread):
                             for _ in range(min(5, avail // config.WAKE_BLOCK)):
                                 stream.read(config.WAKE_BLOCK)
                     mode = VT.choose_mode(self.wake_sensitivity, self.noise.db)
-                    if VT.wake_hit(tuple(config.WAKE_WORDS), mode, partial, final):
+                    if self.wake_word_enabled and VT.wake_hit(tuple(config.WAKE_WORDS), mode, partial, final):
                         self._timeline_sequence += 1
                         timeline = {
                             "id": self._timeline_sequence,
@@ -1075,6 +1077,8 @@ class Hearing(threading.Thread):
 
         if self._maybe_scrap_mechanic_command(text):
             return
+        if self._maybe_snowrunner_command(text):
+            return
         if self._maybe_game_mode(text):
             return
         self._update_dialog(text)
@@ -1082,15 +1086,29 @@ class Hearing(threading.Thread):
         return True
 
     def _maybe_scrap_mechanic_command(self, text: str) -> bool:
-        low = text.lower()
-        # Проверяем, содержит ли фраза ключевые действия для Scrap Mechanic
-        has_sm_intent = any(k in low for k in (
-            "к вещам", "к рюкзаку", "к лифту", "отхиль", "восстанови хп", "похиль",
-            "бессмертие", "режим бога", "годмод", "убей ботов", "убей врагов",
-            "зачисти комнату", "где мои вещи", "где рюкзак", "где вещи",
-            "куда идти к лифту", "где лифт"
-        ))
-        if not has_sm_intent:
+        if not text:
+            return False
+
+        # Очистка от знаков препинания и нормализация
+        clean = re.sub(r"[^\w\s]", " ", text).lower()
+        words = clean.split()
+        if not words:
+            return False
+        norm = " " + " ".join(words) + " "
+
+        # Проверка, запущен ли Scrap Mechanic в системе (даже в фоне или borderless)
+        def _is_sm_process_running() -> bool:
+            try:
+                import psutil
+                for p in psutil.process_iter(['name']):
+                    name = (p.info['name'] or '').lower()
+                    if 'scrapmechanic' in name:
+                        return True
+            except Exception:
+                pass
+            return False
+
+        if not _is_sm_process_running():
             return False
 
         from desktop.core.game_hud.telemetry.registry import get_telemetry_provider
@@ -1098,55 +1116,104 @@ class Hearing(threading.Thread):
         if not prov:
             return False
 
-        # 1. Телепорт к рюкзаку / вещам
-        if any(k in low for k in ("телепортируй к вещам", "телепортируй к рюкзаку", "тп к вещам", "тп к рюкзаку", "телепорт к вещам", "телепорт к рюкзаку")):
-            prov.tp_to_bag()
-            self.agent.bus.emit("sakura_text", text="Телепортирую тебя прямо к твоим вещам!", kind="command")
-            self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовая команда: tp_to_bag")
-            return True
-
-        # 2. Телепорт к лифту
-        if any(k in low for k in ("телепортируй к лифту", "тп к лифту", "телепорт к лифту")):
-            prov.tp_to_elevator()
-            self.agent.bus.emit("sakura_text", text="Телепортирую к ближайшему лифту склада!", kind="command")
-            self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовая команда: tp_to_elevator")
-            return True
-
-        # 3. Отхиль меня / восстанови хп
-        if any(k in low for k in ("отхиль", "восстанови хп", "полечи", "вылечи", "похиль", "восстанови здоровье")):
+        # 1. Отхил / здоровье
+        is_heal = (
+            any(w.startswith(("отхил", "похил", "вылеч", "полеч", "лечи", "хиль", "хилл")) for w in words)
+            or ("восстанови" in norm and any(x in norm for x in (" хп ", " здоров", " жизн")))
+        )
+        if is_heal:
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=heal)", text)
             prov.heal()
+            log.info("[ScrapMechanic] Wrote command heal to sakura_cmd.json")
             self.agent.bus.emit("sakura_text", text="Восстановила твоё здоровье и все показатели!", kind="command")
             self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовая команда: heal")
             return True
 
-        # 4. Включи / выключи бессмертие
-        if any(k in low for k in ("включи бессмертие", "включи режим бога", "включи годмод")):
-            prov.godmode(True)
-            self.agent.bus.emit("sakura_text", text="Бессмертие включено!", kind="command")
+        # 2. Телепорт к рюкзаку / вещам
+        is_tp = any(w.startswith(("телепорт", "тп")) for w in words)
+        is_bag = any(w.startswith(("вещ", "рюкзак", "лут")) for w in words)
+        is_elev = any(w.startswith(("лифт", "выход")) for w in words)
+        is_where = any(w.startswith(("где", "куда", "найди", "покажи", "ищи")) for w in words)
+
+        # 2a. Запрос направления к вещам ("где вещи", "где рюкзак", "найди рюкзак")
+        if is_where and is_bag and not is_tp:
+            st = prov.get_state()
+            nav = st.metrics.get("bag_nav", "нет потерянных вещей") if st else "нет данных"
+            reply = f"Твой рюкзак: {nav}!"
+            log.info("[ScrapMechanic] Answered bag location: %s", reply)
+            self.agent.bus.emit("sakura_text", text=reply, kind="command")
             self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовая команда: godmode_on")
             return True
 
-        if any(k in low for k in ("выключи бессмертие", "отключи бессмертие", "выключи режим бога", "отключи режим бога", "выключи годмод")):
+        # 2b. Запрос направления к лифту ("где лифт", "где выход")
+        if is_where and is_elev and not is_tp:
+            st = prov.get_state()
+            nav = st.metrics.get("elevator_nav", "лифтов не найдено") if st else "нет данных"
+            reply = f"Ближайший лифт: {nav}!"
+            log.info("[ScrapMechanic] Answered elevator location: %s", reply)
+            self.agent.bus.emit("sakura_text", text=reply, kind="command")
+            self.agent.set_state("idle")
+            return True
+
+        if is_tp and is_bag:
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=tp_to_bag)", text)
+            prov.tp_to_bag()
+            log.info("[ScrapMechanic] Wrote command tp_to_bag to sakura_cmd.json")
+            reply = "Телепортирую тебя прямо к твоим вещам!"
+            st = prov.get_state()
+            if st and st.metrics:
+                bag_nav = st.metrics.get("bag_nav", "")
+                if "внутри склада" in bag_nav:
+                    reply = "Переношу тебя сквозь измерения прямо к вещам на склад!"
+            self.agent.bus.emit("sakura_text", text=reply, kind="command")
+            self.agent.set_state("idle")
+            return True
+
+        # 3. Телепорт к лифту
+        if is_tp and is_elev:
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=tp_to_elevator)", text)
+            prov.tp_to_elevator()
+            log.info("[ScrapMechanic] Wrote command tp_to_elevator to sakura_cmd.json")
+            self.agent.bus.emit("sakura_text", text="Телепортирую к ближайшему лифту склада!", kind="command")
+            self.agent.set_state("idle")
+            return True
+
+        # 4. Бессмертие / Режим бога
+        is_god_kw = any(w.startswith(("бессмерт", "годмод")) for w in words) or "режим бога" in norm
+        is_off = any(w.startswith(("выключ", "отключ", "убер", "сним", "выруб")) for w in words) or "off" in words
+        is_on = any(w.startswith(("включ", "активир", "дай", "вруб")) for w in words) or "on" in words
+
+        if is_god_kw and is_off:
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=godmode_off)", text)
             prov.godmode(False)
+            log.info("[ScrapMechanic] Wrote command godmode_off to sakura_cmd.json")
             self.agent.bus.emit("sakura_text", text="Бессмертие выключено!", kind="command")
             self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовая команда: godmode_off")
+            return True
+
+        if is_god_kw and (is_on or not is_off):
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=godmode_on)", text)
+            prov.godmode(True)
+            log.info("[ScrapMechanic] Wrote command godmode_on to sakura_cmd.json")
+            self.agent.bus.emit("sakura_text", text="Бессмертие включено!", kind="command")
+            self.agent.set_state("idle")
             return True
 
         # 5. Убей ботов / зачисти комнату
-        if any(k in low for k in ("убей ботов", "убей врагов", "зачисти комнату", "зачисти ботов", "убей всех ботов")):
+        is_kill = any(w.startswith(("убей", "уничтож", "зачист", "перебей", "смерт")) for w in words)
+        is_bot = any(w.startswith(("бот", "враг", "робот", "комнат")) for w in words)
+        if is_kill and is_bot:
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=kill_nearby_bots)", text)
             prov.kill_nearby_bots()
+            log.info("[ScrapMechanic] Wrote command kill_nearby_bots to sakura_cmd.json")
             self.agent.bus.emit("sakura_text", text="Уничтожаю всех роботов поблизости!", kind="command")
             self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовая команда: kill_nearby_bots")
             return True
 
         # 6. Навигация к вещам
-        if any(k in low for k in ("где мои вещи", "где мой рюкзак", "где вещи", "где рюкзак")):
+        is_where = any(w.startswith(("где", "куда", "найди", "покажи")) for w in words)
+        if is_where and is_bag:
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=nav_bag)", text)
             st = prov.get_state()
             if st and st.metrics.get("bag_nav"):
                 nav = st.metrics["bag_nav"]
@@ -1154,11 +1221,11 @@ class Hearing(threading.Thread):
             else:
                 self.agent.bus.emit("sakura_text", text="Я пока не вижу твоих потерянных вещей в этом мире.", kind="command")
             self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовой навигатор: bag")
             return True
 
         # 7. Навигация к лифту
-        if any(k in low for k in ("куда идти к лифту", "где лифт", "где выход", "куда к лифту", "где ближайший лифт")):
+        if is_where and is_elev:
+            log.info("[ScrapMechanic] Intercepted voice cmd: %r (cmd=nav_elevator)", text)
             st = prov.get_state()
             if st and st.metrics.get("elevator_nav"):
                 nav = st.metrics["elevator_nav"]
@@ -1166,10 +1233,27 @@ class Hearing(threading.Thread):
             else:
                 self.agent.bus.emit("sakura_text", text="Лифтов на текущем этаже склада не найдено.", kind="command")
             self.agent.set_state("idle")
-            log.info("[scrap_mechanic] Голосовой навигатор: elevator")
             return True
 
         return False
+
+    def _maybe_snowrunner_command(self, text: str) -> bool:
+        from desktop.core.snowrunner import (
+            dispatch_action,
+            is_snowrunner_running,
+            match_snowrunner_voice,
+        )
+        if not text or not is_snowrunner_running():
+            return False
+        matched = match_snowrunner_voice(text)
+        if not matched:
+            return False
+        subcmd, arg = matched
+        log.info("[SnowRunner] Intercepted voice cmd: %r -> %s(%s)", text, subcmd, arg)
+        _, detail = dispatch_action(subcmd, arg)
+        self.agent.bus.emit("sakura_text", text=detail, kind="command")
+        self.agent.set_state("idle")
+        return True
 
     def _maybe_game_mode(self, text: str) -> bool:
         import difflib

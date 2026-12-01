@@ -114,6 +114,8 @@ class AutoHudMapper:
             "- Stamina / Energy / Boost bar (type: 'bar', color_hint: 'yellow'/'orange')\n"
             "- Speedometer / Speed (type: 'number', unit: 'km/h')\n"
             "- Gear / RPM (type: 'number' or 'text')\n"
+            "- Fuel bar / Fuel liters (id: 'fuel_bar' or 'fuel_pct', type: 'bar' or 'number', unit: '%')\n"
+            "- Vehicle damage bar / indicator (id: 'damage_bar', type: 'bar')\n"
             "- Ammo / Magazine counter (type: 'number')\n"
             "- Hotbar / Inventory toolbar items (type: 'number' or 'region')\n"
             "- Compass / Minimap (type: 'region')"

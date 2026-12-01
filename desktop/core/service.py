@@ -40,6 +40,10 @@ DEFAULT_SETTINGS = {
     "game_not_processes": [],
     "game_autoclip": True,
     "game_duck": True,
+    # Голос и активация: вейк-ворд и жест с часов — два независимых переключателя.
+    "wake_word_enabled": True,
+    "watch_gesture_enabled": True,
+    "watch_gesture_target": "auto",
 }
 # Ключи настроек, которые интерфейс может менять (остальное — через .env).
 SETTINGS_KEYS = frozenset(DEFAULT_SETTINGS) | {"autostart", "game_processes", "wake_sensitivity",
@@ -49,7 +53,8 @@ SETTINGS_KEYS = frozenset(DEFAULT_SETTINGS) | {"autostart", "game_processes", "w
                                                "voice_volume", "cable_volume", "target_display",
                                                "game_presence_default", "game_presence", "stage_enabled",
                                                "stage_subtitles_always", "game_not_processes", "game_autoclip",
-                                               "game_duck"}
+                                               "game_duck", "wake_word_enabled", "watch_gesture_enabled",
+                                               "watch_gesture_target"}
 # Встроенный сценарий «Фокус» на сервере.
 FOCUS_SCENARIO_ID = "focus"
 
@@ -627,7 +632,9 @@ class CoreService:
         hearing = getattr(agent, "hearing", None)
         if hearing is not None:
             hearing.wake_sensitivity = str(items.get("wake_sensitivity") or "auto")
+            hearing.wake_word_enabled = bool(items.get("wake_word_enabled", True))
         if agent is not None:
+            agent.watch_gesture_enabled = bool(items.get("watch_gesture_enabled", True))
             pairs = items.get("stt_replacements") or []
             agent.stt_replacements = [p for p in pairs if isinstance(p, (list, tuple)) and len(p) == 2][:200]
 

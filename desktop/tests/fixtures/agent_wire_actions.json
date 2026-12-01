@@ -560,6 +560,86 @@
   "scrap_mechanic.where_elevator": [
    "sm:nav_elevator",
    ""
+  ],
+  "snowrunner.awd": [
+   "snowrunner:awd",
+   ""
+  ],
+  "snowrunner.diff": [
+   "snowrunner:diff",
+   ""
+  ],
+  "snowrunner.handbrake": [
+   "snowrunner:handbrake",
+   ""
+  ],
+  "snowrunner.engine": [
+   "snowrunner:engine",
+   ""
+  ],
+  "snowrunner.winch_quick": [
+   "snowrunner:winch_quick",
+   ""
+  ],
+  "snowrunner.winch_release": [
+   "snowrunner:winch_release",
+   ""
+  ],
+  "snowrunner.lights": [
+   "snowrunner:lights",
+   ""
+  ],
+  "snowrunner.horn": [
+   "snowrunner:horn",
+   ""
+  ],
+  "snowrunner.functions": [
+   "snowrunner:functions",
+   ""
+  ],
+  "snowrunner.map": [
+   "snowrunner:map",
+   ""
+  ],
+  "snowrunner.camera": [
+   "snowrunner:camera",
+   ""
+  ],
+  "snowrunner.gear_low": [
+   "snowrunner:gear_low",
+   ""
+  ],
+  "snowrunner.gear_high": [
+   "snowrunner:gear_high",
+   ""
+  ],
+  "snowrunner.gear_auto": [
+   "snowrunner:gear_auto",
+   ""
+  ],
+  "snowrunner.gear_reverse": [
+   "snowrunner:gear_reverse",
+   ""
+  ],
+  "snowrunner.cruise": [
+   "snowrunner:cruise",
+   "40"
+  ],
+  "snowrunner.cruise_off": [
+   "snowrunner:cruise_off",
+   ""
+  ],
+  "snowrunner.save_backup": [
+   "snowrunner:save_backup",
+   ""
+  ],
+  "snowrunner.status": [
+   "snowrunner:status",
+   ""
+  ],
+  "snowrunner.logs": [
+   "snowrunner:logs",
+   ""
   ]
  }
 }
