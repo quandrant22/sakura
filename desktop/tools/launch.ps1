@@ -3,7 +3,7 @@
 # затем готовая сборка Electron; ядро запускает само окно (SAKURA_CORE_AUTOSTART=1) и закрывает при выходе.
 # Секреты: .env не читается в переменные и не печатается — только булева проверка строк.
 param(
-    [string]$AgentDir = "C:\sakura-git\agent",
+    [string]$AgentDir = "",
     [switch]$CheckOnly
 )
 
@@ -11,8 +11,21 @@ $ErrorActionPreference = "Stop"
 $Desktop = Split-Path $PSScriptRoot -Parent
 $Repo = Split-Path $Desktop -Parent
 $Ui = Join-Path $Desktop "ui"
-$Python = Join-Path $AgentDir "venv\Scripts\python.exe"
-$EnvFile = if ($env:SAKURA_ENV_FILE) { $env:SAKURA_ENV_FILE } else { Join-Path $AgentDir ".env" }
+function First-Existing($candidates, $fallback) {
+    foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
+    return $fallback
+}
+if (-not $AgentDir) {
+    $AgentDir = First-Existing @((Join-Path $Repo "agent"), "C:\sakura-git\agent") (Join-Path $Repo "agent")
+}
+$Python = First-Existing @(
+    (Join-Path $AgentDir "venv\Scripts\python.exe"),
+    (Join-Path $Repo ".venv\Scripts\python.exe"),
+    "C:\sakura-git\agent\venv\Scripts\python.exe"
+) (Join-Path $AgentDir "venv\Scripts\python.exe")
+$EnvFile = if ($env:SAKURA_ENV_FILE) { $env:SAKURA_ENV_FILE } else {
+    First-Existing @((Join-Path $Desktop ".env"), (Join-Path $AgentDir ".env"), "C:\sakura-git\agent\.env") (Join-Path $Desktop ".env")
+}
 $DataDir = Join-Path $env:LOCALAPPDATA "Sakura"
 $LogDir = Join-Path $DataDir "logs"
 $LauncherLog = Join-Path $LogDir "launcher.log"
@@ -140,7 +153,9 @@ $env:SAKURA_CORE_AUTOSTART = "1"
 $env:SAKURA_PYTHON = $Python
 $env:SAKURA_ENV_FILE = $EnvFile
 $env:SAKURA_REPO_DIR = $Repo
-if (Test-Path (Join-Path $AgentDir "vosk-model-small-ru-0.22")) { $env:SAKURA_MODELS_DIR = $AgentDir }
+foreach ($mDir in @($AgentDir, $Desktop, (Join-Path $Repo "agent"), "C:\sakura-git\agent")) {
+    if (Test-Path (Join-Path $mDir "vosk-model-small-ru-0.22")) { $env:SAKURA_MODELS_DIR = $mDir; break }
+}
 $marker = Join-Path $DataDir "update_pending.json"
 $started = Get-Date
 $app = Start-Process -FilePath $Electron -ArgumentList "." -WorkingDirectory $Ui -PassThru

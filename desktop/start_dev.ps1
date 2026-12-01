@@ -5,7 +5,7 @@
 # пока старый агент работает, — предлагает его остановить и ждёт ответа «да».
 # Секреты: .env не читается и не печатается; проверяется только наличие строк WS_TOKEN и DEVICE_ID.
 param(
-    [string]$AgentDir = "C:\sakura-git\agent",
+    [string]$AgentDir = "",
     [int]$ReadyTimeoutSec = 120,
     [switch]$CheckOnly
 )
@@ -13,8 +13,21 @@ param(
 $ErrorActionPreference = "Stop"
 $Desktop = $PSScriptRoot
 $Repo = Split-Path $Desktop -Parent
-$Python = Join-Path $AgentDir "venv\Scripts\python.exe"
-$EnvFile = Join-Path $AgentDir ".env"
+function First-Existing($candidates, $fallback) {
+    foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
+    return $fallback
+}
+if (-not $AgentDir) {
+    $AgentDir = First-Existing @((Join-Path $Repo "agent"), "C:\sakura-git\agent") (Join-Path $Repo "agent")
+}
+$Python = First-Existing @(
+    (Join-Path $AgentDir "venv\Scripts\python.exe"),
+    (Join-Path $Repo ".venv\Scripts\python.exe"),
+    "C:\sakura-git\agent\venv\Scripts\python.exe"
+) (Join-Path $AgentDir "venv\Scripts\python.exe")
+$EnvFile = if ($env:SAKURA_ENV_FILE) { $env:SAKURA_ENV_FILE } else {
+    First-Existing @((Join-Path $Desktop ".env"), (Join-Path $AgentDir ".env"), "C:\sakura-git\agent\.env") (Join-Path $Desktop ".env")
+}
 $DataDir = Join-Path $env:LOCALAPPDATA "Sakura"
 $TokenFile = Join-Path $DataDir "ui.token"
 $ExtensionPorts = 8766, 8767, 8768, 8769
@@ -71,9 +84,13 @@ if (-not ($hasToken -and $hasDevice)) { Fail "впишите WS_TOKEN и DEVICE_
 
 $env:SAKURA_ENV_FILE = $EnvFile
 # Модели не копируются: ядро ищет их в SAKURA_MODELS_DIR (desktop\core\config.py, _find_model).
-if (Test-Path (Join-Path $AgentDir "vosk-model-small-ru-0.22")) {
-    $env:SAKURA_MODELS_DIR = $AgentDir
-    Say "[ok] Vosk small: $AgentDir\vosk-model-small-ru-0.22" Green
+$ModelsDir = $null
+foreach ($mDir in @($AgentDir, $Desktop, (Join-Path $Repo "agent"), "C:\sakura-git\agent")) {
+    if (Test-Path (Join-Path $mDir "vosk-model-small-ru-0.22")) { $ModelsDir = $mDir; break }
+}
+if ($ModelsDir) {
+    $env:SAKURA_MODELS_DIR = $ModelsDir
+    Say "[ok] Vosk small: $ModelsDir\vosk-model-small-ru-0.22" Green
 } else { Fail "нет модели Vosk small в $AgentDir" }
 $giga = Join-Path $env:USERPROFILE ".cache\gigaam"
 if (Test-Path (Join-Path $giga "v2_ctc.ckpt")) { Say "[ok] GigaAM: общий кэш $giga" Green }
