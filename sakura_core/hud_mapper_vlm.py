@@ -23,6 +23,8 @@ Find visible elements:
 - Stamina / Energy / Boost bar (type: 'bar', color_hint: 'yellow'/'orange')
 - Speedometer / Speed (type: 'number', unit: 'km/h')
 - Gear / RPM (type: 'number' or 'text')
+- Fuel bar / Fuel liters (id: 'fuel_bar' or 'fuel_pct', type: 'bar' or 'number', unit: '%')
+- Vehicle damage bar / indicator (id: 'damage_bar', type: 'bar')
 - Ammo / Magazine counter (type: 'number')
 - Hotbar / Item slots count (type: 'number')
 - Compass / Minimap (type: 'region')

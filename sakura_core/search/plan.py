@@ -78,6 +78,18 @@ def fallback(question: str, subject: str = "", hint: str = "") -> Plan:
     return Plan(entity=subject, queries=queries[:MAX_QUERIES], source="fallback")
 
 
+def _response_schema():
+    from google.genai import types as _t
+    return _t.Schema(
+        type="OBJECT",
+        required=["entity", "queries"],
+        properties={
+            "entity": _t.Schema(type="STRING"),
+            "queries": _t.Schema(type="ARRAY", items=_t.Schema(type="STRING")),
+        },
+    )
+
+
 async def make(question: str, *, subject: str = "", dialogue: str = "", screen: str = "",
                hint: str = "", timeout: float = 4.0) -> Plan:
     extra = ""
@@ -90,10 +102,16 @@ async def make(question: str, *, subject: str = "", dialogue: str = "", screen: 
     from config import MAIN_MODEL
     from sakura_core.llm import generate
     try:
+        schema = _response_schema()
+    except Exception:
+        schema = None
+    try:
         raw = await generate(PROMPT.format(question=question[:300], subject=subject or "неизвестна",
                                            extra=extra),
                              model=MAIN_MODEL, max_tokens=300, temperature=0.2,
-                             safety=False, thinking=False, timeout=timeout)
+                             safety=False, thinking=False, timeout=timeout,
+                             response_mime_type="application/json",
+                             response_schema=schema)
     except Exception as e:
         log.info(f"[search] план: модель не ответила ({type(e).__name__}) — запасной")
         return fallback(question, subject, hint)

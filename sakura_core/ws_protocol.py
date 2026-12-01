@@ -94,10 +94,13 @@ async def handle_register(websocket, data, ctx) -> None:
     await proto_v2.on_register(websocket, data)
     from sakura_core.vision import capture as _vision_capture
     _vision_capture.note_features(device_id, data)
-    update_device(device_id,
-        active_window = data.get("active_window"),
-        context       = data.get("context"),
-        system_info   = data.get("system_info"))
+    await asyncio.to_thread(
+        update_device,
+        device_id,
+        active_window=data.get("active_window"),
+        context=data.get("context"),
+        system_info=data.get("system_info"),
+    )
     log.info(f"Устройство подключено: {device_id}")
     await proto_devices.on_heartbeat(device_id, data)
 
@@ -163,10 +166,13 @@ async def handle_ping(websocket, data, ctx) -> None:
 
     device_id = data.get("device_id")
     bind_device_socket(device_id, websocket)
-    update_device(device_id,
-        active_window = data.get("active_window"),
-        context       = data.get("context"),
-        system_info   = data.get("system_info"))
+    await asyncio.to_thread(
+        update_device,
+        device_id,
+        active_window=data.get("active_window"),
+        context=data.get("context"),
+        system_info=data.get("system_info"),
+    )
     from sakura_core import proto_devices
     await proto_devices.on_heartbeat(device_id, data)
 
@@ -209,7 +215,7 @@ async def handle_ping(websocket, data, ctx) -> None:
        _t_music.monotonic() - st._last_command_ts > 30:
         track = get_current_music_from_window(active_win)
         if track:
-            mem = db_get_memory_context()
+            mem = await asyncio.to_thread(db_get_memory_context)
             prompt = make_music_comment_prompt(track, mem[:200])
             reply = await ask_gemini(
                 prompt, save_history=False, chain=VOICE_MODEL_CHAIN,
@@ -292,7 +298,7 @@ async def handle_notification(websocket, data, ctx) -> None:
     title  = data.get("title", "")
     body   = data.get("body", "")
     try:
-        notif = add_notification(source, title, body)
+        notif = await asyncio.to_thread(add_notification, source, title, body)
         if notif and notif.urgent:
             _active_ws, _ad = _get_active_ws()
             if _active_ws:
@@ -383,7 +389,7 @@ async def handle_game_session_end(websocket, data, ctx) -> None:
     gs.clear_level(dev)
     game_hub.set_game_idle()
     try:
-        gs.record_session(key, game, minutes, stats, highlights)
+        await asyncio.to_thread(gs.record_session, key, game, minutes, stats, highlights)
     except OSError as e:
         log.warning(f"[game] запись сессии: {e}")
     if data.get("speak") and minutes >= 10:
@@ -602,9 +608,12 @@ async def _handle_command_result(websocket, data, ctx) -> None:
             log.info(f"[music] поздний результат для уже отвеченного "
                      f"now_playing — молча: {_info_late.get('artist','?')} — {_info_late.get('title','?')}")
             try:
-                track_play(_info_late.get("artist", ""),
-                           _info_late.get("title", ""),
-                           _info_late.get("album", ""))
+                await asyncio.to_thread(
+                    track_play,
+                    _info_late.get("artist", ""),
+                    _info_late.get("title", ""),
+                    _info_late.get("album", ""),
+                )
             except Exception as e:
                 log.debug(f"[ws] late now_playing: {type(e).__name__}: {e}")
             return
@@ -617,12 +626,12 @@ async def _handle_command_result(websocket, data, ctx) -> None:
             _trk = st.device_track(dev_m) or st.prompt_track()
             if music.get("action") == "music_like" and _trk:
                 try:
-                    like_artist(_trk.get("artist", ""), "лайк от Мастера")
+                    await asyncio.to_thread(like_artist, _trk.get("artist", ""), "лайк от Мастера")
                 except Exception as e:
                     log.debug(f"[ws] handle_command_result: {type(e).__name__}: {e}")
             elif music.get("action") == "music_dislike" and _trk:
                 try:
-                    dislike_artist(_trk.get("artist", ""), "дизлайк от Мастера")
+                    await asyncio.to_thread(dislike_artist, _trk.get("artist", ""), "дизлайк от Мастера")
                 except Exception as e:
                     log.debug(f"[ws] handle_command_result: {type(e).__name__}: {e}")
             return
@@ -666,10 +675,12 @@ async def _handle_command_result(websocket, data, ctx) -> None:
                 "Будь живой, как будто делишься музыкой с другом. Максимум 2 предложения."
             )
             try:
-                track_play(info.get("artist", ""), info.get("title", ""), info.get("album", ""))
+                await asyncio.to_thread(
+                    track_play, info.get("artist", ""), info.get("title", ""), info.get("album", "")
+                )
             except Exception as e:
                 log.debug(f"[ws] handle_command_result: {type(e).__name__}: {e}")
-            _taste_comment = generate_taste_comment(info.get("artist", ""))
+            _taste_comment = await asyncio.to_thread(generate_taste_comment, info.get("artist", ""))
             if _taste_comment:
                 prompt += f"\n\nКстати, у тебя есть мнение об этом исполнителе: {_taste_comment}"
         else:

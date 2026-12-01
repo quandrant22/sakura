@@ -1781,3 +1781,196 @@
   confirm: false
   followup: ack
   triggers: ['куда идти к лифту', 'где лифт', 'где выход из склада', 'куда к лифту', 'где ближайший лифт']
+
+# SnowRunner Co-Pilot & Navigator
+- id: snowrunner.navigate
+  desc: 'Посмотреть на дорогу или карту в SnowRunner, нарисовать траекторию объезда/точки лебёдки и подсказать голосом'
+  executor: vps
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['где лучше проехать', 'покажи где проехать', 'покажи проезд', 'покажи маршрут в игре', 'куда тут лебёдку цеплять', 'куда цеплять лебёдку', 'как объехать грязь', 'где объехать']
+
+- id: snowrunner.awd
+  legacy: [snowrunner:awd]
+  desc: 'Переключить полный привод (AWD) в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['полный привод', 'включи полный привод', 'отключи полный привод', 'выключи полный привод']
+
+- id: snowrunner.diff
+  legacy: [snowrunner:diff]
+  desc: 'Переключить блокировку дифференциала в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['дифференциал', 'блокировка дифференциала', 'включи дифференциал', 'отключи дифференциал']
+
+- id: snowrunner.handbrake
+  legacy: [snowrunner:handbrake]
+  desc: 'Поставить или снять ручной тормоз в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['ручник', 'поставь на ручник', 'сними с ручника', 'ручной тормоз']
+
+- id: snowrunner.engine
+  legacy: [snowrunner:engine]
+  desc: 'Завести или заглушить двигатель грузовика в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['заведи двигатель', 'заглуши двигатель', 'выключи двигатель', 'включи двигатель']
+
+- id: snowrunner.winch_quick
+  legacy: [snowrunner:winch_quick]
+  desc: 'Зацепить быструю лебёдку в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['быстрая лебёдка', 'цепляй лебёдку', 'кидай лебёдку', 'тяни лебёдку']
+
+- id: snowrunner.winch_release
+  legacy: [snowrunner:winch_release]
+  desc: 'Отцепить лебёдку в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['отцепи лебёдку', 'отпусти лебёдку', 'сбрось лебёдку']
+
+- id: snowrunner.lights
+  legacy: [snowrunner:lights]
+  desc: 'Включить или выключить фары грузовика в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['включи фары', 'выключи фары', 'переключи фары', 'дальний свет']
+
+- id: snowrunner.horn
+  legacy: [snowrunner:horn]
+  desc: 'Подать звуковой сигнал грузовиком в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['бибикни', 'посигналь', 'сигнал в игре']
+
+- id: snowrunner.functions
+  legacy: [snowrunner:functions]
+  desc: 'Открыть или закрыть меню функций в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['меню функций', 'открой функции']
+
+- id: snowrunner.map
+  legacy: [snowrunner:map]
+  desc: 'Открыть или закрыть карту в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['открой карту в игре', 'закрой карту в игре', 'покажи карту игры']
+
+- id: snowrunner.camera
+  legacy: [snowrunner:camera]
+  desc: 'Переключить вид камеры в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['смени камеру', 'переключи камеру', 'вид из кабины']
+
+- id: snowrunner.gear_low
+  legacy: [snowrunner:gear_low]
+  desc: 'Включить пониженную передачу в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['пониженная передача', 'включи пониженную', 'понижайка']
+
+- id: snowrunner.gear_high
+  legacy: [snowrunner:gear_high]
+  desc: 'Включить повышенную передачу в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['повышенная передача', 'включи повышенную']
+
+- id: snowrunner.gear_auto
+  legacy: [snowrunner:gear_auto]
+  desc: 'Переключить коробку передач на автомат в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['коробку на автомат', 'включи автомат в игре']
+
+- id: snowrunner.gear_reverse
+  legacy: [snowrunner:gear_reverse]
+  desc: 'Включить заднюю передачу в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['задняя передача', 'включи заднюю']
+
+- id: snowrunner.cruise
+  legacy: [snowrunner:cruise]
+  desc: 'Удерживать ровный газ (круиз-контроль) в SnowRunner через виртуальный геймпад'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: llm
+  triggers: ['включи круиз в игре', 'держи ровный газ', 'круиз контроль']
+  param:
+    name: pct
+    pattern: '(\d{1,3})'
+    required: false
+
+- id: snowrunner.cruise_off
+  legacy: [snowrunner:cruise_off]
+  desc: 'Отключить круиз-контроль в SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['выключи круиз', 'отключи круиз', 'сбрось круиз']
+
+- id: snowrunner.save_backup
+  legacy: [snowrunner:save_backup]
+  desc: 'Сделать резервную копию сохранения SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: llm
+  triggers: ['бэкап сейва сноураннер', 'сохрани бэкап сноураннер', 'сделай бэкап сохранения сноураннер']
+
+- id: snowrunner.status
+  legacy: [snowrunner:status]
+  desc: 'Прочитать прогресс, деньги, технику и контракты из сохранения SnowRunner'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: llm
+  triggers: ['статус сноураннер', 'сколько денег в сноураннер', 'какие машины в сноураннер']
+
+- id: snowrunner.logs
+  legacy: [snowrunner:logs]
+  desc: 'Проверить логи SnowRunner на ошибки модов и карт'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: llm
+  triggers: ['ошибки модов сноураннер', 'логи сноураннер']

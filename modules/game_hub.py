@@ -171,6 +171,7 @@ def get_game_context_for_device(active_window: str) -> Optional[str]:
         "starfield":  "Starfield",
         "palworld":   "Palworld",
         "helldivers": "Helldivers 2",
+        "snowrunner": "SnowRunner",
         "steam":      None,
     }
 

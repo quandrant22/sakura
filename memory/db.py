@@ -137,16 +137,17 @@ def _open_db() -> sqlite3.Connection:
         PRAGMA foreign_keys=ON;
 
         CREATE TABLE IF NOT EXISTS master_memory (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            category    TEXT    NOT NULL,
-            text        TEXT    NOT NULL,
-            created_at  TEXT    NOT NULL DEFAULT (date('now')),
-            last_access TEXT    NOT NULL DEFAULT (date('now')),
-            hits        INTEGER NOT NULL DEFAULT 0,
-            pinned      INTEGER NOT NULL DEFAULT 0,   -- 1 = якорь, не вытесняется
-            vec_rowid   INTEGER,                       -- ссылка на vec_master
-            layer       TEXT    DEFAULT 'long_term',   -- 'long_term' | 'working'
-            expires_at  TEXT                            -- NULL = бессрочно, ISO datetime = рабочий слой
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            category       TEXT    NOT NULL,
+            text           TEXT    NOT NULL,
+            created_at     TEXT    NOT NULL DEFAULT (date('now')),
+            last_access    TEXT    NOT NULL DEFAULT (date('now')),
+            hits           INTEGER NOT NULL DEFAULT 0,
+            pinned         INTEGER NOT NULL DEFAULT 0,   -- 1 = якорь, не вытесняется
+            vec_rowid      INTEGER,                       -- ссылка на vec_master
+            embedding_blob BLOB,                          -- packed float32 вектор (fallback при отсутствии sqlite-vec)
+            layer          TEXT    DEFAULT 'long_term',   -- 'long_term' | 'working'
+            expires_at     TEXT                            -- NULL = бессрочно, ISO datetime = рабочий слой
         );
         CREATE INDEX IF NOT EXISTS idx_mm_cat ON master_memory(category);
         CREATE INDEX IF NOT EXISTS idx_mm_pin ON master_memory(pinned DESC, hits DESC);
@@ -177,6 +178,11 @@ def _open_db() -> sqlite3.Connection:
         pass  # sqlite-vec не загружен — работаем без векторного поиска
 
     conn.commit()
+    try:
+        conn.execute("ALTER TABLE master_memory ADD COLUMN embedding_blob BLOB")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass  # колонка уже существует
     with _connections_lock:
         _connections.add(conn)
     return conn
@@ -204,25 +210,32 @@ def write_gate_open() -> bool:
         return True
 
 
-# ── Миграция схемы (layer/expires_at) ────────────────────────────────
+# ── Миграция схемы (layer/expires_at/embedding_blob) ─────────────────
 def _migrate_schema():
-    """Добавляет колонки layer/expires_at если их нет."""
+    """Добавляет колонки layer/expires_at/embedding_blob если их нет."""
     conn = _conn()
     cur = conn.cursor()
-    cur.execute("SELECT name FROM migrations WHERE name='schema_v2_layers'")
-    if cur.fetchone():
-        return
-    for stmt in (
-        "ALTER TABLE master_memory ADD COLUMN layer TEXT DEFAULT 'long_term'",
-        "ALTER TABLE master_memory ADD COLUMN expires_at TEXT",
-    ):
+    if not cur.execute("SELECT name FROM migrations WHERE name='schema_v2_layers'").fetchone():
+        for stmt in (
+            "ALTER TABLE master_memory ADD COLUMN layer TEXT DEFAULT 'long_term'",
+            "ALTER TABLE master_memory ADD COLUMN expires_at TEXT",
+        ):
+            try:
+                conn.execute(stmt)
+            except sqlite3.OperationalError:
+                pass  # колонка уже есть
+        conn.commit()
+        _mark_migration("schema_v2_layers")
+        log.info("[db] Миграция schema_v2_layers: добавлены layer/expires_at")
+
+    if not cur.execute("SELECT name FROM migrations WHERE name='schema_v3_embedding_blob'").fetchone():
         try:
-            conn.execute(stmt)
+            conn.execute("ALTER TABLE master_memory ADD COLUMN embedding_blob BLOB")
+            conn.commit()
         except sqlite3.OperationalError:
             pass  # колонка уже есть
-    conn.commit()
-    _mark_migration("schema_v2_layers")
-    log.info("[db] Миграция schema_v2_layers: добавлены layer/expires_at")
+        _mark_migration("schema_v3_embedding_blob")
+        log.info("[db] Миграция schema_v3_embedding_blob: добавлена колонка embedding_blob")
 
 
 # ── Векторные утилиты ────────────────────────────────────────────────
@@ -238,6 +251,15 @@ def _dot(a: list[float], b: list[float]) -> float:
 
 def _vec_to_bytes(vec: list[float]) -> bytes:
     return struct.pack(f"{len(vec)}f", *vec)
+
+
+def _bytes_to_vec(blob: bytes | memoryview | None) -> list[float]:
+    if not blob:
+        return []
+    raw = bytes(blob)
+    if len(raw) % 4 != 0:
+        return []
+    return list(struct.unpack(f"{len(raw) // 4}f", raw))
 
 
 # ── Кэш эмбеддингов ─────────────────────────────────────────────────
@@ -275,16 +297,16 @@ def embedding_cached(text: str, task: str = "RETRIEVAL_QUERY") -> bool:
 
 
 def _embed_remote(text: str, task: str) -> Optional[list[float]]:
-    """Сетевой вызов Gemini Embeddings (без кэша)."""
+    """Сетевой вызов Gemini Embeddings (без кэша) через общий пул клиентов."""
     try:
         from config import get_active_key, mark_key_used
-        from google import genai
         from google.genai import types
+        from sakura_core.llm import get_client
 
         key = get_active_key()
         if not key:
             return None
-        client = genai.Client(api_key=key)
+        client = get_client(key)
         r = client.models.embed_content(
             model="gemini-embedding-2",
             contents=text,
@@ -425,17 +447,18 @@ def add_to_category(category: str, text: str, layer: str = "long_term") -> bool:
     # Вытеснение если категория переполнена
     _maybe_evict(category)
 
+    vec_blob = _vec_to_bytes(vec) if vec else None
     cur = conn.execute("""
-        INSERT INTO master_memory (category, text, created_at, last_access, layer, expires_at)
-        VALUES (?, ?, date('now'), date('now'), ?, ?)
-    """, (category, text, layer, expires_at))
+        INSERT INTO master_memory (category, text, created_at, last_access, layer, expires_at, embedding_blob)
+        VALUES (?, ?, date('now'), date('now'), ?, ?, ?)
+    """, (category, text, layer, expires_at, vec_blob))
     row_id = cur.lastrowid
 
     if vec:
         try:
             conn.execute(
                 "INSERT INTO vec_master(rowid, embedding) VALUES (?, ?)",
-                (row_id, _vec_to_bytes(vec))
+                (row_id, vec_blob)
             )
             conn.execute(
                 "UPDATE master_memory SET vec_rowid=? WHERE id=?",
@@ -478,13 +501,93 @@ def _find_similar_in_category(
         return _linear_search_in_category(category, vec, threshold)
 
 
+def _delete_vec_rows(conn: sqlite3.Connection, rowids: list[int]) -> None:
+    """Безопасно удалить ссылки из vec_master (sqlite-vec может отсутствовать)."""
+    for vrid in rowids:
+        if not vrid:
+            continue
+        try:
+            conn.execute("DELETE FROM vec_master WHERE rowid = ?", (vrid,))
+        except Exception as e:
+            log.debug(f"[db] delete vec row {vrid}: {type(e).__name__}: {e}")
+
+
+def _linear_search_all_in_category(
+    category: str, vec: list[float], threshold: float, limit: int = 5
+) -> list[dict]:
+    """Косинусный поиск по embedding_blob в категории (fallback при отсутствии sqlite-vec)."""
+    qvec = _normalize(vec)
+    if not qvec:
+        return []
+    conn = _conn()
+    rows = conn.execute("""
+        SELECT id, text, hits, embedding_blob
+        FROM master_memory
+        WHERE category = ?
+          AND embedding_blob IS NOT NULL
+          AND (expires_at IS NULL OR expires_at > datetime('now'))
+    """, (category,)).fetchall()
+    scored: list[tuple[float, dict]] = []
+    for row in rows:
+        cvec = _bytes_to_vec(row["embedding_blob"])
+        if len(cvec) != len(qvec):
+            continue
+        cosine = _dot(qvec, _normalize(cvec))
+        if cosine >= threshold:
+            scored.append((cosine, {
+                "id": row["id"],
+                "text": row["text"],
+                "hits": row["hits"],
+                "cosine": cosine,
+            }))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:limit]]
+
+
 def _linear_search_in_category(
     category: str, vec: list[float], threshold: float
-) -> Optional[sqlite3.Row]:
-    """Линейный fallback-поиск (когда sqlite-vec недоступен)."""
+) -> Optional[dict]:
+    """Линейный fallback-поиск по embedding_blob (когда sqlite-vec недоступен)."""
+    matches = _linear_search_all_in_category(category, vec, threshold, limit=1)
+    return matches[0] if matches else None
+
+
+def find_similar_candidates(
+    category: str, text: str, threshold: float = 0.78, limit: int = 3
+) -> list[dict]:
+    """Найти топ-limit похожих существующих фактов в той же категории (Mem0-дедуп/конфликты)."""
+    if category not in CATEGORY_LABELS or not (text or "").strip():
+        return []
+    vec = _embed(text.strip(), "RETRIEVAL_DOCUMENT")
+    if not vec:
+        return []
     conn = _conn()
-    # Здесь у нас нет векторов в master_memory напрямую — пропускаем merge
-    return None
+    try:
+        rows = conn.execute("""
+            SELECT mm.id, mm.text, mm.hits, distance
+            FROM vec_master
+            JOIN master_memory mm ON mm.vec_rowid = vec_master.rowid
+            WHERE mm.category = ?
+              AND (mm.expires_at IS NULL OR mm.expires_at > datetime('now'))
+              AND vec_master.embedding MATCH ?
+              AND k = ?
+            ORDER BY distance
+        """, (category, _vec_to_bytes(vec), max(limit * 4, 15))).fetchall()
+        out = []
+        for row in rows:
+            cosine = 1.0 - float(row["distance"])
+            if cosine >= threshold:
+                out.append({
+                    "id": row["id"],
+                    "text": row["text"],
+                    "hits": row["hits"],
+                    "cosine": cosine,
+                })
+        if out:
+            return out[:limit]
+    except Exception:
+        pass
+    return _linear_search_all_in_category(category, vec, threshold, limit=limit)
 
 
 def _eviction_score(hits: int, last_access: str) -> float:
@@ -497,17 +600,25 @@ def _eviction_score(hits: int, last_access: str) -> float:
 
 
 def _evict_expired():
-    """Удаляет записи с истёкшим expires_at (рабочий слой)."""
+    """Удаляет записи с истёкшим expires_at (рабочий слой) и их векторы из vec_master."""
     conn = _conn()
+    expired = conn.execute("""
+        SELECT id, vec_rowid FROM master_memory
+        WHERE expires_at IS NOT NULL AND expires_at < datetime('now')
+    """).fetchall()
+    if not expired:
+        return
+    _delete_vec_rows(conn, [r["vec_rowid"] for r in expired if r["vec_rowid"]])
     conn.execute("""
         DELETE FROM master_memory
         WHERE expires_at IS NOT NULL AND expires_at < datetime('now')
     """)
     conn.commit()
+    _cache_clear("mem_ctx")
 
 
 def _maybe_evict(category: str, max_per_cat: int = 50):
-    """Вытесняет наименее ценную запись если категория полна. Якоря не трогает."""
+    """Вытесняет наименее ценную запись (и её вектор в vec_master). Якоря не трогает."""
     _evict_expired()
     conn = _conn()
     count = conn.execute(
@@ -519,7 +630,7 @@ def _maybe_evict(category: str, max_per_cat: int = 50):
         return
 
     rows = conn.execute("""
-        SELECT id, hits, last_access FROM master_memory
+        SELECT id, vec_rowid, hits, last_access FROM master_memory
         WHERE category=? AND pinned=0
         ORDER BY hits ASC, last_access ASC
         LIMIT 5
@@ -529,6 +640,7 @@ def _maybe_evict(category: str, max_per_cat: int = 50):
         return
 
     worst = min(rows, key=lambda r: _eviction_score(r["hits"], r["last_access"]))
+    _delete_vec_rows(conn, [worst["vec_rowid"]])
     conn.execute("DELETE FROM master_memory WHERE id=?", (worst["id"],))
     conn.commit()
 
@@ -804,11 +916,7 @@ def delete_memory(row_id: int) -> bool:
     ).fetchone()
     if row is None:
         return False
-    if row["vec_rowid"]:
-        try:
-            conn.execute("DELETE FROM vec_master WHERE rowid = ?", (row["vec_rowid"],))
-        except Exception as e:
-            log.debug(f"[db] delete vec row: {type(e).__name__}: {e}")
+    _delete_vec_rows(conn, [row["vec_rowid"]])
     conn.execute("DELETE FROM master_memory WHERE id = ?", (row_id,))
     conn.commit()
     _cache_clear("mem_ctx")
@@ -881,9 +989,7 @@ def list_memories(category: str | None = None, offset: int = 0,
 
 
 def update_memory(row_id: int, text: str) -> dict | None:
-    """Исправить текст записи. Старый вектор удаляется (поиск по смыслу не
-    найдёт устаревший текст); новый не строится — это сетевой вызов
-    встраивания, запись остаётся в выдаче по важности и подстроке."""
+    """Обновить текст записи: удалить старый вектор и пересчитать/сохранить новый эмбеддинг."""
     text = (text or "").strip()
     if not text:
         return None
@@ -892,13 +998,23 @@ def update_memory(row_id: int, text: str) -> dict | None:
                        (row_id,)).fetchone()
     if row is None:
         return None
-    if row["vec_rowid"]:
+    _delete_vec_rows(conn, [row["vec_rowid"]])
+    vec = _embed(text, "RETRIEVAL_DOCUMENT")
+    vec_blob = _vec_to_bytes(vec) if vec else None
+    new_vec_rowid = None
+    if vec:
         try:
-            conn.execute("DELETE FROM vec_master WHERE rowid = ?", (row["vec_rowid"],))
+            conn.execute(
+                "INSERT OR REPLACE INTO vec_master(rowid, embedding) VALUES (?, ?)",
+                (row_id, vec_blob),
+            )
+            new_vec_rowid = row_id
         except Exception as e:
             log.debug(f"[db] update vec row: {type(e).__name__}: {e}")
-    conn.execute("UPDATE master_memory SET text = ?, vec_rowid = NULL WHERE id = ?",
-                 (text, row_id))
+    conn.execute(
+        "UPDATE master_memory SET text = ?, vec_rowid = ?, embedding_blob = ?, last_access = date('now') WHERE id = ?",
+        (text, new_vec_rowid, vec_blob, row_id),
+    )
     conn.commit()
     _cache_clear("mem_ctx")
     out = conn.execute("SELECT id, category, text, created_at FROM master_memory WHERE id = ?",

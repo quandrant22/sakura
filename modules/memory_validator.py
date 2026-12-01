@@ -141,6 +141,30 @@ def get_existing_facts(category: str = "facts", limit: int = 50) -> list[str]:
         return []
 
 
+def get_contradiction_candidates(fact: str, category: str = "facts", limit: int = 3) -> list[dict]:
+    """Вернуть до limit существующих записей {id, text} в категории, конфликтующих с фактом."""
+    if not fact or not category:
+        return []
+    try:
+        from memory.db import _conn
+        rows = _conn().execute("""
+            SELECT id, text FROM master_memory
+            WHERE category = ?
+              AND (expires_at IS NULL OR expires_at > datetime('now'))
+            ORDER BY hits DESC, last_access DESC
+            LIMIT 50
+        """, (category,)).fetchall()
+        out = []
+        for row in rows:
+            if check_contradiction(fact, [row["text"]]):
+                out.append({"id": row["id"], "text": row["text"]})
+                if len(out) >= limit:
+                    break
+        return out
+    except Exception:
+        return []
+
+
 def validate_and_check(fact: str, category: str = "") -> tuple[bool, str, Optional[str]]:
     """
     Полная валидация: проверка + проверка противоречий.

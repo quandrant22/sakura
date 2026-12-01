@@ -50,8 +50,9 @@ def test_humanize_command_reply_success():
     call_args, call_kwargs = mock_gen.call_args
     assert "В Москве сейчас +5 градусов" in call_args[0]
     assert call_kwargs["system"] == HUMANIZE_SYSTEM_PROMPT
-    assert "J.A.R.V.I.S." in call_kwargs["system"]
-    assert 'Обращайся к Мастеру строго на "Вы"' in call_kwargs["system"]
+    assert "спутниц" in call_kwargs["system"]
+    assert "на «вы»" in call_kwargs["system"]
+    assert "J.A.R.V.I.S." not in call_kwargs["system"]
 
 
 def test_humanize_command_reply_timeout_fallback():

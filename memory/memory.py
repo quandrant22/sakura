@@ -17,6 +17,7 @@ import json
 import os
 import math
 import tempfile
+import threading
 import logging
 from datetime import datetime, date
 
@@ -229,26 +230,36 @@ def consolidate_memory():
 
 
 # ─────────────────────────────────────────────
-#  История диалога
+#  История диалога (потокобезопасная)
 # ─────────────────────────────────────────────
 
+_history_lock = threading.RLock()
+
+
 def load_history() -> list:
-    if not os.path.exists(HISTORY_FILE):
-        return []
-    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+    with _history_lock:
+        if not os.path.exists(HISTORY_FILE):
+            return []
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return list(data) if isinstance(data, list) else []
+        except (OSError, ValueError) as e:
+            log.warning("[memory] load_history failed: %s", e)
+            return []
 
 
 def save_history(history: list):
-    try:
-        from modules.intimacy_mode import is_intimate_content
-        history = [
-            m for m in history
-            if not any(is_intimate_content(p) for p in m.get("parts", []))
-        ]
-    except Exception:
-        pass
-    _atomic_write(HISTORY_FILE, history)
+    with _history_lock:
+        try:
+            from modules.intimacy_mode import is_intimate_content
+            history = [
+                m for m in history
+                if not any(is_intimate_content(p) for p in m.get("parts", []))
+            ]
+        except Exception:
+            pass
+        _atomic_write(HISTORY_FILE, history)
 
 
 def add_to_history(role: str, text: str):
@@ -259,15 +270,17 @@ def add_to_history(role: str, text: str):
             return
     except Exception:
         pass
-    history = load_history()
-    history.append({"role": role, "parts": [text]})
-    if len(history) > MAX_HISTORY:
-        history = history[-MAX_HISTORY:]
-    save_history(history)
+    with _history_lock:
+        history = load_history()
+        history.append({"role": role, "parts": [text]})
+        if len(history) > MAX_HISTORY:
+            history = history[-MAX_HISTORY:]
+        save_history(history)
 
 
 def get_history() -> list:
-    raw = load_history()
+    with _history_lock:
+        raw = load_history()
     try:
         from modules.intimacy_mode import is_intimate_content
         return [
@@ -278,8 +291,14 @@ def get_history() -> list:
         return raw
 
 
-def clear_history():
-    save_history([])
+def clear_history(keep_last: int = 0):
+    """Очистить историю (keep_last=0) или обрезать скользящим окном до последних keep_last реплик."""
+    with _history_lock:
+        if keep_last and keep_last > 0:
+            cur = load_history()
+            save_history(cur[-keep_last:])
+        else:
+            save_history([])
 
 
 # ─────────────────────────────────────────────

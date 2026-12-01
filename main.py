@@ -116,6 +116,10 @@ async def _run_lifecycle(lifecycle, stop_event: asyncio.Event) -> None:
         from memory.db import close as close_db
         close_db()
 
+    async def _close_llm_clients():
+        from sakura_core.llm import close_clients
+        await close_clients()
+
     await run_services_until_stopped(
         lifecycle.polling,
         lifecycle.websocket,
@@ -124,7 +128,10 @@ async def _run_lifecycle(lifecycle, stop_event: asyncio.Event) -> None:
         [("service components", lambda: graceful_shutdown(
             lifecycle.dispatcher, lifecycle.websocket_server, lifecycle.discord_bot,
         ))],
-        [("sqlite", lambda: asyncio.to_thread(_close_database))],
+        [
+            ("llm_clients", _close_llm_clients),
+            ("sqlite", lambda: asyncio.to_thread(_close_database)),
+        ],
     )
 
 

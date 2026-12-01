@@ -56,6 +56,11 @@ def parse(text: str, count: int) -> list[int] | None:
     return out
 
 
+def _response_schema():
+    from google.genai import types as _t
+    return _t.Schema(type="ARRAY", items=_t.Schema(type="INTEGER"))
+
+
 async def judge(items: list[dict], question: str, entity: str, *, timeout: float = 4.0) -> list[dict]:
     """Отобранные страницы (порядок — по судье). Без сущности — все как есть."""
     items = [it for it in items if it.get("text") or it.get("title")][:MAX_JUDGED]
@@ -67,9 +72,15 @@ async def judge(items: list[dict], question: str, entity: str, *, timeout: float
     from config import MAIN_MODEL
     from sakura_core.llm import generate
     try:
+        schema = _response_schema()
+    except Exception:
+        schema = None
+    try:
         raw = await generate(PROMPT.format(question=question[:300], entity=entity, items=listing),
                              model=MAIN_MODEL, max_tokens=60, temperature=0.0,
-                             safety=False, thinking=False, timeout=timeout)
+                             safety=False, thinking=False, timeout=timeout,
+                             response_mime_type="application/json",
+                             response_schema=schema)
     except Exception as e:
         log.info(f"[search] судья: {type(e).__name__} — правило по словам")
         raw = ""

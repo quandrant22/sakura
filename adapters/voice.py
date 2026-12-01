@@ -74,7 +74,8 @@ class _ReplyStreamer:
                 # Всё ещё ждём заголовок или следующий токен после EMOTION:...\n
                 self._header_buf = after_emotion
                 return
-            if after_emotion.startswith("[") and "]" not in after_emotion and len(after_emotion) < 40:
+            tone_from_llm = bool(getattr(_tts, "TTS_TONE_FROM_LLM", False))
+            if tone_from_llm and after_emotion.startswith("[") and "]" not in after_emotion and len(after_emotion) < 40:
                 self._header_buf = after_emotion
                 return
             clean = _TONE_TAG_RE.sub("", after_emotion).lstrip()

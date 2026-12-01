@@ -12,8 +12,10 @@ modules/secret_diary.py — Секретный дневник Сакуры (бэ
 import asyncio
 import logging
 import random
+import threading
 import time
 from datetime import datetime
+import config
 from config import MAIN_MODEL, BACKGROUND_MODEL_CHAIN
 from sakura_core.llm import generate as _llm_generate
 
@@ -22,6 +24,10 @@ log = logging.getLogger("sakura.diary")
 _LEAK_PROB   = 0.08   # 8% шанс «проговориться» в следующем ответе
 _LEAK_COOLDOWN = 3600  # не чаще раза в час
 _last_leak   = 0.0
+
+_diary_lock = threading.Lock()
+_diary_buffer: list[tuple[str, str]] = []
+_diary_idle_task: asyncio.Task | None = None
 
 
 def _ensure_table():
@@ -39,46 +45,128 @@ def _ensure_table():
     conn.commit()
 
 
-async def write_entry(conversation_summary: str, mood_label: str = "neutral"):
-    """
-    Генерирует дневниковую запись после разговора.
-    Вызывать из reflection после сохранения в память.
-    """
-    from memory.db import get_self_context
+def _save_diary_sync(entry: str, mood_label: str) -> None:
+    from memory.db import _conn, add_to_self, write_gate_open
+    if not write_gate_open():
+        log.info("[diary] write gate closed — skipping diary & self_memory save")
+        return
+    _ensure_table()
+    _conn().execute(
+        "INSERT INTO secret_diary(entry, mood_label) VALUES(?, ?)",
+        (entry, mood_label),
+    )
+    _conn().commit()
+    add_to_self(entry, tag="diary")
 
-    self_ctx = get_self_context()
+
+async def _flush_diary_batch(turns: list[tuple[str, str]]) -> None:
+    if not turns:
+        return
+    from memory.db import get_self_context, write_gate_open
+    if not write_gate_open():
+        log.info("[diary] batch skipped: write gate closed")
+        return
+    try:
+        from modules.intimacy_mode import is_active as _im_active, is_intimate_content
+        if _im_active() or any(is_intimate_content(txt) for txt, _ in turns):
+            log.info("[diary] batch skipped: intimacy filter")
+            return
+    except Exception:
+        pass
+
+    self_ctx = await asyncio.to_thread(get_self_context)
+    combined = "\n---\n".join(txt[:250] for txt, _ in turns)
+    mood_label = turns[-1][1] or "neutral"
 
     prompt = (
-        f"Разговор сегодня: {conversation_summary[:300]}\n"
+        f"Разговоры за последнюю серию реплик ({len(turns)}):\n{combined}\n"
         f"Моё состояние: {self_ctx[:200] if self_ctx else 'обычное'}\n\n"
         "Напиши короткую дневниковую запись от лица Сакуры — что она думает "
-        "после этого разговора на самом деле. Не то что она говорит Мастеру, "
+        "после этих разговоров на самом деле. Не то что она говорит Мастеру, "
         "а внутренний монолог. 2-3 предложения. Честно, иногда уязвимо. "
         "Начни с 'Я' или с мысли. Не пиши 'Дорогой дневник'."
     )
 
     try:
-        entry = await _llm_generate(prompt, model=MAIN_MODEL, safety=False,
-                        thinking=False, chain=BACKGROUND_MODEL_CHAIN)
-
-        if not entry or len(entry) < 10:
-            return
-
-        _ensure_table()
-        from memory.db import _conn
-        _conn().execute(
-            "INSERT INTO secret_diary(entry, mood_label) VALUES(?, ?)",
-            (entry, mood_label)
+        entry = await _llm_generate(
+            prompt, model=MAIN_MODEL, safety=False,
+            thinking=False, chain=BACKGROUND_MODEL_CHAIN,
         )
-        _conn().commit()
-
-        # Также пишем в самопамять
-        from memory.db import add_to_self
-        add_to_self(entry, tag="diary")
-
-        log.debug(f"[diary] Запись: {entry[:60]}")
+        if not entry or len(entry.strip()) < 10:
+            return
+        await asyncio.to_thread(_save_diary_sync, entry.strip(), mood_label)
+        log.debug(f"[diary] Запись батча({len(turns)}): {entry[:60]}")
     except Exception as e:
         log.error(f"[diary] Ошибка: {e}")
+
+
+async def flush_diary() -> None:
+    global _diary_idle_task
+    with _diary_lock:
+        turns = list(_diary_buffer)
+        _diary_buffer.clear()
+        task = _diary_idle_task
+        _diary_idle_task = None
+    if task is not None and task is not asyncio.current_task() and not task.done():
+        task.cancel()
+    if turns:
+        await _flush_diary_batch(turns)
+
+
+def _schedule_diary_idle() -> None:
+    global _diary_idle_task
+    idle_s = float(getattr(config, "MEMORY_EXTRACT_IDLE_S", 300.0) or 0.0)
+    if idle_s <= 0:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _diary_idle_task is not None and not _diary_idle_task.done():
+        _diary_idle_task.cancel()
+
+    async def _wait_and_flush():
+        try:
+            await asyncio.sleep(idle_s)
+            await flush_diary()
+        except asyncio.CancelledError:
+            pass
+
+    _diary_idle_task = loop.create_task(_wait_and_flush(), name="diary-batch-idle-flush")
+
+
+async def write_entry(conversation_summary: str, mood_label: str = "neutral", *, force: bool = False):
+    """
+    Буферизует разговоры и генерирует дневниковую запись батчем с проверкой write_gate_open().
+    """
+    from memory.db import write_gate_open
+    if not write_gate_open():
+        log.info("[diary] write_entry skipped: write gate closed")
+        return False
+    try:
+        from modules.intimacy_mode import is_active as _im_active, is_intimate_content
+        if _im_active() or is_intimate_content(conversation_summary):
+            log.info("[diary] write_entry skipped: intimacy mode/content")
+            return False
+    except Exception:
+        pass
+
+    batch_size = max(1, int(getattr(config, "MEMORY_EXTRACT_BATCH_SIZE", 6) or 6))
+    with _diary_lock:
+        _diary_buffer.append((conversation_summary, mood_label))
+        if force or len(_diary_buffer) >= batch_size:
+            turns = list(_diary_buffer)
+            _diary_buffer.clear()
+            task = _diary_idle_task
+            globals()["_diary_idle_task"] = None
+            if task is not None and not task.done():
+                task.cancel()
+        else:
+            _schedule_diary_idle()
+            return False
+
+    await _flush_diary_batch(turns)
+    return True
 
 
 def get_leak_hint() -> str:

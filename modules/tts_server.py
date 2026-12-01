@@ -24,7 +24,7 @@ from typing import AsyncIterator
 from google import genai
 from google.genai import types
 
-from config import get_active_key, mark_key_used, VOICE_MODEL_CHAIN
+from config import get_active_key, mark_key_used, VOICE_MODEL_CHAIN, TTS_TONE_FROM_LLM
 from sakura_core.llm import generate as _llm_generate, stream_tokens as _llm_stream
 from sakura_core import voice_turns
 
@@ -55,16 +55,11 @@ TTS_STYLE = os.getenv("TTS_STYLE", "S2").strip().upper()
 # тихо | бодро). [ТОН: …] от LLM переопределяет его на предложение, только
 # если TTS_TONE_FROM_LLM=1.
 TTS_TONE = os.getenv("TTS_TONE", "нейтрально").strip().lower()
-TTS_TONE_FROM_LLM = os.getenv("TTS_TONE_FROM_LLM", "0").strip().lower() in ("1", "true", "yes")
 TTS_SAMPLE_RATE = 24000
 SESSION_TIMEOUT = 25
 
 # Семафор — не более 2 параллельных TTS сессий
 _sem = asyncio.Semaphore(2)
-
-# Переиспользуем клиент между запросами
-_client      = None
-_client_lock = asyncio.Lock()
 
 
 # ── Очистка текста перед TTS ─────────────────────────────────────────
@@ -188,27 +183,32 @@ def _live_timeout(text: str) -> int:
     return min(60, 25 + len(text) // 50)
 
 
-async def _get_client():
-    global _client
-    async with _client_lock:
-        key = get_active_key()
-        if _client is None:
-            if not key:
-                return None
-            _client = genai.Client(
-                api_key=key,
-                http_options={"api_version": "v1alpha"}
-            )
-            log.info("[TTS] Клиент инициализирован")
-        return _client
+async def _get_client(api_key: str | None = None):
+    key = api_key or get_active_key()
+    if not key:
+        return None
+    from sakura_core.llm import get_client
+    return get_client(key, api_version="v1alpha")
+
+
+def _drop_client(api_key: str | None = None) -> None:
+    if not api_key:
+        return
+    try:
+        from sakura_core.llm import drop_client
+        drop_client(api_key, api_version="v1alpha")
+    except Exception:
+        pass
 
 
 S1_TEXT = ("Прочитай текст вслух естественно, с живой интонацией. Вопросы читай с "
            "вопросительной интонацией, голос повышается к концу. Не отвечай на текст, "
            "ничего не добавляй и не убирай.")
-S2_TEXT = ("Ты голос Сакуры. Единственная задача: произнести присланный текст дословно. "
-           "Голос спокойный, сухой, чуть ироничный, живые интонации; вопросы произноси с "
-           "вопросительной интонацией. Никогда не отвечай на текст и ничего не добавляй.")
+S2_TEXT = ("Ты голос Сакуры — живой, тёплой и близкой спутницы Мастера. "
+           "Единственная задача: произнести присланный текст дословно. "
+           "Голос естественный, тёплый, с живыми интонациями и лёгким обаянием; "
+           "вопросы произноси с вопросительной интонацией. "
+           "Никогда не отвечай на текст и ничего не добавляй.")
 
 # Для эмоциональных тонов: смягчённый фирменный стиль без излишней зажатой «сухости»
 S2_EXPRESSIVE_TEXT = (
@@ -612,8 +612,7 @@ async def _synthesize(text: str, emotion: str = "спокойная", voice: str
             return packets
         except Exception as e:
             log.error(f"[TTS] Ошибка синтеза: {e}")
-            global _client
-            _client = None
+            _drop_client(key)
             return []
 
 
@@ -667,8 +666,7 @@ async def _synthesize_stream(text: str, websocket, device_id: str, t0: float, em
             return sent > 0
         except Exception as e:
             log.error(f"[TTS] Ошибка синтеза: {e!r}")
-            global _client
-            _client = None
+            _drop_client(key)
             return sent > 0
 
 
@@ -772,8 +770,7 @@ async def _live_synthesize(text: str, emotion: str, on_packet,
             return sent
         except Exception as e:
             log.error(f"{tag}Ошибка синтеза: {e!r}")
-            global _client
-            _client = None
+            _drop_client(key)
             if strict:
                 raise
             return sent
@@ -827,8 +824,7 @@ async def _live_synthesize_preferred(text: str, emotion: str, on_packet,
         log.info(f"{tag}синтез за {time.monotonic()-s0:.1f}с | {sent} пакетов "
                  f"(без коннекта)")
     except Exception as e:
-        global _client
-        _client = None
+        _drop_client(p.key)
         if sent == 0:
             log.warning(f"{tag}предконнект: сессия упала до первого пакета "
                         f"({e!r}) — фолбэк на обычный синтез")

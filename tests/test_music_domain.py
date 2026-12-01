@@ -71,8 +71,9 @@ def test_all_vps_actions_registered():
     # calendar.list): их реализация тоже серверная, поэтому executor=vps.
     # feat/vision: vision.ask, vision.glance.on/off; server/browser-step: browser.task/browser.stop.
     # feat/schedule: schedule.today/tomorrow/week/next/refresh — 31 → 36.
+    # snowrunner.navigate (Vision + Screen Ink штурман) — 36 → 37.
     want = {d.id for d in load() if d.executor == "vps"}
-    assert len(want) == 36
+    assert len(want) == 37
     assert not (want - set(registered())), f"нет хендлеров: {want - set(registered())}"
 
 

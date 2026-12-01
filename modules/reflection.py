@@ -13,9 +13,11 @@ modules/reflection.py — Ночная рефлексия и утреннее р
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import os
+import re
 import tempfile
 from datetime import datetime
 from config import MAIN_MODEL, BACKGROUND_MODEL_CHAIN
@@ -24,6 +26,45 @@ from sakura_core.llm import generate as _llm_generate
 log = logging.getLogger(__name__)
 
 REFLECTION_FILE = "memory/reflection.json"
+NIGHT_HISTORY_KEEP = 20
+
+
+def _reflection_response_schema():
+    from google.genai import types as _t
+    str_arr = _t.Schema(type="ARRAY", items=_t.Schema(type="STRING"))
+    return _t.Schema(
+        type="OBJECT",
+        required=[
+            "facts", "interests", "events", "patterns",
+            "day_summary", "self_observations", "insights", "identity",
+        ],
+        properties={
+            "facts": str_arr,
+            "interests": str_arr,
+            "events": str_arr,
+            "patterns": str_arr,
+            "day_summary": _t.Schema(type="STRING"),
+            "self_observations": str_arr,
+            "insights": str_arr,
+            "identity": str_arr,
+        },
+    )
+
+
+def _trim_history_window(clear_history_fn) -> None:
+    """Ночное скользящее окно вместо полного сброса истории в ноль."""
+    try:
+        sig = inspect.signature(clear_history_fn)
+        if "keep_last" in sig.parameters:
+            clear_history_fn(keep_last=NIGHT_HISTORY_KEEP)
+            return
+    except (TypeError, ValueError):
+        pass
+    from memory.memory import clear_history as _mem_clear
+    if clear_history_fn is _mem_clear:
+        _mem_clear(keep_last=NIGHT_HISTORY_KEEP)
+    else:
+        clear_history_fn()
 
 
 # ── Состояние рефлексии ──────────────────────────────────────────────
@@ -81,8 +122,7 @@ async def run_night_reflection(ask_gemini_fn, add_to_category_fn,
 
     history = await asyncio.to_thread(get_history_fn)
     if len(history) < 4:
-        log.info("[Рефлексия] История пуста, пропускаю.")
-        await asyncio.to_thread(clear_history_fn)
+        log.info("[Рефлексия] История мала, оставляю скользящее окно без анализа.")
         state = await asyncio.to_thread(load_reflection_state)
         state["last_reflection"] = datetime.now().strftime("%Y-%m-%d")
         await asyncio.to_thread(save_reflection_state, state)
@@ -128,10 +168,19 @@ async def run_night_reflection(ask_gemini_fn, add_to_category_fn,
             "identity — 0-1 утверждений о себе, только если есть о чём."
         )
 
-        raw = await _llm_generate(prompt, model=MAIN_MODEL, safety=False,
-                      thinking=False, chain=BACKGROUND_MODEL_CHAIN)
-        raw = raw.replace("```json", "").replace("```", "").strip()
-        data = json.loads(raw)
+        try:
+            schema = _reflection_response_schema()
+        except Exception:
+            schema = None
+        raw = await _llm_generate(
+            prompt, model=MAIN_MODEL, safety=False,
+            thinking=False, chain=BACKGROUND_MODEL_CHAIN,
+            response_mime_type="application/json",
+            response_schema=schema,
+        )
+        raw_clean = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", (raw or "").strip())
+        m = re.search(r"\{.*\}", raw_clean, re.DOTALL)
+        data = json.loads(m.group(0) if m else raw_clean)
 
         # Сохраняем в долгосрочную память (master_memory)
         for cat in ("facts", "interests", "events", "patterns"):
@@ -165,7 +214,7 @@ async def run_night_reflection(ask_gemini_fn, add_to_category_fn,
         if summary:
             await asyncio.to_thread(save_session_summary_fn, summary)
 
-        await asyncio.to_thread(clear_history_fn)
+        await asyncio.to_thread(_trim_history_window, clear_history_fn)
 
         # Сохраняем эмоциональную арку — преемственность через дни
         try:
