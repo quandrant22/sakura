@@ -3,6 +3,8 @@
  * стеклянная верхняя консоль, квантовое Ядро, превью последнего ответа и тактильный Voice Dock.
  */
 
+import { Orbitron_700Bold } from '@expo-google-fonts/orbitron';
+import { useFonts } from 'expo-font';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import {
@@ -29,6 +31,7 @@ import { useMusicStore } from '../../stores/useMusicStore';
 import { ACCENT_THEMES, usePhoneSettingsStore } from '../../stores/usePhoneSettingsStore';
 
 export default function CoreHubScreen() {
+  const [fontsLoaded] = useFonts({ Orbitron_700Bold });
   const router = useRouter();
   const linkState = useConnectionStore((s) => s.linkState);
   const linkInfo = useConnectionStore((s) => s.linkInfo);
@@ -80,7 +83,8 @@ export default function CoreHubScreen() {
 
   const toggleWakeWord = () => {
     haptic();
-    void settings.update({ handsFreeMode: !settings.handsFreeMode });
+    const next = !settings.wake_word_enabled;
+    void settings.update({ wake_word_enabled: next, handsFreeMode: next });
   };
 
   const dotColor = isConnected
@@ -98,20 +102,25 @@ export default function CoreHubScreen() {
       {/* Парящая стеклянная шапка */}
       <View style={styles.topBar}>
         <View style={styles.brandChip}>
-          <SakuraLogo size={20} />
-          <Text style={styles.brandText}>SAKURA</Text>
+          <SakuraLogo size={18} />
+          <Text
+            key={fontsLoaded ? 'sakura-orb' : 'sakura-sys'}
+            style={styles.brandText}
+            allowFontScaling={false}>
+            SAKURA
+          </Text>
           <View style={styles.dividerV} />
           <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
-          <Text style={styles.stateMicro}>
+          <Text style={styles.stateMicro} numberOfLines={1} allowFontScaling={false}>
             {isConnected ? stateTheme.label : linkState === 'connecting' ? 'Связь…' : 'Оффлайн'}
           </Text>
         </View>
 
-        <View style={{ flexDirection: 'row', gap: 6 }}>
+        <View style={styles.topActions}>
           <Pressable
             style={({ pressed }) => [
               styles.pillBtn,
-              !settings.handsFreeMode
+              !settings.wake_word_enabled
                 ? { borderColor: SakuraColors.lineStrong, backgroundColor: SakuraColors.panel }
                 : { borderColor: SakuraColors.cyan + '66', backgroundColor: 'rgba(92,225,255,0.16)' },
               pressed && { opacity: 0.78 },
@@ -122,7 +131,7 @@ export default function CoreHubScreen() {
               color={
                 wakeStatus === 'listening'
                   ? SakuraColors.online
-                  : settings.handsFreeMode
+                  : settings.wake_word_enabled
                   ? SakuraColors.cyan
                   : SakuraColors.inkDim
               }
@@ -131,7 +140,7 @@ export default function CoreHubScreen() {
               style={[
                 styles.pillBtnText,
                 {
-                  color: settings.handsFreeMode ? SakuraColors.cyan : SakuraColors.inkDim,
+                  color: settings.wake_word_enabled ? SakuraColors.cyan : SakuraColors.inkDim,
                 },
               ]}>
               {wakeStatus === 'listening'
@@ -297,15 +306,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingHorizontal: 14,
     paddingTop: 10,
     paddingBottom: 6,
   },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
   brandChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
+    gap: 5,
+    flexShrink: 1,
+    minWidth: 0,
+    paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 999,
     backgroundColor: 'rgba(20, 15, 32, 0.78)',
@@ -314,10 +332,15 @@ const styles = StyleSheet.create({
     borderTopColor: SakuraColors.glassHighlight,
   },
   brandText: {
-    fontFamily: SakuraFonts.displayExtra,
-    fontSize: 13.5,
+    fontFamily: SakuraFonts.display,
+    flexShrink: 0,
+    minWidth: 68,
+    fontSize: 11.5,
+    lineHeight: 15,
     color: SakuraColors.ink,
-    letterSpacing: 2.2,
+    letterSpacing: 0.4,
+    paddingHorizontal: 2,
+    includeFontPadding: false,
   },
   dividerV: {
     width: 1,
@@ -328,24 +351,26 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
+    flexShrink: 0,
   },
   stateMicro: {
-    fontSize: 11.5,
+    flexShrink: 1,
+    fontSize: 10.5,
     color: SakuraColors.inkDim,
     fontWeight: '600',
   },
   pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
     borderTopColor: SakuraColors.glassHighlight,
   },
   pillBtnText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
   },
   banner: {

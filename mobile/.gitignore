@@ -38,8 +38,39 @@ yarn-error.*
 
 example
 
-# generated native folders & local wake model binary assets
+# Native Android project, with generated output and machine-specific signing excluded
 /ios
-/android
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/**/*.keystore
+/android/**/build/
+/android/**/.cxx/
+/android/**/.externalNativeBuild/
 /modules/sakura-wake/android/src/main/assets/
 /*.apk
+
+# Native Android image assets are tracked only where used by Sakura
+!/assets/images/icon.png
+!/assets/images/android-icon-foreground.png
+!/assets/images/android-icon-background.png
+!/assets/images/android-icon-monochrome.png
+!/assets/images/splash-icon.png
+!/assets/images/favicon.png
+!/android/app/src/main/res/drawable-hdpi/splashscreen_logo.png
+!/android/app/src/main/res/drawable-mdpi/splashscreen_logo.png
+!/android/app/src/main/res/drawable-xhdpi/splashscreen_logo.png
+!/android/app/src/main/res/drawable-xxhdpi/splashscreen_logo.png
+!/android/app/src/main/res/drawable-xxxhdpi/splashscreen_logo.png
+!/android/watchface/src/main/res/drawable/preview.png
+!/android/watchface/src/main/res/drawable/sakura_orb.png
+!/android/watchface/src/main/res/drawable-nodpi/sakura_orb_aod.png
+!/android/watchface/src/main/res/drawable-nodpi/sakura_orb_thumb.png
+!/android/watchface/src/main/res/drawable-nodpi/ic_battery.png
+!/android/watchface/src/main/res/drawable-nodpi/ic_heart.png
+!/android/watchface/src/main/res/drawable-nodpi/ic_mic.png
+!/android/watchface/src/main/res/drawable-nodpi/ic_pc.png
+!/android/watchface/src/main/res/drawable-nodpi/ic_phone.png
+!/android/watchface/src/main/res/drawable-nodpi/ic_server.png
+!/android/watchface/src/main/res/drawable-nodpi/ic_steps.png
+!/android/wear/src/main/res/drawable-nodpi/sakura_orb_aod.png

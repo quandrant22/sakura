@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SAKURA NEURAL CORE · Clan HUD</title>
+  <script>
+    if (new URLSearchParams(window.location.search).get('embed') !== '1') {
+      const fontLink = document.createElement('link');
+      fontLink.rel = 'stylesheet';
+      fontLink.href = 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&family=Outfit:wght@200;300;400;500;600&display=swap';
+      document.head.appendChild(fontLink);
+    }
+  </script>
+  <style>
+    :root {
+      --panel-bg: rgba(14, 9, 19, 0.82);
+      --panel-border: rgba(255, 165, 210, 0.2);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+
+    body {
+      background: radial-gradient(circle at 50% 40%, #12081b 0%, #050208 58%, #010102 100%);
+      color: #faeff5;
+      font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .stage-wrapper {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    /* Корпус Galaxy Watch 4 44mm (450x450px) */
+    .device-frame {
+      position: relative;
+      width: 450px;
+      height: 450px;
+      border-radius: 50%;
+      background: #000000;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow:
+        0 0 0 10px #121117,
+        0 0 0 12px #2e293b,
+        0 0 0 16px #09080c,
+        0 30px 110px rgba(0, 0, 0, 0.96),
+        0 0 130px rgba(255, 110, 180, 0.16);
+      transition: all 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    body.mode-full .device-frame {
+      width: 100vw;
+      height: 100vh;
+      border-radius: 0;
+      box-shadow: none;
+    }
+
+    canvas.orb-view {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 1;
+    }
+
+    /* ===================================================
+       БОКОВАЯ СТАТИСТИКА НА ЧАСАХ (450x450)
+       =================================================== */
+    .watch-side-svg {
+      position: absolute;
+      inset: 6px;
+      width: calc(100% - 12px);
+      height: calc(100% - 12px);
+      z-index: 3;
+      pointer-events: none;
+      transition: opacity 0.45s ease;
+    }
+
+    body.mode-full .watch-side-svg,
+    body.mode-full .watch-side-stats {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    body.state-aod .watch-side-svg { opacity: 0.2; }
+
+    .watch-side-stats {
+      position: absolute;
+      inset: 0;
+      z-index: 4;
+      pointer-events: none;
+      transition: opacity 0.45s ease;
+    }
+
+    body.state-aod .watch-side-stats { opacity: 0.18; }
+
+    .w-wing {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    .w-wing-left {
+      left: 20px;
+      align-items: flex-start;
+      text-align: left;
+    }
+
+    .w-wing-right {
+      right: 20px;
+      align-items: flex-end;
+      text-align: right;
+    }
+
+    .w-stat {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .w-lbl {
+      font-size: 7.5px;
+      letter-spacing: 1.2px;
+      color: rgba(255, 195, 224, 0.55);
+      text-transform: uppercase;
+    }
+
+    .w-wing-right .w-lbl {
+      color: rgba(125, 238, 255, 0.58);
+    }
+
+    .w-val {
+      font-size: 10.5px;
+      font-weight: 500;
+      letter-spacing: 0.5px;
+      color: rgba(255, 244, 250, 0.92);
+      text-shadow: 0 1px 10px rgba(0, 0, 0, 0.95);
+    }
+
+    .w-val small {
+      font-size: 8px;
+      font-weight: 300;
+      opacity: 0.7;
+    }
+
+    /* ===================================================
+       ЦЕНТРАЛЬНЫЙ HUD (ЧАСЫ И СТАТУС)
+       =================================================== */
+    .watch-hud {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 36px 22px;
+    }
+
+    body.mode-full .watch-hud {
+      padding: 40px 48px 96px;
+    }
+
+    .hud-top {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-shadow: 0 2px 16px rgba(0, 0, 0, 0.95);
+    }
+
+    .watch-clock-row {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+    }
+
+    .watch-time {
+      font-weight: 200;
+      font-size: 40px;
+      letter-spacing: 2.5px;
+      line-height: 1;
+      color: rgba(255, 246, 251, 0.95);
+      transition: all 0.45s ease;
+    }
+
+    .watch-sec {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 300;
+      color: rgba(255, 145, 198, 0.85);
+      transition: opacity 0.4s ease;
+    }
+
+    body.state-aod .watch-time { color: rgba(255, 175, 212, 0.7); }
+    body.state-aod .watch-sec  { opacity: 0; }
+
+    .watch-date {
+      margin-top: 4px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9.5px;
+      letter-spacing: 1.5px;
+      color: rgba(255, 215, 234, 0.56);
+    }
+
+    body.state-aod .watch-date { opacity: 0.25; }
+
+    .sakura-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: rgba(11, 6, 16, 0.68);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 168, 212, 0.24);
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.7);
+      font-size: 11px;
+      font-weight: 300;
+      letter-spacing: 0.5px;
+      color: rgba(255, 238, 247, 0.94);
+      transition: opacity 0.45s ease;
+    }
+
+    body.state-aod .sakura-status-pill { opacity: 0.16; }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #ff85b8;
+      box-shadow: 0 0 9px #ff85b8;
+      transition: all 0.35s ease;
+    }
+
+    .status-code {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9px;
+      letter-spacing: 1.2px;
+      color: rgba(125, 238, 255, 0.78);
+    }
+
+    /* ===================================================
+       БОКОВАЯ СТАТИСТИКА НА ПК (FULLSCREEN КРЫЛЬЯ)
+       =================================================== */
+    .pc-wing {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 6;
+      pointer-events: none;
+      width: 265px;
+      opacity: 0;
+      transition: opacity 0.55s ease;
+      font-family: 'JetBrains Mono', monospace;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    body.mode-full .pc-wing { opacity: 1; }
+    body.state-aod .pc-wing { opacity: 0.1 !important; }
+
+    .pc-wing-left  { left: 34px; }
+    .pc-wing-right { right: 34px; text-align: right; }
+
+    .device-card {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(14, 9, 20, 0.58);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 165, 210, 0.14);
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    .pc-wing-left .device-card {
+      border-left: 2px solid rgba(255, 130, 190, 0.65);
+    }
+
+    .pc-wing-right .device-card {
+      border-right: 2px solid rgba(114, 239, 255, 0.65);
+    }
+
+    .dc-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      letter-spacing: 1.6px;
+      margin-bottom: 8px;
+      color: rgba(255, 200, 226, 0.9);
+    }
+
+    .pc-wing-right .dc-head {
+      flex-direction: row-reverse;
+      color: rgba(135, 240, 255, 0.9);
+    }
+
+    .dc-badge {
+      font-size: 8.5px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(114, 239, 255, 0.12);
+      color: #8cf2ff;
+    }
+
+    .dc-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: rgba(255, 235, 245, 0.58);
+      margin-top: 5px;
+    }
+
+    .pc-wing-right .dc-row {
+      flex-direction: row-reverse;
+    }
+
+    .dc-val {
+      color: rgba(255, 246, 252, 0.94);
+    }
+
+    .dc-bar {
+      height: 3px;
+      width: 100%;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 2px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .dc-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #ff7eb3, #72efff);
+      transition: width 0.5s ease;
+    }
+
+    /* ===================================================
+       ДОК-ПАНЕЛЬ УПРАВЛЕНИЯ
+       =================================================== */
+    .header-badge {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      letter-spacing: 2.4px;
+      text-transform: uppercase;
+      color: rgba(255, 205, 230, 0.45);
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .controls-dock {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 30;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: 18px;
+      background: var(--panel-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--panel-border);
+      box-shadow: 0 12px 42px rgba(0, 0, 0, 0.75);
+      max-width: 96vw;
+    }
+
+    .ctrl-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.04);
+      color: rgba(255, 238, 246, 0.82);
+      font-family: 'Outfit', sans-serif;
+      font-size: 12px;
+      padding: 6.5px 11.5px;
+      border-radius: 11px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .ctrl-btn:hover {
+      background: rgba(255, 130, 190, 0.16);
+      border-color: rgba(255, 150, 200, 0.4);
+      color: #fff;
+    }
+
+    .ctrl-btn.active {
+      background: linear-gradient(135deg, rgba(255, 105, 175, 0.35), rgba(114, 239, 255, 0.22));
+      border-color: rgba(255, 175, 215, 0.72);
+      color: #fff;
+      box-shadow: 0 0 16px rgba(255, 110, 180, 0.3);
+    }
+
+    .ctrl-divider {
+      width: 1px;
+      height: 20px;
+      background: rgba(255, 255, 255, 0.12);
+      margin: 0 2px;
+    }
+
+    @media (max-width: 500px) {
+      .device-frame { transform: scale(0.8); }
+      .pc-wing { display: none; }
+    }
+
+    body.mode-embed {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      min-height: 0;
+      overflow: hidden;
+      background: #000000;
+    }
+
+    body.mode-embed .header-badge,
+    body.mode-embed .watch-side-svg,
+    body.mode-embed .watch-side-stats,
+    body.mode-embed .watch-hud,
+    body.mode-embed .pc-wing,
+    body.mode-embed .controls-dock {
+      display: none !important;
+    }
+
+    body.mode-embed .stage-wrapper {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+    }
+
+    body.mode-embed .device-frame {
+      width: 100%;
+      height: 100%;
+      border-radius: 0;
+      background: #000000;
+      box-shadow: none;
+      transform: none;
+      cursor: default;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="state-idle">
+
+  <div class="header-badge">SAKURA NEURAL SWARM · CLAN TELEMETRY</div>
+
+  <div class="stage-wrapper">
+    <div class="device-frame" id="device-frame" title="Тапни, чтобы сменить режим">
+      <canvas class="orb-view" id="canvas-main"></canvas>
+
+      <!-- Дуги-индикаторы по бокам экрана часов -->
+      <svg class="watch-side-svg" viewBox="0 0 438 438">
+        <defs>
+          <linearGradient id="leftArcG" x1="0%" y1="100%" x2="0%" y2="0%">
+            <stop offset="0%" stop-color="#ff69ab" stop-opacity="0.85" />
+            <stop offset="100%" stop-color="#ffd9ec" stop-opacity="0.9" />
+          </linearGradient>
+          <linearGradient id="rightArcG" x1="0%" y1="100%" x2="0%" y2="0%">
+            <stop offset="0%" stop-color="#72efff" stop-opacity="0.85" />
+            <stop offset="100%" stop-color="#ff94c8" stop-opacity="0.85" />
+          </linearGradient>
+        </defs>
+        <!-- Левая шкала (заряд Watch 4 — 84%) -->
+        <path d="M 60 344 A 208 208 0 0 1 60 94" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="2.5" stroke-linecap="round" />
+        <path d="M 60 344 A 208 208 0 0 1 51 118" fill="none" stroke="url(#leftArcG)" stroke-width="2.5" stroke-linecap="round" />
+        <!-- Правая шкала (связь клана / телефон A34 — 91%) -->
+        <path d="M 378 94 A 208 208 0 0 1 378 344" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="2.5" stroke-linecap="round" />
+        <path d="M 384 110 A 208 208 0 0 1 378 344" fill="none" stroke="url(#rightArcG)" stroke-width="2.5" stroke-linecap="round" />
+      </svg>
+
+      <!-- Боковая статистика для Galaxy Watch 4 -->
+      <div class="watch-side-stats">
+        <div class="w-wing w-wing-left">
+          <div class="w-stat">
+            <span class="w-lbl">WATCH</span>
+            <span class="w-val">84<small>%</small></span>
+          </div>
+          <div class="w-stat">
+            <span class="w-lbl">PULSE</span>
+            <span class="w-val">♥ <span class="js-bpm">72</span></span>
+          </div>
+          <div class="w-stat">
+            <span class="w-lbl">STEPS</span>
+            <span class="w-val">6.4<small>k</small></span>
+          </div>
+        </div>
+
+        <div class="w-wing w-wing-right">
+          <div class="w-stat">
+            <span class="w-lbl">A34 LINK</span>
+            <span class="w-val">91<small>%</small></span>
+          </div>
+          <div class="w-stat">
+            <span class="w-lbl">VPS</span>
+            <span class="w-val"><span class="js-ping">14</span><small>ms</small></span>
+          </div>
+          <div class="w-stat">
+            <span class="w-lbl">WIN PC</span>
+            <span class="w-val">ON <small>38%</small></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Время сверху и статус снизу -->
+      <div class="watch-hud">
+        <div class="hud-top">
+          <div class="watch-clock-row">
+            <div class="watch-time" id="watch-time">22:28</div>
+            <div class="watch-sec" id="watch-sec">00</div>
+          </div>
+          <div class="watch-date">ПН 30 НОЯ · GEMINI CORE</div>
+        </div>
+
+        <div class="sakura-status-pill">
+          <span class="status-dot" id="status-dot"></span>
+          <span id="status-text">Рядом, братик</span>
+          <span class="status-code" id="status-code">// IDLE</span>
+        </div>
+      </div>
+
+      <!-- Боковая статистика для ПК (Fullscreen) -->
+      <div class="pc-wing pc-wing-left">
+        <div class="device-card">
+          <div class="dc-head"><span>GALAXY WATCH 4</span><span class="dc-badge">44MM · BT</span></div>
+          <div class="dc-row"><span>BATTERY</span><span class="dc-val">84%</span></div>
+          <div class="dc-row"><span>HEART RATE</span><span class="dc-val">♥ <span class="js-bpm">72</span> BPM</span></div>
+          <div class="dc-row"><span>STEPS TODAY</span><span class="dc-val">6,420</span></div>
+          <div class="dc-bar"><div class="dc-bar-fill" style="width: 84%"></div></div>
+        </div>
+        <div class="device-card">
+          <div class="dc-head"><span>WINDOWS PC</span><span class="dc-badge">LOCAL</span></div>
+          <div class="dc-row"><span>CPU / GPU</span><span class="dc-val"><span class="js-cpu">38</span>% · 54°C</span></div>
+          <div class="dc-row"><span>RAM USAGE</span><span class="dc-val">14.2 / 32 GB</span></div>
+          <div class="dc-bar"><div class="dc-bar-fill" id="bar-cpu" style="width: 38%"></div></div>
+        </div>
+      </div>
+
+      <div class="pc-wing pc-wing-right">
+        <div class="device-card">
+          <div class="dc-head"><span>GALAXY A34</span><span class="dc-badge">HUB · 5G</span></div>
+          <div class="dc-row"><span>BATTERY</span><span class="dc-val">91%</span></div>
+          <div class="dc-row"><span>DATA LAYER</span><span class="dc-val">SYNCED</span></div>
+          <div class="dc-row"><span>AUDIO ROUTE</span><span class="dc-val">WATCH / BUDS</span></div>
+          <div class="dc-bar"><div class="dc-bar-fill" style="width: 91%"></div></div>
+        </div>
+        <div class="device-card">
+          <div class="dc-head"><span>VPS · BRAIN</span><span class="dc-badge">ONLINE</span></div>
+          <div class="dc-row"><span>LATENCY</span><span class="dc-val"><span class="js-ping">14</span> ms</span></div>
+          <div class="dc-row"><span>GEMINI API</span><span class="dc-val" id="pc-engine">STANDBY</span></div>
+          <div class="dc-row"><span>NEURAL SYNAPSES</span><span class="dc-val">180 / FULL MESH</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Нижняя панель -->
+  <div class="controls-dock">
+    <button class="ctrl-btn active" data-state="idle">🌸 Нежность</button>
+    <button class="ctrl-btn" data-state="listening">🩵 Слушает</button>
+    <button class="ctrl-btn" data-state="thinking">💜 Думает</button>
+    <button class="ctrl-btn" data-state="speaking">✨ Говорит</button>
+    <button class="ctrl-btn" data-state="alert">🔥 Внимание</button>
+    <button class="ctrl-btn" data-state="aod">🌙 AoD</button>
+    <div class="ctrl-divider"></div>
+    <button class="ctrl-btn" id="btn-mic">🎙 Микрофон</button>
+    <button class="ctrl-btn" id="btn-mode">🖥 Экран ПК</button>
+  </div>
+
+  <script>
+    const query = new URLSearchParams(window.location.search);
+    const EMBED_MODE = query.get('embed') === '1';
+    const MANUAL_FRAME_MODE = query.get('manual') === '1';
+    const CAPTURE_LOOP_MODE = query.get('capture') === '1';
+    const QUERY_LOOP_SEC = Number.parseFloat(query.get('loopSec') || '');
+    if (EMBED_MODE) document.body.classList.add('mode-embed', 'mode-full');
+
+    // =========================================================
+    // 1. ЧАСЫ И ЖИВАЯ ТЕЛЕМЕТРИЯ
+    // =========================================================
+    function updateClock() {
+      const d = new Date();
+      document.getElementById('watch-time').textContent =
+        `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      document.getElementById('watch-sec').textContent =
+        String(d.getSeconds()).padStart(2, '0');
+    }
+    if (!EMBED_MODE) {
+      updateClock();
+      setInterval(updateClock, 1000);
+
+      setInterval(() => {
+        const bpm = currentState === 'alert' ? (108 + Math.floor(Math.random() * 6)) : (71 + Math.floor(Math.random() * 4));
+        const ping = 12 + Math.floor(Math.random() * 5);
+        const cpu = 34 + Math.floor(Math.random() * 9);
+        document.querySelectorAll('.js-bpm').forEach(el => el.textContent = bpm);
+        document.querySelectorAll('.js-ping').forEach(el => el.textContent = ping);
+        document.querySelectorAll('.js-cpu').forEach(el => el.textContent = cpu);
+        document.getElementById('bar-cpu').style.width = `${cpu}%`;
+      }, 2200);
+    }
+
+    // =========================================================
+    // 2. СОСТОЯНИЯ (БЕЗ БЕШЕНОГО ВРАЩЕНИЯ!)
+    // =========================================================
+    const STATES = {
+      idle: {
+        label: 'Рядом, братик',
+        code: '// IDLE',
+        engine: 'STANDBY',
+        dot: '#ff85b8',
+        rotSpeed: 0.12,     // спокойное благородное вращение
+        driftSpeed: 0.16,
+        pulseSpeed: 1.2,
+        synapseBoost: 0.42,
+        waveAmp: 0.025,
+        audioSim: 0.06,
+        petalSpeed: 0.15,
+        aod: 0.0
+      },
+      listening: {
+        label: 'Слушаю тебя…',
+        code: '// RX VOICE',
+        engine: 'LISTENING',
+        dot: '#72efff',
+        rotSpeed: 0.16,     // почти та же скорость, никакого вертолёта!
+        driftSpeed: 0.22,
+        pulseSpeed: 2.0,
+        synapseBoost: 0.78,
+        waveAmp: 0.05,
+        audioSim: 0.56,
+        petalSpeed: 0.18,
+        aod: 0.0
+      },
+      thinking: {
+        label: 'Плету ответ…',
+        code: '// GEMINI',
+        engine: 'THINKING',
+        dot: '#c584ff',
+        rotSpeed: 0.18,     // спокойная собранность, работают нейро-волны!
+        driftSpeed: 0.26,
+        pulseSpeed: 2.8,    // быстрые импульсы по синапсам вместо кручения
+        synapseBoost: 0.95,
+        waveAmp: 0.045,
+        audioSim: 0.18,
+        petalSpeed: 0.20,
+        aod: 0.0
+      },
+      speaking: {
+        label: 'Говорю с тобой ✦',
+        code: '// TX VOICE',
+        engine: 'SPEAKING',
+        dot: '#ffd4ea',
+        rotSpeed: 0.17,
+        driftSpeed: 0.24,
+        pulseSpeed: 2.4,
+        synapseBoost: 0.85,
+        waveAmp: 0.07,
+        audioSim: 0.78,
+        petalSpeed: 0.20,
+        aod: 0.0
+      },
+      alert: {
+        label: 'Пульс за 110! ♥',
+        code: '// ALERT',
+        engine: 'PRIORITY',
+        dot: '#ff5c7a',
+        rotSpeed: 0.18,
+        driftSpeed: 0.25,
+        pulseSpeed: 3.4,
+        synapseBoost: 0.90,
+        waveAmp: 0.08,
+        audioSim: 0.40,
+        petalSpeed: 0.22,
+        aod: 0.0
+      },
+      aod: {
+        label: 'Спящий контур',
+        code: '// AoD',
+        engine: 'SLEEP',
+        dot: '#7a4962',
+        rotSpeed: 0.04,
+        driftSpeed: 0.05,
+        pulseSpeed: 0.5,
+        synapseBoost: 0.14,
+        waveAmp: 0.0,
+        audioSim: 0.0,
+        petalSpeed: 0.04,
+        aod: 1.0
+      }
+    };
+
+    let currentState = 'idle';
+    let externalAudioLevel = null;
+    const live = { ...STATES.idle, audio: 0 };
+
+    // =========================================================
+    // 3. 3D-МАТЕМАТИКА И HDR BLOOM
+    // =========================================================
+    function rot3D(x, y, z, rx, ry, rz) {
+      const cz = Math.cos(rz), sz = Math.sin(rz);
+      const x1 = x * cz - y * sz, y1 = x * sz + y * cz, z1 = z;
+      const cx = Math.cos(rx), sx = Math.sin(rx);
+      const y2 = y1 * cx - z1 * sx, z2 = y1 * sx + z1 * cx, x2 = x1;
+      const cy = Math.cos(ry), sy = Math.sin(ry);
+      const x3 = x2 * cy + z2 * sy, z3 = -x2 * sy + z2 * cy, y3 = y2;
+      return { x: x3, y: y3, z: z3 };
+    }
+
+    class BloomPipeline {
+      constructor() {
+        this.b1 = document.createElement('canvas');
+        this.b2 = document.createElement('canvas');
+        this.c1 = this.b1.getContext('2d');
+        this.c2 = this.b2.getContext('2d');
+      }
+      apply(mainCanvas, mainCtx, intensity = 0.85) {
+        const w = mainCanvas.width, h = mainCanvas.height;
+        if (w < 10 || h < 10 || intensity <= 0.01) return;
+
+        const w1 = Math.max(4, Math.floor(w / 4));
+        const h1 = Math.max(4, Math.floor(h / 4));
+        const w2 = Math.max(4, Math.floor(w / 10));
+        const h2 = Math.max(4, Math.floor(h / 10));
+
+        if (this.b1.width !== w1 || this.b1.height !== h1) { this.b1.width = w1; this.b1.height = h1; }
+        if (this.b2.width !== w2 || this.b2.height !== h2) { this.b2.width = w2; this.b2.height = h2; }
+
+        this.c1.imageSmoothingEnabled = true;
+        this.c1.imageSmoothingQuality = 'high';
+        this.c1.clearRect(0, 0, w1, h1);
+        this.c1.drawImage(mainCanvas, 0, 0, w1, h1);
+
+        this.c2.imageSmoothingEnabled = true;
+        this.c2.imageSmoothingQuality = 'high';
+        this.c2.clearRect(0, 0, w2, h2);
+        this.c2.drawImage(this.b1, 0, 0, w2, h2);
+
+        mainCtx.save();
+        mainCtx.setTransform(1, 0, 0, 1, 0, 0);
+        mainCtx.globalCompositeOperation = 'lighter';
+        mainCtx.imageSmoothingEnabled = true;
+        mainCtx.imageSmoothingQuality = 'high';
+
+        mainCtx.globalAlpha = 0.26 * intensity;
+        mainCtx.drawImage(this.b1, 0, 0, w, h);
+        mainCtx.globalAlpha = 0.34 * intensity;
+        mainCtx.drawImage(this.b2, 0, 0, w, h);
+        mainCtx.restore();
+      }
+    }
+
+    // =========================================================
+    // 4. ГЕНЕРАЦИЯ ПОЛНОЙ НЕЙРО-СФЕРЫ (180 УЗЛОВ НА ВЕСЬ ОРБ)
+    // =========================================================
+    let randomSeed = 2202;
+    function seededRandom() {
+      randomSeed = (randomSeed * 48271) % 2147483647;
+      return (randomSeed - 1) / 2147483646;
+    }
+
+    const SWARM_COUNT = 180;
+    const swarmNodes = [];
+    for (let i = 0; i < SWARM_COUNT; i++) {
+      const phi = Math.acos(1 - (2 * (i + 0.5)) / SWARM_COUNT);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      // Внешняя сфера + внутренний слой ядра для объёма
+      const shell = i % 4 === 0 ? 0.66 : (0.90 + (i % 3) * 0.06);
+      swarmNodes.push({
+        phi,
+        theta,
+        shell,
+        size: 1.05 + (i % 4) * 0.38,
+        cyan: i % 3 === 0,
+        phase: (i * 0.73) % (Math.PI * 2)
+      });
+    }
+
+    // Лепестки сакуры (14 нежных лепестков, плавно парящих без шторма)
+    const petals = [];
+    for (let i = 0; i < 14; i++) {
+      const phase = seededRandom() * 6.28;
+      petals.push({
+        nx: 0.10 + seededRandom() * 0.80,
+        ny: 0.10 + seededRandom() * 0.80,
+        size: 7.5 + seededRandom() * 7.5,
+        alpha: 0.56 + seededRandom() * 0.28,
+        rx: seededRandom() * 6.28,
+        ry: seededRandom() * 6.28,
+        rz: seededRandom() * 6.28,
+        initialRx: 0,
+        initialRy: 0,
+        initialRz: 0,
+        vrx: (seededRandom() - 0.5) * 0.016,
+        vry: (seededRandom() - 0.5) * 0.018,
+        vrz: (seededRandom() - 0.5) * 0.012,
+        vx: (seededRandom() - 0.35) * 0.0007,
+        vy: 0.0007 + seededRandom() * 0.0010,
+        swayX: 10 + seededRandom() * 14,
+        swayY: 8 + seededRandom() * 12,
+        phase
+      });
+      const petal = petals[petals.length - 1];
+      petal.initialRx = petal.rx;
+      petal.initialRy = petal.ry;
+      petal.initialRz = petal.rz;
+    }
+
+    function drawSakuraPetal(ctx, p, minDim) {
+      const L = p.size * (minDim / 360);
+      const W = L * 0.80;
+
+      const pt = (lx, ly) => {
+        const r = rot3D(lx, ly, 0, p.rx, p.ry, p.rz);
+        const s = 340 / (340 - r.z);
+        return { x: p.x + r.x * s, y: p.y + r.y * s };
+      };
+
+      const base     = pt(0, L * 0.54);
+      const tipNotch = pt(0, -L * 0.32);
+      const tipR     = pt(W * 0.25, -L * 0.50);
+      const tipL     = pt(-W * 0.25, -L * 0.50);
+
+      const c1R = pt(W * 0.58, L * 0.20), c2R = pt(W * 0.62, -L * 0.36);
+      const cNR1 = pt(W * 0.11, -L * 0.50), cNR2 = pt(W * 0.04, -L * 0.40);
+      const cNL1 = pt(-W * 0.04, -L * 0.40), cNL2 = pt(-W * 0.11, -L * 0.50);
+      const c1L = pt(-W * 0.62, -L * 0.36), c2L = pt(-W * 0.58, L * 0.20);
+
+      const nz = Math.cos(p.rx) * Math.cos(p.ry);
+      const facing = Math.abs(nz);
+      const alpha = p.alpha * (1 - live.aod * 0.92) * (0.65 + 0.35 * facing);
+      if (alpha < 0.02) return;
+
+      const grad = ctx.createLinearGradient(base.x, base.y, (tipL.x + tipR.x) * 0.5, (tipL.y + tipR.y) * 0.5);
+      if (currentState === 'listening') {
+        grad.addColorStop(0.0, `rgba(140, 215, 255, ${alpha * 0.85})`);
+        grad.addColorStop(0.5, `rgba(255, 168, 218, ${alpha * 0.92})`);
+        grad.addColorStop(1.0, `rgba(240, 252, 255, ${alpha})`);
+      } else {
+        grad.addColorStop(0.0, `rgba(255, 98, 164, ${alpha * 0.88})`);
+        grad.addColorStop(0.5, `rgba(255, 180, 215, ${alpha * 0.92})`);
+        grad.addColorStop(1.0, `rgba(255, 246, 252, ${alpha})`);
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(base.x, base.y);
+      ctx.bezierCurveTo(c1R.x, c1R.y, c2R.x, c2R.y, tipR.x, tipR.y);
+      ctx.bezierCurveTo(cNR1.x, cNR1.y, cNR2.x, cNR2.y, tipNotch.x, tipNotch.y);
+      ctx.bezierCurveTo(cNL1.x, cNL1.y, cNL2.x, cNL2.y, tipL.x, tipL.y);
+      ctx.bezierCurveTo(c1L.x, c1L.y, c2L.x, c2L.y, base.x, base.y);
+      ctx.closePath();
+
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.lineWidth = Math.max(0.6, L * 0.04);
+      ctx.strokeStyle = `rgba(255, 238, 250, ${alpha * 0.55})`;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // =========================================================
+    // 5. МИКРОФОН И УПРАВЛЕНИЕ
+    // =========================================================
+    let micEnabled = false, analyser = null, micData = null;
+
+    async function toggleMic() {
+      const btn = document.getElementById('btn-mic');
+      if (micEnabled) {
+        micEnabled = false;
+        btn.classList.remove('active');
+        btn.textContent = '🎙 Микрофон';
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const actx = new (window.AudioContext || window.webkitAudioContext)();
+        analyser = actx.createAnalyser();
+        analyser.fftSize = 128;
+        actx.createMediaStreamSource(stream).connect(analyser);
+        micData = new Uint8Array(analyser.frequencyBinCount);
+        micEnabled = true;
+        btn.classList.add('active');
+        btn.textContent = '🎙 Мик активен';
+        setState('listening');
+      } catch (e) {
+        alert('Братик, браузер не дал доступ к микрофону — работает симуляция голоса!');
+      }
+    }
+    document.getElementById('btn-mic').addEventListener('click', toggleMic);
+
+    const stateOrder = ['idle', 'listening', 'thinking', 'speaking', 'alert', 'aod'];
+
+    function setState(name, audioLevel = null) {
+      if (name === 'offline') name = 'idle';
+      if (!STATES[name]) return;
+      currentState = name;
+      externalAudioLevel = Number.isFinite(audioLevel)
+        ? Math.max(0, Math.min(1, audioLevel))
+        : null;
+      stateOrder.forEach(state => document.body.classList.remove(`state-${state}`));
+      document.body.classList.add(`state-${name}`);
+
+      document.querySelectorAll('.ctrl-btn[data-state]').forEach(b => {
+        b.classList.toggle('active', b.dataset.state === name);
+      });
+
+      const cfg = STATES[name];
+      document.getElementById('status-text').textContent = cfg.label;
+      document.getElementById('status-code').textContent = cfg.code;
+      document.getElementById('pc-engine').textContent = cfg.engine;
+
+      const dot = document.getElementById('status-dot');
+      dot.style.background = cfg.dot;
+      dot.style.boxShadow = `0 0 10px ${cfg.dot}`;
+    }
+    window.setSakuraState = setState;
+
+    document.querySelectorAll('.ctrl-btn[data-state]').forEach(btn => {
+      btn.addEventListener('click', () => setState(btn.dataset.state));
+    });
+
+    document.getElementById('device-frame').addEventListener('click', () => {
+      const next = stateOrder[(stateOrder.indexOf(currentState) + 1) % stateOrder.length];
+      setState(next);
+    });
+
+    const canvas = document.getElementById('canvas-main');
+    const ctx = canvas.getContext('2d');
+    const bloom = new BloomPipeline();
+    let viewW = 450, viewH = 450, dpr = 1;
+
+    function resize() {
+      const rect = document.getElementById('device-frame').getBoundingClientRect();
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewW = rect.width;
+      viewH = rect.height;
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    document.getElementById('btn-mode').addEventListener('click', function () {
+      const isFull = document.body.classList.toggle('mode-full');
+      this.classList.toggle('active', isFull);
+      this.textContent = isFull ? '⌚ Watch 4 (450px)' : '🖥 Экран ПК';
+      setTimeout(resize, 40);
+      setTimeout(resize, 380);
+    });
+
+    // =========================================================
+    // 6. ГЛАВНЫЙ ЦИКЛ РЕНДЕРА (НАКОПЛЕНИЕ ФАЗЫ = 0 СКАЧКОВ!)
+    // =========================================================
+    const lerp = (a, b, k) => a + (b - a) * k;
+    let lastTime = performance.now();
+
+    // Накопленные углы — гарантируют идеально плавную смену режимов без бешеного кручения
+    let orbRotY = 0;
+    let orbRotX = 0;
+    let driftPhase = 0;
+    let pulsePhase = 0;
+    let ringPhase = 0;
+    let tiltPhase = 0;
+    let nodePhase = 0;
+    let audioPhaseA = 0;
+    let audioPhaseB = 0;
+    let audioPhaseC = 0;
+    let capturePhase = 0;
+    const CAPTURE_LOOP_SECONDS =
+      Number.isFinite(QUERY_LOOP_SEC) && QUERY_LOOP_SEC >= 1.0 ? QUERY_LOOP_SEC : 5.88;
+    const TAU = Math.PI * 2;
+
+    function renderFrame(dt) {
+      const target = STATES[currentState];
+      const k = 1 - Math.exp(-dt * 4.0);
+
+      live.rotSpeed     = lerp(live.rotSpeed,     target.rotSpeed, k);
+      live.driftSpeed   = lerp(live.driftSpeed,   target.driftSpeed, k);
+      live.pulseSpeed   = lerp(live.pulseSpeed,   target.pulseSpeed, k);
+      live.synapseBoost = lerp(live.synapseBoost, target.synapseBoost, k);
+      live.waveAmp      = lerp(live.waveAmp,      target.waveAmp, k);
+      live.petalSpeed   = lerp(live.petalSpeed,   target.petalSpeed, k);
+      live.aod          = lerp(live.aod,          target.aod, k);
+
+      // Голосовая волна
+      let rawAudio = 0;
+      if (externalAudioLevel !== null) {
+        rawAudio = externalAudioLevel;
+      } else if (micEnabled && analyser) {
+        analyser.getByteFrequencyData(micData);
+        let sum = 0;
+        for (let i = 0; i < 24; i++) sum += micData[i];
+        rawAudio = Math.min(1, sum / (24 * 160));
+      } else {
+        audioPhaseA += dt * 7.1;
+        audioPhaseB += dt * 13.6;
+        audioPhaseC += dt * 3.2;
+        const wave = 0.5 + 0.5 * (Math.sin(audioPhaseA) * 0.45 + Math.sin(audioPhaseB) * 0.35 + Math.cos(audioPhaseC) * 0.2);
+        rawAudio = wave * target.audioSim;
+      }
+      live.audio = lerp(live.audio, rawAudio, 1 - Math.exp(-dt * 12));
+
+      // Плавное накопление фаз (без скачков и без «рулетки»)
+      if (CAPTURE_LOOP_MODE) {
+        const phase = capturePhase * TAU;
+        orbRotY = phase;
+        orbRotX = Math.sin(phase) * 0.22;
+        driftPhase = Math.sin(phase) * 0.35;
+        pulsePhase = phase * 2;
+        ringPhase = phase;
+        nodePhase = phase;
+      } else {
+        orbRotY += dt * live.rotSpeed;
+        tiltPhase += dt * 0.22;
+        orbRotX = Math.sin(tiltPhase) * 0.24;
+        driftPhase += dt * live.driftSpeed;
+        pulsePhase += dt * live.pulseSpeed;
+        ringPhase += dt * 0.24;
+        nodePhase += dt * 0.55;
+      }
+
+      // Чистый AMOLED чёрный фон
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const cx = viewW * 0.5;
+      const cy = viewH * 0.5;
+      const minDim = Math.min(viewW, viewH);
+      const baseR = minDim * (0.215 + Math.sin(pulsePhase) * 0.007 + live.audio * 0.026);
+      const aodFade = 1 - live.aod * 0.86;
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+
+      // Мягкое сердце внутри сферы (без выжженного белого пятна в центре)
+      const coreG = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseR * 1.12);
+      if (currentState === 'alert') {
+        coreG.addColorStop(0.0, `rgba(255, 175, 165, ${(0.24 + live.audio * 0.18) * aodFade})`);
+        coreG.addColorStop(0.34, `rgba(255, 78, 120, ${(0.18 + live.audio * 0.14) * aodFade})`);
+        coreG.addColorStop(0.72, `rgba(255, 150, 90, ${0.06 * aodFade})`);
+      } else {
+        coreG.addColorStop(0.0, `rgba(255, 178, 220, ${(0.22 + live.audio * 0.16) * aodFade})`);
+        coreG.addColorStop(0.32, `rgba(255, 96, 170, ${(0.16 + live.audio * 0.14) * aodFade})`);
+        coreG.addColorStop(0.70, `rgba(114, 235, 255, ${0.07 * aodFade})`);
+      }
+      coreG.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = coreG;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseR * 1.12, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Проецируем ВСЕ 180 узлов 3D-сферы (сохраняем и 3D-координаты для точной сетки по всему орбу!)
+      const proj = [];
+      for (let i = 0; i < SWARM_COUNT; i++) {
+        const n = swarmNodes[i];
+        const wave = Math.sin(n.phi * 4.0 - pulsePhase + n.phase) * (live.waveAmp + live.audio * 0.11);
+        const r = baseR * (n.shell + wave);
+        const rotationDirection = n.shell > 0.85 ? 1 : -1;
+        const th = n.theta + driftPhase * (CAPTURE_LOOP_MODE ? rotationDirection : rotationDirection * (n.shell > 0.85 ? 0.6 : 0.45));
+        const ph = n.phi + Math.sin(nodePhase + n.phase) * 0.05;
+
+        const x0 = r * Math.sin(ph) * Math.cos(th);
+        const y0 = r * Math.cos(ph);
+        const z0 = r * Math.sin(ph) * Math.sin(th);
+
+        const p = rot3D(x0, y0, z0, orbRotX, orbRotY, 0);
+        const s = 420 / (420 - p.z);
+        proj.push({
+          x: cx + p.x * s,
+          y: cy + p.y * s,
+          rx: p.x, ry: p.y, rz: p.z,
+          s,
+          cyan: n.cyan,
+          size: n.size,
+          phase: n.phase
+        });
+      }
+
+      // СОЕДИНЕНИЯ НА ВЕСЬ ОРБ (3D-дистанция между ВСЕМИ 180 узлами!)
+      const linkDist3D = baseR * 0.44;
+      const linkDistSq = linkDist3D * linkDist3D;
+      ctx.lineWidth = 0.8;
+
+      for (let i = 0; i < SWARM_COUNT; i++) {
+        const a = proj[i];
+        for (let j = i + 1; j < SWARM_COUNT; j++) {
+          const b = proj[j];
+          const dx = a.rx - b.rx;
+          const dy = a.ry - b.ry;
+          const dz = a.rz - b.rz;
+          const d2 = dx * dx + dy * dy + dz * dz;
+
+          if (d2 < linkDistSq) {
+            const strength = 1 - Math.sqrt(d2) / linkDist3D;
+            const avgZ = (a.rz + b.rz) * 0.5;
+            const depth = Math.max(0.18, (avgZ + baseR) / (2 * baseR));
+
+            // Бегущая волна импульса по синапсам (особенно в "Думает" и "Говорит")
+            const neuralWave = 0.5 + 0.5 * Math.sin(((a.ry + b.ry) / baseR) * 3.2 - pulsePhase * 2);
+            const waveBoost = currentState === 'idle' ? 0.85 : (0.55 + neuralWave * 0.75);
+
+            const alpha = strength * (0.20 + live.synapseBoost * 0.46) * depth * waveBoost * aodFade;
+            if (alpha > 0.025) {
+              if (currentState === 'alert') {
+                ctx.strokeStyle = `rgba(255, 130, 120, ${alpha})`;
+              } else if (currentState === 'thinking' && neuralWave > 0.72) {
+                ctx.strokeStyle = `rgba(170, 235, 255, ${alpha * 1.15})`;
+              } else {
+                const isCyan = (a.cyan && b.cyan) || currentState === 'listening';
+                ctx.strokeStyle = isCyan
+                  ? `rgba(122, 240, 255, ${alpha})`
+                  : `rgba(255, 145, 205, ${alpha})`;
+              }
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.stroke();
+            }
+          }
+        }
+      }
+
+      // Светящиеся узлы-частицы
+      for (const p of proj) {
+        const depth = Math.max(0.18, (p.rz + baseR * 1.1) / (2.2 * baseR));
+        const twinkle = 0.72 + 0.28 * Math.sin(pulsePhase * 2 + p.phase);
+        const rad = p.size * p.s * (minDim / 380) * (0.8 + live.audio * 0.4);
+        const alpha = depth * twinkle * (live.aod > 0.5 ? 0.28 : 0.92);
+
+        if (currentState === 'alert') {
+          ctx.fillStyle = `rgba(255, 180, 150, ${alpha})`;
+        } else {
+          const isCyan = p.cyan || currentState === 'listening';
+          ctx.fillStyle = isCyan
+            ? `rgba(172, 246, 255, ${alpha})`
+            : `rgba(255, 198, 230, ${alpha})`;
+        }
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Две тонкие плавные 3D-орбиты вокруг сферы
+      ctx.lineWidth = 0.9;
+      ctx.strokeStyle = `rgba(255, 178, 220, ${0.32 * (1 - live.aod * 0.35)})`;
+      ctx.beginPath();
+      for (let i = 0; i <= 72; i++) {
+        const ang = (i / 72) * Math.PI * 2;
+        const rp = rot3D(Math.cos(ang) * baseR * 1.24, Math.sin(ang) * baseR * 1.24, 0, 1.05, ringPhase, 0.25);
+        const s = 420 / (420 - rp.z);
+        if (i === 0) ctx.moveTo(cx + rp.x * s, cy + rp.y * s);
+        else ctx.lineTo(cx + rp.x * s, cy + rp.y * s);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(120, 238, 255, ${0.24 * (1 - live.aod * 0.5)})`;
+      ctx.beginPath();
+      for (let i = 0; i <= 72; i++) {
+        const ang = (i / 72) * Math.PI * 2;
+        const rp = rot3D(Math.cos(ang) * baseR * 1.32, Math.sin(ang) * baseR * 1.32, 0, -0.88, -ringPhase, -0.35);
+        const s = 420 / (420 - rp.z);
+        if (i === 0) ctx.moveTo(cx + rp.x * s, cy + rp.y * s);
+        else ctx.lineTo(cx + rp.x * s, cy + rp.y * s);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Плавные лепестки сакуры (медленно парят в воздухе без «рулетки»)
+      for (const p of petals) {
+        if (CAPTURE_LOOP_MODE) {
+          const phase = capturePhase * TAU + p.phase;
+          const baseX = p.nx * viewW;
+          const baseY = p.ny * viewH;
+          p.x = baseX + Math.sin(phase) * p.swayX * (minDim / 450);
+          p.y = baseY + Math.cos(phase * 1.0 + p.phase * 0.7) * p.swayY * (minDim / 450);
+          p.rx = p.initialRx + Math.sin(phase) * 0.35;
+          p.ry = p.initialRy + Math.cos(phase) * 0.35;
+          p.rz = p.initialRz + Math.sin(phase * 2) * 0.18;
+        } else {
+          const px = p.nx * viewW;
+          const py = p.ny * viewH;
+          const dx = px - cx, dy = py - cy;
+          const dist = Math.hypot(dx, dy) + 1;
+          const tx = -dy / dist, ty = dx / dist;
+          const spd = live.petalSpeed * dt * 60;
+          const gentleOrbit = 0.00045;
+
+          p.nx += (p.vx + Math.sin(driftPhase + p.phase) * 0.00045 + tx * gentleOrbit) * spd;
+          p.ny += (p.vy + ty * gentleOrbit) * spd;
+          p.rx += p.vrx * spd;
+          p.ry += p.vry * spd;
+          p.rz += p.vrz * spd;
+
+          if (p.ny > 1.08 || p.nx < -0.08 || p.nx > 1.08) {
+            p.nx = seededRandom();
+            p.ny = -0.05;
+          }
+          p.x = p.nx * viewW;
+          p.y = p.ny * viewH;
+        }
+        drawSakuraPetal(ctx, p, minDim);
+      }
+
+      // Настоящий HDR Bloom (умеренный, чтобы синапсы и орбиты в центре не выжигались)
+      bloom.apply(canvas, ctx, 0.46 * (1 - live.aod * 0.72));
+    }
+
+    function advanceFrame(dt) {
+      const frameDt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 0.08)) : 0;
+      if (CAPTURE_LOOP_MODE) capturePhase = (capturePhase + frameDt / CAPTURE_LOOP_SECONDS) % 1;
+      renderFrame(frameDt);
+    }
+
+    window.advanceFrame = advanceFrame;
+
+    function render(now) {
+      const dt = Math.max(0, Math.min((now - lastTime) / 1000, 0.05));
+      lastTime = now;
+      advanceFrame(dt);
+
+      if (!MANUAL_FRAME_MODE) requestAnimationFrame(render);
+    }
+
+    function notifyEmbedReady(attempt = 0) {
+      if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+        window.ReactNativeWebView.postMessage('sakura-ready');
+      } else if (attempt < 20) {
+        setTimeout(() => notifyEmbedReady(attempt + 1), 50);
+      }
+    }
+
+    if (EMBED_MODE) notifyEmbedReady();
+    if (!MANUAL_FRAME_MODE) requestAnimationFrame(render);
+  </script>
+</body>
+</html>

@@ -22,17 +22,32 @@ import { useWakeControlStore } from './useWakeControlStore';
 const WAKE_PHRASES = ['сакура', 'привет сакура', 'слушай сакура', 'эй сакура'];
 
 export function useWakeWordRunner() {
-  const handsFreeMode = usePhoneSettingsStore((s) => s.handsFreeMode);
+  const wakeWordEnabled = usePhoneSettingsStore((s) => s.wake_word_enabled && s.handsFreeMode);
   const hapticsEnabled = usePhoneSettingsStore((s) => s.hapticsEnabled);
   const linkState = useConnectionStore((s) => s.linkState);
   const sakuraState = useChatStore((s) => s.sakuraState);
-  const { micBusy, setWakeStatus } = useWakeControlStore();
+  const { micBusy, gestureWakeSeq, setWakeStatus } = useWakeControlStore();
   const { recordWithAutoSilence } = useVoiceRecorder();
 
   const recordFnRef = useRef(recordWithAutoSilence);
+  const handledGestureSeqRef = useRef(gestureWakeSeq);
   useEffect(() => {
     recordFnRef.current = recordWithAutoSilence;
   }, [recordWithAutoSilence]);
+
+  useEffect(() => {
+    if (gestureWakeSeq <= handledGestureSeqRef.current) return;
+    handledGestureSeqRef.current = gestureWakeSeq;
+    if (linkState !== 'connected' || micBusy) return;
+    if (hapticsEnabled) {
+      try {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } catch {}
+    }
+    void stopWakeWord().finally(() => {
+      void recordFnRef.current();
+    });
+  }, [gestureWakeSeq, hapticsEnabled, linkState, micBusy]);
 
   useEffect(() => {
     const stateSub = addWakeStateListener((ev) => {
@@ -68,7 +83,7 @@ export function useWakeWordRunner() {
     const syncEngine = async () => {
       const shouldListen =
         Platform.OS === 'android' &&
-        handsFreeMode &&
+        wakeWordEnabled &&
         linkState === 'connected' &&
         sakuraState === 'idle' &&
         !micBusy &&
@@ -76,7 +91,7 @@ export function useWakeWordRunner() {
 
       if (!shouldListen) {
         await stopWakeWord();
-        if (!handsFreeMode) setWakeStatus('off');
+        if (!wakeWordEnabled) setWakeStatus('off');
         return;
       }
 
@@ -118,5 +133,5 @@ export function useWakeWordRunner() {
       appSub.remove();
       void stopWakeWord();
     };
-  }, [handsFreeMode, linkState, sakuraState, micBusy, setWakeStatus]);
+  }, [wakeWordEnabled, linkState, sakuraState, micBusy, setWakeStatus]);
 }

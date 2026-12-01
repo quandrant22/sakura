@@ -30,6 +30,7 @@ interface PendingRequest {
   resolve: (value: any) => void;
   reject: (reason: any) => void;
   timer: ReturnType<typeof setTimeout>;
+  startedAt: number;
 }
 
 type PushListener = (data: any) => void;
@@ -66,9 +67,15 @@ export class SakuraClient {
   private intentionalClose = false;
   private telemetryProvider: (() => Promise<SystemTelemetry>) | null = null;
   private connectGen = 0;
+  private registerStartedAt = 0;
+  private lastLatencyMs: number | null = null;
 
   public getStatus(): LinkState {
     return this.linkInfo.state;
+  }
+
+  public getLatencyMs(): number | null {
+    return this.lastLatencyMs;
   }
 
   public getLinkInfo(): LinkInfo {
@@ -372,6 +379,7 @@ export class SakuraClient {
     if (!this.noiseWs && this.config.token) {
       payload.token = this.config.token;
     }
+    this.registerStartedAt = Date.now();
     this.sendRaw(payload);
   }
 
@@ -432,6 +440,9 @@ export class SakuraClient {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'registered') {
+      if (this.registerStartedAt > 0) {
+        this.lastLatencyMs = Math.max(1, Date.now() - this.registerStartedAt);
+      }
       if (msg.proto >= 2) {
         const assignedId = typeof msg.device_id === 'string' ? msg.device_id.trim() : '';
         if (assignedId && assignedId !== this.config.deviceId) {
@@ -464,6 +475,7 @@ export class SakuraClient {
       const pending = this.pendingRequests.get(msg.request_id)!;
       this.pendingRequests.delete(msg.request_id);
       clearTimeout(pending.timer);
+      this.lastLatencyMs = Math.max(1, Date.now() - pending.startedAt);
 
       if (msg.type === 'error') {
         pending.reject(
@@ -536,7 +548,7 @@ export class SakuraClient {
         reject(new SakuraApiError('timeout', `Таймаут запроса ${type}`, requestId));
       }, timeoutMs);
 
-      this.pendingRequests.set(requestId, { resolve, reject, timer });
+      this.pendingRequests.set(requestId, { resolve, reject, timer, startedAt: Date.now() });
 
       const ok = this.sendRaw(fullPayload);
       if (!ok) {

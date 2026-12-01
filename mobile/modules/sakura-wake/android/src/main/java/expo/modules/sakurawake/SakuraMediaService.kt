@@ -76,7 +76,23 @@ object SakuraMediaBus {
   var actionListener: ((action: String, positionMs: Long) -> Unit)? = null
 
   fun update(context: Context, payload: SakuraMediaPayload) {
-    val hadTrack = current != null
+    val prev = current
+    if (prev != null &&
+      prev.trackId == payload.trackId &&
+      prev.title == payload.title &&
+      prev.artist == payload.artist &&
+      prev.album == payload.album &&
+      prev.artworkUrl == payload.artworkUrl &&
+      prev.durationMs == payload.durationMs &&
+      prev.isPlaying == payload.isPlaying &&
+      prev.isLiked == payload.isLiked &&
+      prev.hasPrev == payload.hasPrev &&
+      prev.hasNext == payload.hasNext &&
+      kotlin.math.abs(prev.positionMs - payload.positionMs) < 1500L
+    ) {
+      return
+    }
+    val hadTrack = prev != null
     current = payload
     val svc = serviceRef
     if (svc != null) {
@@ -131,6 +147,8 @@ class SakuraMediaService : MediaSessionService() {
   private var loadingArtUrl: String? = null
   private var artJob: Job? = null
   private var foregroundStarted = false
+  private var lastButtonsKey: String? = null
+  private var lastPlayerStateKey: String? = null
 
   override fun onCreate() {
     super.onCreate()
@@ -287,9 +305,19 @@ class SakuraMediaService : MediaSessionService() {
   }
 
   private fun refreshPlayerAndButtons() {
-    bridgePlayer?.refresh()
     val session = mediaSession ?: return
     val p = SakuraMediaBus.current ?: return
+
+    val artLoaded = p.artworkUrl?.let { artworkCache.containsKey(it) } == true
+    val stateKey = "${p.trackId}|${p.title}|${p.artist}|${p.album}|$artLoaded|${p.durationMs}|${p.isPlaying}|${p.hasPrev}|${p.hasNext}|${p.positionMs / 2000L}"
+    if (stateKey != lastPlayerStateKey) {
+      lastPlayerStateKey = stateKey
+      bridgePlayer?.refresh()
+    }
+
+    val buttonsKey = "${p.hasPrev}|${p.isPlaying}|${p.hasNext}|${p.isLiked}"
+    if (buttonsKey == lastButtonsKey) return
+    lastButtonsKey = buttonsKey
 
     val buttons = mutableListOf<CommandButton>()
     if (p.hasPrev) {
@@ -332,8 +360,6 @@ class SakuraMediaService : MediaSessionService() {
     )
 
     session.setMediaButtonPreferences(buttons)
-    session.setCustomLayout(buttons)
-    triggerNotificationUpdate()
   }
 
   private fun downloadArtworkJpeg(urlStr: String): ByteArray? {

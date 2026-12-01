@@ -70,9 +70,9 @@ export interface CoreStateTheme {
 }
 
 export const CORE_STATE_STYLE: Record<SakuraState | 'offline', CoreStateTheme> = {
-  idle: { color: '#FF6AE3', deep: '#3E0074', glow: 'rgba(255,106,227,0.38)', kana: '待機中', label: 'Онлайн' },
-  listening: { color: '#5CE1FF', deep: '#1A2D9C', glow: 'rgba(92,225,255,0.48)', kana: '聴取中', label: 'Слушаю' },
-  thinking: { color: '#FFD373', deep: '#742282', glow: 'rgba(255,211,115,0.42)', kana: '思考中', label: 'Думаю' },
-  speaking: { color: '#FF8AC8', deep: '#621299', glow: 'rgba(255,138,200,0.52)', kana: '発話中', label: 'Говорю' },
-  offline: { color: '#706782', deep: '#1D1628', glow: 'rgba(112,103,130,0.22)', kana: '切断', label: 'Нет связи' },
+  idle: { color: '#FF64A4', deep: '#3A1026', glow: 'rgba(255,100,164,0.38)', kana: '待機中', label: 'Онлайн' },
+  listening: { color: '#72EFFF', deep: '#12343D', glow: 'rgba(114,239,255,0.42)', kana: '聴取中', label: 'Слушаю' },
+  thinking: { color: '#C584FF', deep: '#321443', glow: 'rgba(197,132,255,0.38)', kana: '思考中', label: 'Думаю' },
+  speaking: { color: '#FF85B8', deep: '#42182C', glow: 'rgba(255,133,184,0.42)', kana: '発話中', label: 'Говорю' },
+  offline: { color: '#FF85B8', deep: '#26111B', glow: 'rgba(255,133,184,0.20)', kana: '切断', label: 'Нет связи' },
 };

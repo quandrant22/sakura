@@ -1,0 +1,25 @@
+{
+  "name": "Sakura Neural Core",
+  "colors": {
+    "obsidian": "#000000",
+    "sakuraPink": "#FF64A4",
+    "sakuraLight": "#FF85B8",
+    "pearl": "#FFF4FA",
+    "jarvisCyan": "#72EFFF",
+    "thoughtPurple": "#C584FF",
+    "alertCoral": "#FF5C7A"
+  },
+  "orb": {
+    "particleCount": 168,
+    "orbitCount": 2,
+    "petalCount": 7,
+    "blendMode": "plus",
+    "fpsActive": 60,
+    "fpsAmbient": 1
+  },
+  "telemetry": {
+    "pushMinimumSeconds": 20,
+    "pushMaximumSeconds": 30,
+    "changesOnly": true
+  }
+}

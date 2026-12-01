@@ -17,6 +17,19 @@ export interface MediaActionEvent {
   positionMs?: number;
 }
 
+export interface WatchRequestEvent {
+  json: string;
+}
+
+export interface WatchTelemetryEvent {
+  json: string;
+}
+
+export interface NfcTapEvent {
+  aid: string;
+  payload: string;
+}
+
 export interface NativeMediaStatePayload {
   trackId: string;
   title: string;
@@ -35,12 +48,21 @@ interface SakuraWakeNative {
   isSupported(): boolean;
   start(phrases?: string[]): Promise<boolean>;
   stop(): Promise<boolean>;
+  sendWatchTelemetry(json: string): Promise<boolean>;
+  sendWatchReply(text: string): Promise<boolean>;
+  startBackgroundService(): boolean;
+  stopBackgroundService(): boolean;
+  enableNfcReader(): boolean;
+  disableNfcReader(): boolean;
   showNotification(title: string, body: string, route?: string | null, tag?: string | null): boolean;
   updateMediaState(payload: NativeMediaStatePayload): boolean;
   clearMediaState(): boolean;
   addListener(eventName: 'onWakeWord', listener: (ev: WakeWordEvent) => void): { remove: () => void };
   addListener(eventName: 'onWakeState', listener: (ev: WakeStateEvent) => void): { remove: () => void };
   addListener(eventName: 'onMediaAction', listener: (ev: MediaActionEvent) => void): { remove: () => void };
+  addListener(eventName: 'onWatchRequest', listener: (ev: WatchRequestEvent) => void): { remove: () => void };
+  addListener(eventName: 'onWatchTelemetry', listener: (ev: WatchTelemetryEvent) => void): { remove: () => void };
+  addListener(eventName: 'onNfcTap', listener: (ev: NfcTapEvent) => void): { remove: () => void };
 }
 
 const nativeWake =
@@ -114,4 +136,65 @@ export function clearNativeMediaState(): void {
 export function addMediaActionListener(listener: (ev: MediaActionEvent) => void): { remove: () => void } {
   if (!nativeWake) return { remove: () => {} };
   return nativeWake.addListener('onMediaAction', listener);
+}
+
+export async function sendWatchTelemetry(payload: Record<string, unknown>): Promise<boolean> {
+  if (!nativeWake) return false;
+  return nativeWake.sendWatchTelemetry(JSON.stringify(payload));
+}
+
+export async function sendWatchReply(text: string): Promise<boolean> {
+  if (!nativeWake) return false;
+  return nativeWake.sendWatchReply(text);
+}
+
+export function addWatchRequestListener(listener: (ev: WatchRequestEvent) => void): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onWatchRequest', listener);
+}
+
+export function addWatchTelemetryListener(listener: (ev: WatchTelemetryEvent) => void): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onWatchTelemetry', listener);
+}
+
+export function startWatchBackgroundService(): boolean {
+  if (!nativeWake || typeof nativeWake.startBackgroundService !== 'function') return false;
+  try {
+    return Boolean(nativeWake.startBackgroundService());
+  } catch {
+    return false;
+  }
+}
+
+export function stopWatchBackgroundService(): boolean {
+  if (!nativeWake || typeof nativeWake.stopBackgroundService !== 'function') return false;
+  try {
+    return Boolean(nativeWake.stopBackgroundService());
+  } catch {
+    return false;
+  }
+}
+
+export function enableSakuraNfcReader(): boolean {
+  if (!nativeWake || typeof nativeWake.enableNfcReader !== 'function') return false;
+  try {
+    return Boolean(nativeWake.enableNfcReader());
+  } catch {
+    return false;
+  }
+}
+
+export function disableSakuraNfcReader(): boolean {
+  if (!nativeWake || typeof nativeWake.disableNfcReader !== 'function') return false;
+  try {
+    return Boolean(nativeWake.disableNfcReader());
+  } catch {
+    return false;
+  }
+}
+
+export function addNfcTapListener(listener: (ev: NfcTapEvent) => void): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onNfcTap', listener);
 }

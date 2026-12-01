@@ -1,6 +1,6 @@
 /**
  * Phone Settings Store — все локальные настройки телефона, режима ответа (Голос/Текст),
- * Яндекс.Музыки, тактильности, пульта и оформления.
+ * Яндекс.Музыки, тактильности, жестов с часов, пульта и оформления.
  */
 
 import { create } from 'zustand';
@@ -13,6 +13,7 @@ export const DEFAULT_YANDEX_TOKEN =
   'y0__wgBEP68lP0DGN74BiDextSQGTmTybEEdcXmE4ywib4auQ5Gono-';
 
 export type AccentThemeId = 'sakura' | 'cyan' | 'violet' | 'crimson';
+export type WatchGestureTarget = 'auto' | 'pc' | 'mostech' | 'phone';
 
 export const ACCENT_THEMES: Record<
   AccentThemeId,
@@ -31,6 +32,10 @@ export interface PhoneSettings {
   duckMusicOnVoice: boolean;
   autoResumeMusic: boolean;
   handsFreeMode: boolean;
+  wake_word_enabled: boolean;
+  watch_gesture_enabled: boolean;
+  watch_gesture_target: WatchGestureTarget;
+  watchNfcReaderEnabled: boolean;
 
   // Телефон и система
   hapticsEnabled: boolean;
@@ -57,6 +62,10 @@ export const DEFAULT_PHONE_SETTINGS: PhoneSettings = {
   duckMusicOnVoice: true,
   autoResumeMusic: true,
   handsFreeMode: false,
+  wake_word_enabled: false,
+  watch_gesture_enabled: true,
+  watch_gesture_target: 'auto',
+  watchNfcReaderEnabled: true,
 
   hapticsEnabled: true,
   telemetryEnabled: true,
@@ -90,9 +99,15 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
       const raw = await safeStorage.getItem(SETTINGS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
+        const wakeEnabled =
+          typeof parsed.wake_word_enabled === 'boolean'
+            ? parsed.wake_word_enabled
+            : Boolean(parsed.handsFreeMode);
         set({
           ...DEFAULT_PHONE_SETTINGS,
           ...parsed,
+          handsFreeMode: wakeEnabled,
+          wake_word_enabled: wakeEnabled,
           yandexToken: parsed.yandexToken || DEFAULT_YANDEX_TOKEN,
           loaded: true,
         });
@@ -103,7 +118,13 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
   },
 
   update: async (patch: Partial<PhoneSettings>) => {
-    set(patch);
+    const normalizedPatch: Partial<PhoneSettings> = { ...patch };
+    if (typeof patch.wake_word_enabled === 'boolean' && typeof patch.handsFreeMode !== 'boolean') {
+      normalizedPatch.handsFreeMode = patch.wake_word_enabled;
+    } else if (typeof patch.handsFreeMode === 'boolean' && typeof patch.wake_word_enabled !== 'boolean') {
+      normalizedPatch.wake_word_enabled = patch.handsFreeMode;
+    }
+    set(normalizedPatch);
     const cur = get();
     const toSave: PhoneSettings = {
       voiceRepliesEnabled: cur.voiceRepliesEnabled,
@@ -111,6 +132,10 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
       duckMusicOnVoice: cur.duckMusicOnVoice,
       autoResumeMusic: cur.autoResumeMusic,
       handsFreeMode: cur.handsFreeMode,
+      wake_word_enabled: cur.wake_word_enabled,
+      watch_gesture_enabled: cur.watch_gesture_enabled,
+      watch_gesture_target: cur.watch_gesture_target,
+      watchNfcReaderEnabled: cur.watchNfcReaderEnabled,
       hapticsEnabled: cur.hapticsEnabled,
       telemetryEnabled: cur.telemetryEnabled,
       notificationsEnabled: cur.notificationsEnabled,

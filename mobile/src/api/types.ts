@@ -45,6 +45,12 @@ export interface DeviceStats {
   charging?: boolean | null;
   wifi?: string | null;
   signal?: number | null;
+  temperature?: number | null;
+  network_rx?: number | null;
+  network_tx?: number | null;
+  heart_rate?: number | null;
+  steps?: number | null;
+  sleep_minutes?: number | null;
 }
 
 export interface Device {
@@ -107,6 +113,8 @@ export interface SystemTelemetry {
   charging?: boolean | null;
   wifi?: string | null;
   os?: string;
+  network_rx?: number | null;
+  network_tx?: number | null;
 }
 
 export interface ScheduleLesson {

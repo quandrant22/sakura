@@ -7,6 +7,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinkInfo, SakuraState, SakuraStatus } from '../../api/types';
 import { CORE_STATE_STYLE, SakuraColors } from '../../constants/colors';
+import { SakuraFonts } from '../../constants/fonts';
 import { CoreVisualState, SakuraCore } from './SakuraCore';
 import { SakuraLogo } from './SakuraLogo';
 
@@ -122,10 +123,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   brandTitle: {
+    fontFamily: SakuraFonts.display,
     color: SakuraColors.ink,
-    fontSize: 15,
-    fontWeight: '800',
-    letterSpacing: 2.2,
+    fontSize: 14,
+    letterSpacing: 1.4,
+    paddingRight: 2,
+    includeFontPadding: false,
   },
   toneChip: {
     backgroundColor: SakuraColors.accentSoft,

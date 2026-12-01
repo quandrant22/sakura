@@ -7,7 +7,12 @@ import android.content.res.AssetManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.nfc.NfcAdapter
+import android.nfc.Tag
+import android.nfc.tech.IsoDep
+import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
@@ -21,6 +26,7 @@ import org.vosk.Recognizer
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import com.google.android.gms.tasks.Tasks
 
 private const val EVENT_WAKE = "onWakeWord"
 private const val EVENT_STATE = "onWakeState"
@@ -36,14 +42,34 @@ class SakuraWakeModule : Module() {
   private val running = AtomicBoolean(false)
   private var workerThread: Thread? = null
   private val lock = Any()
+  private var nfcReaderEnabled = false
+
+  private val sakuraAidSelect = byteArrayOf(
+    0x00, 0xA4.toByte(), 0x04, 0x00, 0x08,
+    0xF0.toByte(), 0x53, 0x41, 0x4B, 0x55, 0x52, 0x41, 0x01, 0x00
+  )
 
   override fun definition() = ModuleDefinition {
     Name("SakuraWake")
 
-    Events(EVENT_WAKE, EVENT_STATE, EVENT_MEDIA)
+    Events(EVENT_WAKE, EVENT_STATE, EVENT_MEDIA, "onWatchRequest", "onWatchTelemetry", "onNfcTap")
 
     OnCreate {
       SakuraNotifications.ensureChannels(ctx)
+      SakuraWatchBridge.requestListener = { json ->
+        try {
+          sendEvent("onWatchRequest", mapOf("json" to json))
+        } catch (error: Exception) {
+          Log.e("SakuraWatch", "Failed to emit watch request to JavaScript", error)
+        }
+      }
+      SakuraWatchBridge.telemetryListener = { json ->
+        try {
+          sendEvent("onWatchTelemetry", mapOf("json" to json))
+        } catch (error: Exception) {
+          Log.e("SakuraWatch", "Failed to emit watch health to JavaScript", error)
+        }
+      }
       SakuraMediaBus.actionListener = { action, posMs ->
         try {
           sendEvent(EVENT_MEDIA, mapOf("action" to action, "positionMs" to posMs))
@@ -71,6 +97,54 @@ class SakuraWakeModule : Module() {
 
     AsyncFunction("stop") {
       stopListening()
+      true
+    }
+
+    AsyncFunction("sendWatchTelemetry") { json: String ->
+      Tasks.await(SakuraWatchBridge.sendTelemetry(ctx, json))
+      true
+    }
+
+    AsyncFunction("sendWatchReply") { text: String ->
+      SakuraWatchBridge.sendReply(ctx, text)
+    }
+
+    Function("startBackgroundService") {
+      SakuraClanService.start(ctx)
+      true
+    }
+
+    Function("stopBackgroundService") {
+      SakuraClanService.stop(ctx)
+      true
+    }
+
+    Function("enableNfcReader") {
+      val activity = appContext.currentActivity ?: return@Function false
+      val adapter = NfcAdapter.getDefaultAdapter(ctx) ?: return@Function false
+      if (!adapter.isEnabled) return@Function false
+      try {
+        adapter.enableReaderMode(
+          activity,
+          { tag -> handleNfcTag(tag) },
+          NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK,
+          Bundle()
+        )
+        nfcReaderEnabled = true
+        true
+      } catch (e: Exception) {
+        Log.w("SakuraNFC", "Failed to enable NFC reader mode", e)
+        false
+      }
+    }
+
+    Function("disableNfcReader") {
+      val activity = appContext.currentActivity ?: return@Function false
+      val adapter = NfcAdapter.getDefaultAdapter(ctx) ?: return@Function false
+      try {
+        adapter.disableReaderMode(activity)
+      } catch (_: Exception) {}
+      nfcReaderEnabled = false
       true
     }
 
@@ -116,6 +190,16 @@ class SakuraWakeModule : Module() {
     }
 
     OnDestroy {
+      if (nfcReaderEnabled) {
+        try {
+          val activity = appContext.currentActivity
+          val adapter = NfcAdapter.getDefaultAdapter(ctx)
+          if (activity != null && adapter != null) adapter.disableReaderMode(activity)
+        } catch (_: Exception) {}
+        nfcReaderEnabled = false
+      }
+      SakuraWatchBridge.requestListener = null
+      SakuraWatchBridge.telemetryListener = null
       SakuraMediaBus.actionListener = null
       stopListening()
       synchronized(lock) {
@@ -124,6 +208,29 @@ class SakuraWakeModule : Module() {
         } catch (_: Exception) {}
         model = null
       }
+    }
+  }
+
+  private fun handleNfcTag(tag: Tag) {
+    val iso = IsoDep.get(tag) ?: return
+    try {
+      iso.connect()
+      iso.timeout = 1500
+      val resp = iso.transceive(sakuraAidSelect)
+      if (resp.size >= 2 &&
+        resp[resp.size - 2] == 0x90.toByte() &&
+        resp[resp.size - 1] == 0x00.toByte()
+      ) {
+        val payload = String(resp, 0, resp.size - 2, Charsets.UTF_8)
+        Log.i("SakuraNFC", "Read Sakura Watch HCE payload: $payload")
+        sendEvent("onNfcTap", mapOf("aid" to "F053414B55524101", "payload" to payload))
+      }
+    } catch (e: Exception) {
+      Log.w("SakuraNFC", "NFC IsoDep read error", e)
+    } finally {
+      try {
+        iso.close()
+      } catch (_: Exception) {}
     }
   }
 

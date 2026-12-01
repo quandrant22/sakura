@@ -22,6 +22,7 @@ import React, { Component, useEffect } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppShell } from '../components/ui/AppShell';
 import { SakuraColors } from '../constants/colors';
+import { startWatchBridge, stopWatchBridge } from '../services/watchBridge';
 
 class AppErrorBoundary extends Component<
   { children: React.ReactNode },
@@ -64,6 +65,8 @@ export default function RootLayout() {
   useEffect(() => {
     console.log('[SakuraMobile] RootLayout mounted');
     void SplashScreen.hideAsync().catch(() => {});
+    startWatchBridge();
+    return () => stopWatchBridge();
   }, []);
 
   return (

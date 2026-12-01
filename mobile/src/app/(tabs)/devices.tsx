@@ -44,7 +44,7 @@ export default function DevicesScreen() {
     if (id === 'phone' || kind === 'phone') return <Smartphone size={22} color={color} />;
     if (kind === 'tablet') return <Tablet size={22} color={color} />;
     if (kind === 'headphones') return <Headphones size={22} color={color} />;
-    if (id === 'laptop') return <Laptop size={22} color={color} />;
+    if (id === 'laptop' || id === 'mostech') return <Laptop size={22} color={color} />;
     return <Monitor size={22} color={color} />;
   };
 

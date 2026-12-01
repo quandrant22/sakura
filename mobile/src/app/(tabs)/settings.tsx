@@ -53,6 +53,12 @@ import {
 import { useProfileStore } from '../../stores/useProfileStore';
 
 const TTS_SPEEDS = [0.9, 1.0, 1.15, 1.3];
+const GESTURE_TARGETS: { id: 'auto' | 'pc' | 'mostech' | 'phone'; label: string }[] = [
+  { id: 'auto', label: 'Авто (ПК→МосТех→Тел)' },
+  { id: 'pc', label: 'Игровой ПК' },
+  { id: 'mostech', label: 'МосТех' },
+  { id: 'phone', label: 'Телефон' },
+];
 
 export default function SettingsScreen() {
   const {
@@ -265,9 +271,54 @@ export default function SettingsScreen() {
             {renderToggle(
               'Вейк-ворд «Сакура» (Hands-Free)',
               'Оффлайн-распознавание слова «Сакура» с автозаписью команды в APK',
-              settings.handsFreeMode,
-              (v) => toggleSetting('handsFreeMode', v)
+              settings.wake_word_enabled,
+              (v) => {
+                hapticTap();
+                void settings.update({ wake_word_enabled: v, handsFreeMode: v });
+              }
             )}
+
+            {renderToggle(
+              'Жест с Galaxy Watch 4',
+              'Тихое пробуждение Сакуры двойным щипком или «Постучать» по Bluetooth',
+              settings.watch_gesture_enabled,
+              (v) => toggleSetting('watch_gesture_enabled', v)
+            )}
+
+            {settings.watch_gesture_enabled && (
+              <View style={styles.speedRow}>
+                <Text style={styles.toggleLabel}>Цель жеста с часов</Text>
+                <View style={styles.chipsRow}>
+                  {GESTURE_TARGETS.map((item) => {
+                    const active = settings.watch_gesture_target === item.id;
+                    return (
+                      <Pressable
+                        key={item.id}
+                        style={[
+                          styles.chip,
+                          active && { backgroundColor: accent + '26', borderColor: accent },
+                        ]}
+                        onPress={() => {
+                          hapticTap();
+                          void settings.update({ watch_gesture_target: item.id });
+                        }}>
+                        <Text style={[styles.chipText, active && { color: accent }]}>
+                          {item.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            {Platform.OS === 'android' &&
+              renderToggle(
+                'NFC-касание часов к A34',
+                'Быстрый обмен с часами при поднесении к телефону (не мешает Mir Pay)',
+                settings.watchNfcReaderEnabled,
+                (v) => toggleSetting('watchNfcReaderEnabled', v)
+              )}
 
             {renderToggle(
               'Приглушать музыку при ответе',
