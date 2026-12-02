@@ -71,47 +71,191 @@ async def handle_voice_impl(message: "Message", *, bot, is_master, get_active_ke
         await message.answer(f"Ошибка: {e}")
 
 
+async def _send_im_media_reply(bot, chat_id: int, reply: str, send_as_conversation) -> None:
+    """Отправляет ответ в TG 18+: снимает кнопки с прошлого сообщения,
+    крепит кнопки только на последнее сообщение и трекает все message_id."""
+    import inspect
+    from modules import intimacy_mode as im
+    from adapters.telegram import _intimate_keyboard, _clear_prev_im_markup
+
+    await _clear_prev_im_markup(chat_id)
+    kb = _intimate_keyboard()
+    sent_msgs = None
+    try:
+        sig = inspect.signature(send_as_conversation)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if "reply_markup" in sig.parameters or has_varkw:
+            sent_msgs = await send_as_conversation(chat_id, reply, reply_markup=kb)
+        else:
+            sent_msgs = await send_as_conversation(chat_id, reply)
+    except (TypeError, ValueError):
+        sent_msgs = await send_as_conversation(chat_id, reply)
+
+    if sent_msgs:
+        last_mid = None
+        for m in sent_msgs:
+            mid = getattr(m, "message_id", None)
+            if mid is not None:
+                im.track_tg_message(chat_id, mid)
+                last_mid = mid
+        if last_mid is not None:
+            im.set_last_markup_msg(chat_id, last_mid)
+
+
+def _call_get_system_prompt(get_system_prompt, is_intimate: bool) -> str:
+    import inspect
+    if is_intimate:
+        try:
+            sig = inspect.signature(get_system_prompt)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if "mode" in sig.parameters or has_varkw:
+                return get_system_prompt(mode="intimate")
+        except (TypeError, ValueError):
+            pass
+    return get_system_prompt()
+
+
+async def _process_visual_media(
+    message: "Message",
+    *,
+    file_id: str,
+    suffix: str,
+    mime_type: str,
+    default_prompt: str,
+    history_prefix: str,
+    default_max_tokens: int,
+    temperature: float,
+    chat_action: str,
+    bot,
+    get_active_key,
+    mark_key_used,
+    send_as_conversation,
+    _get_reply_context,
+    get_system_prompt,
+    clean_reply,
+    add_to_history,
+    log,
+) -> None:
+    import config
+    from google.genai import types
+    from modules import intimacy_mode as im
+    from sakura_core.llm import (
+        _INTIMATE_MODEL_CHAIN,
+        _call_generate_compat,
+        generate as _llm_generate,
+    )
+
+    try:
+        from adapters.telegram import _cleanup_expired_im_vault
+        await _cleanup_expired_im_vault()
+    except Exception:
+        pass
+
+    await bot.send_chat_action(message.chat.id, chat_action)
+    raw_caption = (getattr(message, "caption", None) or "").strip()
+    if raw_caption:
+        im.mark(raw_caption, "tg_private")
+    is_intimate = im.is_active("tg_private")
+
+    file = await bot.get_file(file_id)
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
+        tmp_path = f.name
+    try:
+        await bot.download_file(file.file_path, tmp_path)
+        with open(tmp_path, "rb") as f:
+            media_b64 = base64.b64encode(f.read()).decode()
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+
+    prompt_text = raw_caption or default_prompt
+    reply_ctx = _get_reply_context(message) if callable(_get_reply_context) else ""
+    history_label = f"{history_prefix} {prompt_text}".strip() if raw_caption else history_prefix
+
+    if is_intimate:
+        chain = _INTIMATE_MODEL_CHAIN
+        model_name = chain[0]
+        max_tokens = getattr(config, "INTIMATE_MAX_TOKENS", 2500)
+        use_thinking = False
+    else:
+        chain = getattr(config, "VISION_MODEL_CHAIN", ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it"))
+        model_name = getattr(config, "MAIN_MODEL", chain[0] if chain else "gemini-3.5-flash-lite")
+        max_tokens = default_max_tokens
+        use_thinking = True
+
+    key = get_active_key()
+    system_prompt = _call_get_system_prompt(get_system_prompt, is_intimate)
+    meta: dict = {}
+    contents = [types.Content(parts=[
+        types.Part(inline_data=types.Blob(mime_type=mime_type, data=media_b64)),
+        types.Part(text=prompt_text + reply_ctx),
+    ])]
+    gen_kw = _call_generate_compat(
+        _llm_generate,
+        contents,
+        system=system_prompt,
+        model=model_name,
+        chain=chain,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        thinking=use_thinking,
+        _meta_out=meta,
+    )
+    r = await _llm_generate(contents, **gen_kw)
+    if mark_key_used and key:
+        mark_key_used(key)
+    reply = clean_reply(r)
+
+    censored_fallback = (
+        bool(meta.get("blocked_models"))
+        and str(meta.get("model") or "").lower().startswith("gemma-")
+    )
+    if not is_intimate and (censored_fallback or im.is_intimate_content(reply)):
+        im.mark("режим 18+", "tg_private")
+        is_intimate = True
+
+    if is_intimate:
+        im.track_tg_message(message.chat.id, getattr(message, "message_id", None))
+        im.remember_turn("tg_private", history_label, reply)
+        im.set_last_reply("tg_private", reply)
+        await _send_im_media_reply(bot, message.chat.id, reply, send_as_conversation)
+        log.info("[media] 18+ %s ответ: %s", history_prefix, im.redact(reply, "tg_private"))
+    else:
+        add_to_history("user", history_label)
+        add_to_history("model", reply)
+        await send_as_conversation(message.chat.id, reply)
+
+
 async def handle_photo_impl(message: "Message", *, bot, is_master, get_active_key,
                              get_client, mark_key_used, send_as_conversation,
                              _get_reply_context, get_system_prompt, clean_reply,
-                             add_to_history, **_):
+                             add_to_history, log=log, **_):
     if not is_master(message.from_user.id):
         return
-    await bot.send_chat_action(message.chat.id, "typing")
-    photo = message.photo[-1]
-    file  = await bot.get_file(photo.file_id)
-
-    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
-        temp_jpg = f.name
-    await bot.download_file(file.file_path, temp_jpg)
-
     try:
-        key = get_active_key()
-        client = get_client(key)
-        with open(temp_jpg, "rb") as f:
-            img_b64 = base64.b64encode(f.read()).decode()
-        os.unlink(temp_jpg)
-
-        caption   = message.caption or "Опиши что на фото — коротко, в своём стиле."
-        reply_ctx = _get_reply_context(message)
-        from config import MAIN_MODEL
-        from sakura_core.llm import generate as _llm_generate
-        from google.genai import types
-        r = await _llm_generate(
-            [types.Content(parts=[
-                types.Part(inline_data=types.Blob(mime_type="image/jpeg", data=img_b64)),
-                types.Part(text=caption + reply_ctx),
-            ])],
-            system=get_system_prompt(),
-            model=MAIN_MODEL,
-            max_tokens=600,
+        photo = message.photo[-1]
+        await _process_visual_media(
+            message,
+            file_id=photo.file_id,
+            suffix=".jpg",
+            mime_type="image/jpeg",
+            default_prompt="Опиши что на фото — коротко, в своём стиле.",
+            history_prefix="[Фото]",
+            default_max_tokens=600,
             temperature=0.85,
+            chat_action="typing",
+            bot=bot,
+            get_active_key=get_active_key,
+            mark_key_used=mark_key_used,
+            send_as_conversation=send_as_conversation,
+            _get_reply_context=_get_reply_context,
+            get_system_prompt=get_system_prompt,
+            clean_reply=clean_reply,
+            add_to_history=add_to_history,
+            log=log,
         )
-        mark_key_used(key)
-        reply = clean_reply(r)
-        add_to_history("user",  f"[Фото] {caption}")
-        add_to_history("model", reply)
-        await send_as_conversation(message.chat.id, reply)
     except Exception as e:
         await message.answer(f"Ошибка: {e}")
 
@@ -119,108 +263,149 @@ async def handle_photo_impl(message: "Message", *, bot, is_master, get_active_ke
 async def handle_video_impl(message: "Message", *, bot, is_master, get_active_key,
                              get_client, mark_key_used, send_as_conversation,
                              _get_reply_context, get_system_prompt, clean_reply,
-                             add_to_history, log, **_):
+                             add_to_history, log=log, **_):
     if not is_master(message.from_user.id):
         return
-    await bot.send_chat_action(message.chat.id, "upload_video")
-
     video = message.video
     if video.file_size and video.file_size > 20 * 1024 * 1024:
         await message.reply("Видео слишком большое (>20MB). Обрежь до нужного фрагмента.")
         return
 
-    await message.reply("Смотрю...")
-
-    file = await bot.get_file(video.file_id)
-    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
-        tmp_path = f.name
-    await bot.download_file(file.file_path, tmp_path)
+    from modules import intimacy_mode as im
+    if not im.is_active("tg_private"):
+        await message.reply("Смотрю...")
 
     try:
-        key = get_active_key()
-        client = get_client(key)
-
-        with open(tmp_path, "rb") as f:
-            video_b64 = base64.b64encode(f.read()).decode()
-        os.unlink(tmp_path)
-
-        caption   = message.caption or "Посмотри это видео и расскажи что происходит — коротко, в своём стиле."
-        reply_ctx = _get_reply_context(message)
-
-        from config import MAIN_MODEL
-        from sakura_core.llm import generate as _llm_generate
-        from google.genai import types
-        r = await _llm_generate(
-            [types.Content(parts=[
-                types.Part(inline_data=types.Blob(
-                    mime_type="video/mp4",
-                    data=video_b64
-                )),
-                types.Part(text=caption + reply_ctx),
-            ])],
-            system=get_system_prompt(),
-            model=MAIN_MODEL,
-            max_tokens=800,
+        await _process_visual_media(
+            message,
+            file_id=video.file_id,
+            suffix=".mp4",
+            mime_type="video/mp4",
+            default_prompt="Посмотри это видео и расскажи что происходит — коротко, в своём стиле.",
+            history_prefix="[Видео]",
+            default_max_tokens=800,
             temperature=0.85,
+            chat_action="upload_video",
+            bot=bot,
+            get_active_key=get_active_key,
+            mark_key_used=mark_key_used,
+            send_as_conversation=send_as_conversation,
+            _get_reply_context=_get_reply_context,
+            get_system_prompt=get_system_prompt,
+            clean_reply=clean_reply,
+            add_to_history=add_to_history,
+            log=log,
         )
-        mark_key_used(key)
-        reply = clean_reply(r)
-        add_to_history("user",  f"[Видео] {caption}")
-        add_to_history("model", reply)
-        await send_as_conversation(message.chat.id, reply)
-
     except Exception as e:
         log.error(f"[video] {e}")
-        try: os.unlink(tmp_path)
-        except Exception as e:
-            log.debug(f"[tg] handle_video: {type(e).__name__}: {e}")
         await message.reply(f"Не смогла обработать видео: {e}")
 
 
 async def handle_video_note_impl(message: "Message", *, bot, is_master, get_active_key,
                                   get_client, mark_key_used, send_as_conversation,
-                                  get_system_prompt, clean_reply, add_to_history, log, **_):
+                                  get_system_prompt, clean_reply, add_to_history, log=log, **_):
     if not is_master(message.from_user.id):
         return
-    await bot.send_chat_action(message.chat.id, "typing")
-
-    file = await bot.get_file(message.video_note.file_id)
-    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
-        tmp_path = f.name
-    await bot.download_file(file.file_path, tmp_path)
-
     try:
-        key = get_active_key()
-        client = get_client(key)
-
-        with open(tmp_path, "rb") as f:
-            video_b64 = base64.b64encode(f.read()).decode()
-        os.unlink(tmp_path)
-
-        from config import MAIN_MODEL
-        from sakura_core.llm import generate as _llm_generate
-        from google.genai import types
-        r = await _llm_generate(
-            [types.Content(parts=[
-                types.Part(inline_data=types.Blob(
-                    mime_type="video/mp4",
-                    data=video_b64
-                )),
-                types.Part(text="Это видео-кружочек от Мастера. Отреагируй на него в своём стиле."),
-            ])],
-            system=get_system_prompt(),
-            model=MAIN_MODEL,
-            max_tokens=400,
+        await _process_visual_media(
+            message,
+            file_id=message.video_note.file_id,
+            suffix=".mp4",
+            mime_type="video/mp4",
+            default_prompt="Это видео-кружочек от Мастера. Отреагируй на него в своём стиле.",
+            history_prefix="[Видео-кружочек]",
+            default_max_tokens=400,
             temperature=0.9,
+            chat_action="typing",
+            bot=bot,
+            get_active_key=get_active_key,
+            mark_key_used=mark_key_used,
+            send_as_conversation=send_as_conversation,
+            _get_reply_context=None,
+            get_system_prompt=get_system_prompt,
+            clean_reply=clean_reply,
+            add_to_history=add_to_history,
+            log=log,
         )
-        mark_key_used(key)
-        reply = clean_reply(r)
-        add_to_history("user",  "[Видео-кружочек]")
-        add_to_history("model", reply)
-        await send_as_conversation(message.chat.id, reply)
-
     except Exception as e:
         log.error(f"[video_note] {e}")
-        try: os.unlink(tmp_path)
-        except Exception as e:
-            log.debug(f"[tg] handle_video_note: {type(e).__name__}: {e}")
+
+
+async def handle_document_impl(message: "Message", *, bot, is_master, get_active_key,
+                               get_client, mark_key_used, send_as_conversation,
+                               _get_reply_context, get_system_prompt, clean_reply,
+                               add_to_history, log=log, **_):
+    if not is_master(message.from_user.id):
+        return
+    doc = getattr(message, "document", None)
+    mime = (getattr(doc, "mime_type", None) or "").lower()
+    if not doc or not mime.startswith("image/"):
+        return
+    ext = "." + mime.split("/", 1)[1].split(";")[0].replace("jpeg", "jpg")
+    try:
+        await _process_visual_media(
+            message,
+            file_id=doc.file_id,
+            suffix=ext,
+            mime_type=mime,
+            default_prompt="Опиши что на картинке — коротко, в своём стиле.",
+            history_prefix="[Изображение]",
+            default_max_tokens=600,
+            temperature=0.85,
+            chat_action="typing",
+            bot=bot,
+            get_active_key=get_active_key,
+            mark_key_used=mark_key_used,
+            send_as_conversation=send_as_conversation,
+            _get_reply_context=_get_reply_context,
+            get_system_prompt=get_system_prompt,
+            clean_reply=clean_reply,
+            add_to_history=add_to_history,
+            log=log,
+        )
+    except Exception as e:
+        await message.answer(f"Ошибка: {e}")
+
+
+async def handle_sticker_impl(message: "Message", *, bot, is_master, get_active_key,
+                              get_client, mark_key_used, send_as_conversation,
+                              _get_reply_context, get_system_prompt, clean_reply,
+                              add_to_history, log=log, **_):
+    if not is_master(message.from_user.id):
+        return
+    sticker = getattr(message, "sticker", None)
+    if not sticker:
+        return
+    is_anim_or_vid = bool(getattr(sticker, "is_animated", False) or getattr(sticker, "is_video", False))
+    thumb = getattr(sticker, "thumbnail", None)
+    if is_anim_or_vid and thumb is not None:
+        fid, suffix, mime = thumb.file_id, ".jpg", "image/jpeg"
+    elif is_anim_or_vid:
+        return
+    else:
+        fid, suffix, mime = sticker.file_id, ".webp", "image/webp"
+    emoji = getattr(sticker, "emoji", "") or ""
+    default_prompt = f"Мастер прислал стикер{(' ' + emoji) if emoji else ''}. Отреагируй естественно и в образе."
+    try:
+        await _process_visual_media(
+            message,
+            file_id=fid,
+            suffix=suffix,
+            mime_type=mime,
+            default_prompt=default_prompt,
+            history_prefix=f"[Стикер {emoji}]".strip(),
+            default_max_tokens=400,
+            temperature=0.9,
+            chat_action="typing",
+            bot=bot,
+            get_active_key=get_active_key,
+            mark_key_used=mark_key_used,
+            send_as_conversation=send_as_conversation,
+            _get_reply_context=_get_reply_context,
+            get_system_prompt=get_system_prompt,
+            clean_reply=clean_reply,
+            add_to_history=add_to_history,
+            log=log,
+        )
+    except Exception as e:
+        log.error(f"[sticker] {e}")

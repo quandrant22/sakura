@@ -592,3 +592,158 @@ def test_intimate_seamless_continuation_and_v3_skip_in_tg(monkeypatch):
     _run(tg.handle_message(msg_cmd))
     assert v3_calls == ["сакура, сделай громче"]
 
+
+def test_media_photo_intimate_mode_gemma_and_stealth_delete(monkeypatch):
+    import adapters.media as am
+    import adapters.telegram as tg
+
+    # conftest.py переопределяет config.VISION_MODEL_CHAIN на 2 модели для изоляции тестов;
+    # проверяем реальный дефолт парсера из config.py без env-переменной.
+    monkeypatch.delenv("VISION_MODEL_CHAIN", raising=False)
+    default_vision = config._parse_model_chain(
+        "VISION_MODEL_CHAIN",
+        ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it"),
+    )
+    assert default_vision == ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it")
+    # И в конфиге файл объявляет тот же дефолт с gemma-4-31b-it
+    from pathlib import Path as _P
+    assert "gemma-4-31b-it" in _P("config.py").read_text(encoding="utf-8").split("VISION_MODEL_CHAIN", 1)[1][:180]
+    monkeypatch.setattr(config, "VISION_MODEL_CHAIN", default_vision)
+
+    sent_msgs = []
+    deleted = []
+    edited_markup = []
+    history_writes = []
+
+    class FakeBot:
+        async def send_chat_action(self, *a):
+            pass
+
+        async def get_file(self, file_id):
+            return SimpleNamespace(file_path=f"{file_id}.jpg")
+
+        async def download_file(self, file_path, dst):
+            with open(dst, "wb") as fp:
+                fp.write(b"\xff\xd8\xff\xe0FAKEJPEG")
+
+        async def send_message(self, chat_id, text, **kw):
+            mid = 700 + len(sent_msgs)
+            msg_obj = SimpleNamespace(message_id=mid, chat=SimpleNamespace(id=chat_id))
+            sent_msgs.append((chat_id, text, kw, msg_obj))
+            return msg_obj
+
+        async def delete_message(self, chat_id, message_id):
+            deleted.append((chat_id, message_id))
+
+        async def edit_message_reply_markup(self, chat_id, message_id, reply_markup=None):
+            edited_markup.append((chat_id, message_id, reply_markup))
+
+    fake_bot = FakeBot()
+    monkeypatch.setattr(tg, "bot", fake_bot)
+    monkeypatch.setattr(tg, "MASTER_ID", 777)
+
+    # 1. Явно активен 18+ режим -> mode="intimate", chain starts with gemma-4-31b-it, thinking=False, track photo + delete on hide
+    im.mark("режим 18+", "tg_private")
+    seen_prompt_modes = []
+    seen_gen_calls = []
+
+    def fake_sys_prompt(*, mode=None, **_kw):
+        seen_prompt_modes.append(mode)
+        return "INTIMATE_SYS" if mode == "intimate" else "MASTER_SYS"
+
+    async def fake_gen(contents, **kw):
+        seen_gen_calls.append(kw)
+        return "Горячий ответ по фото."
+
+    monkeypatch.setattr(llm, "generate", fake_gen)
+    monkeypatch.setattr("config.get_active_key", lambda: "k")
+    monkeypatch.setattr("config.mark_key_used", lambda k: None)
+
+    photo_msg = SimpleNamespace(
+        from_user=SimpleNamespace(id=777),
+        chat=SimpleNamespace(id=777),
+        message_id=555,
+        caption="оцени в приватном режиме",
+        photo=[SimpleNamespace(file_id="f_hot")],
+        reply_to_message=None,
+        answer=AsyncMock(),
+    )
+
+    _run(am.handle_photo_impl(
+        photo_msg,
+        bot=fake_bot,
+        is_master=lambda uid: uid == 777,
+        get_active_key=lambda: "k",
+        get_client=lambda k: None,
+        mark_key_used=lambda k: None,
+        send_as_conversation=tg.send_as_conversation,
+        _get_reply_context=lambda m: "",
+        get_system_prompt=fake_sys_prompt,
+        clean_reply=lambda t: t,
+        add_to_history=lambda *a: history_writes.append(a),
+        log=tg.log,
+    ))
+
+    assert seen_prompt_modes == ["intimate"]
+    assert seen_gen_calls[0]["chain"][0] == "gemma-4-31b-it"
+    assert seen_gen_calls[0]["max_tokens"] == config.INTIMATE_MAX_TOKENS
+    assert seen_gen_calls[0]["thinking"] is False
+    assert history_writes == []  # в history.json не пишется
+    assert sent_msgs[0][2].get("reply_markup") is not None
+    assert im.get_last_markup_msg(777) == 700
+
+    # Имитируем нажатие 🔒 Спрятать (Обычный режим) -> удаляются И фото (555), И ответ бота (700)
+    im.deactivate("tg_private")
+    mids = im.pop_tg_messages(777)
+    _run(tg._delete_tg_messages(777, mids))
+    assert (777, 555) in deleted and (777, 700) in deleted
+
+    # 2. Обычный режим + цензура gemini-3.x (PROHIBITED_CONTENT) -> фолбэк gemma-4-31b-it и авто-активация 18+!
+    seen_models = []
+
+    class FakeAioModels:
+        async def generate_content(self, model, contents, config):
+            seen_models.append(model)
+            if model.startswith("gemini-"):
+                return SimpleNamespace(
+                    text="",
+                    candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="PROHIBITED_CONTENT"))],
+                )
+            return SimpleNamespace(
+                text="Ответ через Gemma 31B без цензуры.",
+                candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            )
+
+    monkeypatch.setattr(llm, "generate", llm._ORIG_GENERATE)
+    monkeypatch.setattr(llm, "get_client", lambda k: SimpleNamespace(aio=SimpleNamespace(models=FakeAioModels())))
+    monkeypatch.setattr(llm, "_initial_key", lambda k=None: "k")
+
+    photo_msg2 = SimpleNamespace(
+        from_user=SimpleNamespace(id=777),
+        chat=SimpleNamespace(id=777),
+        message_id=556,
+        caption=None,
+        photo=[SimpleNamespace(file_id="f_spicy")],
+        reply_to_message=None,
+        answer=AsyncMock(),
+    )
+    _run(am.handle_photo_impl(
+        photo_msg2,
+        bot=fake_bot,
+        is_master=lambda uid: uid == 777,
+        get_active_key=lambda: "k",
+        get_client=lambda k: None,
+        mark_key_used=lambda k: None,
+        send_as_conversation=tg.send_as_conversation,
+        _get_reply_context=lambda m: "",
+        get_system_prompt=fake_sys_prompt,
+        clean_reply=lambda t: t,
+        add_to_history=lambda *a: history_writes.append(a),
+        log=tg.log,
+    ))
+    assert seen_models == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it"]
+    assert im.is_active("tg_private")
+    assert history_writes == []
+    assert 556 in im.pop_tg_messages(777)
+
+

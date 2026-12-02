@@ -179,10 +179,11 @@ def _has_image(contents) -> bool:
 
 
 def _models_to_try(model: Optional[str], chain=None, contents=None) -> tuple[str, ...]:
-    if _has_image(contents):
-        chain = getattr(config, "VISION_MODEL_CHAIN", ())
-    elif chain is None:
-        chain = getattr(config, "MODEL_CHAIN", None)
+    if chain is None:
+        if _has_image(contents):
+            chain = getattr(config, "VISION_MODEL_CHAIN", ())
+        else:
+            chain = getattr(config, "MODEL_CHAIN", None)
     if chain is not None:
         models = tuple(dict.fromkeys(m for m in chain if m))
         if models:
@@ -580,7 +581,8 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                    response_mime_type: Optional[str] = None,
                    response_schema=None,
                    chain=None, audience: str = "master",
-                   _raw_out: Optional[list] = None) -> str:
+                   _raw_out: Optional[list] = None,
+                   _meta_out: Optional[dict] = None) -> str:
     """Generate with bounded retries, native client.aio transport and a single time budget."""
     eff_max_tokens = getattr(config, "CHAT_MAX_TOKENS", 2048) if max_tokens is None else max_tokens
     models = _models_to_try(model, chain, contents)
@@ -659,6 +661,8 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                     raise _EmptyResponseError("model returned empty text")
                 _finish_gemma(limiter, model_name, reserved, ok=True, tokens=tokens)
                 _mark_key_used_safe(current_key)
+                if _meta_out is not None:
+                    _meta_out["model"] = model_name
                 log.info(
                     "[llm] success model=%s chain=%s elapsed=%.2fs",
                     model_name, chain_path, time.monotonic() - started,
@@ -669,6 +673,8 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                 elapsed = time.monotonic() - attempt_started
                 _log_attempt_failure(model_name, current_key, error, elapsed)
                 if isinstance(error, _BlockedResponseError):
+                    if _meta_out is not None:
+                        _meta_out.setdefault("blocked_models", []).append(model_name)
                     break
                 kind = _error_kind(error)
                 if kind == "rate_limit":

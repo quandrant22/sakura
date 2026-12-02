@@ -152,7 +152,10 @@ MODEL_CHAIN = _parse_model_chain("MODEL_CHAIN", (MAIN_MODEL, FALLBACK_MODEL))
 VOICE_MODEL_CHAIN = _parse_model_chain("VOICE_MODEL_CHAIN", MODEL_CHAIN)
 INTENT_MODEL_CHAIN = _parse_model_chain("INTENT_MODEL_CHAIN", MODEL_CHAIN)
 BACKGROUND_MODEL_CHAIN = _parse_model_chain("BACKGROUND_MODEL_CHAIN", MODEL_CHAIN)
-VISION_MODEL_CHAIN = _parse_model_chain("VISION_MODEL_CHAIN", MODEL_CHAIN)
+VISION_MODEL_CHAIN = _parse_model_chain(
+    "VISION_MODEL_CHAIN",
+    ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it"),
+)
 
 
 # ── feat/vision: зрение по запросу и редкий «взгляд» (sakura_core/vision) ──

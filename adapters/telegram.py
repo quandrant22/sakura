@@ -659,10 +659,13 @@ def _register_media():
     from adapters.media import (
         handle_voice_impl, handle_photo_impl,
         handle_video_impl, handle_video_note_impl,
+        handle_document_impl, handle_sticker_impl,
     )
     dp.message(F.voice)(_media_handler(handle_voice_impl))
     dp.message(F.photo)(_media_handler(handle_photo_impl))
     dp.message(F.video)(_media_handler(handle_video_impl))
     dp.message(F.video_note)(_media_handler(handle_video_note_impl))
+    dp.message(F.document)(_media_handler(handle_document_impl))
+    dp.message(F.sticker)(_media_handler(handle_sticker_impl))
 
 _register_media()
