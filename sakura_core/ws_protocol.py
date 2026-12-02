@@ -94,6 +94,7 @@ async def handle_register(websocket, data, ctx) -> None:
     await proto_v2.on_register(websocket, data)
     from sakura_core.vision import capture as _vision_capture
     _vision_capture.note_features(device_id, data)
+    await proto_devices.on_heartbeat(device_id, data)
     await asyncio.to_thread(
         update_device,
         device_id,
@@ -102,7 +103,6 @@ async def handle_register(websocket, data, ctx) -> None:
         system_info=data.get("system_info"),
     )
     log.info(f"Устройство подключено: {device_id}")
-    await proto_devices.on_heartbeat(device_id, data)
 
     if is_master_device(device_id) and should_greet_device(device_id):
         greeting = await ask_gemini(
@@ -166,6 +166,8 @@ async def handle_ping(websocket, data, ctx) -> None:
 
     device_id = data.get("device_id")
     bind_device_socket(device_id, websocket)
+    from sakura_core import proto_devices
+    await proto_devices.on_heartbeat(device_id, data)
     await asyncio.to_thread(
         update_device,
         device_id,
@@ -173,8 +175,6 @@ async def handle_ping(websocket, data, ctx) -> None:
         context=data.get("context"),
         system_info=data.get("system_info"),
     )
-    from sakura_core import proto_devices
-    await proto_devices.on_heartbeat(device_id, data)
 
     active_win = data.get("active_window", "")
     await asyncio.to_thread(watcher_update, device_id,

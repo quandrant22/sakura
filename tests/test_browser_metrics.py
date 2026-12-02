@@ -151,6 +151,7 @@ def test_task_metrics_logged_once_and_in_report(env, monkeypatch, caplog):
     """Сквозной путь: навигатор через настоящий generate_agent (429 на шаге 2,
     квота для desktop), done → одна строка [browser-metrics] и блок в отчёте."""
     caplog.set_level(logging.INFO)
+    monkeypatch.setattr(config, "BROWSER_MODEL_CHAIN", ("gemma-4-26b-a4b-it",))
     clock = Clock()
     lim = rl.RateLimiter(rpm=100, rpd=1000, path=None, clock=clock)
     monkeypatch.setattr(rl, "_limiter", lim)
