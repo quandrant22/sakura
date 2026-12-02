@@ -88,6 +88,11 @@ def update_device(device_id: str, active_window: str = None,
 
     if active_window is not None:
         dev["active_window"] = active_window
+        try:
+            from modules.state import record_active_window
+            record_active_window(device_id, active_window)
+        except Exception:
+            pass
     if context is not None:
         dev["context"] = context
     if system_info is not None:

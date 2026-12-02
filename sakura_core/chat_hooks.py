@@ -277,6 +277,24 @@ async def tg_incoming_middleware(handler, event, data):
             finally:
                 _tg_ctx.reset(tok)
             return None
+    _im_stealth = False
+    if text:
+        try:
+            from modules.intimacy_mode import is_active as _im_act, classify as _im_cls, _is_stop as _im_stop
+            _im_stealth = bool(
+                _im_act("tg_private")
+                or _im_cls(text) in ("manual", "strong", "weak2")
+                or _im_stop(text)
+            )
+        except Exception:
+            pass
+    if _im_stealth:
+        # В стелс-режиме 18+ (включая вход/выход) ничего не пишется в chat.db
+        tok = _tg_ctx.set({"reply_to": None, "skip": True})
+        try:
+            return await handler(event, data)
+        finally:
+            _tg_ctx.reset(tok)
     msg = None
     if text:
         msg, _ = await record("user", "telegram", text, device=TG_DEVICE,
@@ -304,6 +322,12 @@ async def on_tg_sent(method) -> None:
     ctx = _tg_ctx.get()
     if ctx is not None and ctx.get("skip"):
         return
+    try:
+        from modules.intimacy_mode import is_active as _im_act, is_intimate_content as _im_ic
+        if _im_act("tg_private") or _im_ic(text):
+            return
+    except Exception:
+        pass
     if voice_turns.current() is not None:
         return          # голосовой ход пишет себя сам
     if media is None and is_ack(text) and not config.CHAT_LOG_ACKS:

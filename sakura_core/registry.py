@@ -521,18 +521,41 @@ def build_index(declarations: Iterable[Declaration]) -> TriggerIndex:
     return TriggerIndex(declarations)
 
 
-def build_llm_catalog(declarations: Iterable[Declaration]) -> str:
-    """Каталог для LLM из id + desc всех деклараций (замена INTENTS_PROMPT).
+_CATALOG_NOISE_RE = re.compile(
+    r"(?:^Выполнить\s+(?:действие|задачу)[:\s]*|\s+в\s+Яндекс\s+Музыке|\s+Яндекс\s+Музыки"
+    r"|\s+в\s+(?:игре\s+)?Scrap\s+Mechanic|\s+в\s+SnowRunner"
+    r"|\s+(?:компьютера|пользователя|игрока|грузовика|воспроизведения|Мастера)"
+    r"|\s+по\s+(?:имени\s+или\s+pid|шагам|явному\s+названию)"
+    r"|\s+установленное\s+на\s+ПК|\s+уже\s+открытое\s+окно"
+    r"|;\s*param:.*$|\s*\([^)]{6,}\))",
+    re.IGNORECASE,
+)
 
-    Триггеры и каталог — одни и те же данные, поэтому действие, забытое
-    в каталоге (находка 2 инвентаризации), невозможно по построению.
-    """
+
+def _compact_catalog_desc(d: Declaration) -> str:
+    desc = _CATALOG_NOISE_RE.sub("", d.desc or "")
+    if d.id.startswith("youtube."):
+        desc = re.sub(r"\s+на\s+YouTube\b", "", desc, flags=re.IGNORECASE)
+    if d.id.startswith("music."):
+        desc = desc.replace("общая громкость компьютера не меняется", "без общей громкости")
+    desc = re.sub(r"\s{2,}", " ", desc).strip(" ,;:-")
+    if not desc:
+        desc = d.desc or ""
+    if len(desc) > 24:
+        cut = desc[:23].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        desc = (cut if len(cut) >= 12 else desc[:23]) + "…"
+    return desc
+
+
+def build_llm_catalog(declarations: Iterable[Declaration]) -> str:
+    """Компактный каталог для LLM из id + param + краткого описания."""
     lines = []
     for d in declarations:
+        desc = _compact_catalog_desc(d)
         if d.param is not None:
-            lines.append(f"- {d.id} (param: {d.param.name}): {d.desc}")
+            lines.append(f"- {d.id} (param: {d.param.name}): {desc}")
         else:
-            lines.append(f"- {d.id}: {d.desc}")
+            lines.append(f"- {d.id}: {desc}")
     return "\n".join(lines)
 
 

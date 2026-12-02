@@ -399,7 +399,10 @@ async def _build_system(
 
     # Лёгкий голосовой профиль: выброшенные блоки не собираются вовсе.
     drop = frozenset()
-    if profile == "light":
+    if persona_mode == "intimate":
+        # В 18+ не тратим контекст на рабочие/инструментальные блоки
+        drop = frozenset({"caps", "tasks", "summary", "coding", "apps", "fortune", "ctx_block"})
+    elif profile == "light":
         on_demand = light_blocks_for(query)
         drop = VOICE_LIGHT_DROP - on_demand
         if on_demand:
@@ -472,11 +475,14 @@ async def _build_system(
     if session_ctx:
         _add("session", session_ctx)
 
-    _add("caps", d["caps"] or "")
-    if d["rules"]:
+    if d.get("caps"):
+        _add("caps", d["caps"])
+    if d.get("rules"):
         _add("rules", d["rules"])
-    _add("ctx_block", d["ctx_block"] or "")
-    _add("devices", d["devices"] or "")
+    if d.get("ctx_block"):
+        _add("ctx_block", d["ctx_block"])
+    if d.get("devices"):
+        _add("devices", d["devices"])
 
     # Текущий трек — чтобы Сакура всегда знала что играет (с обогащёнными данными YM API)
     if _current_track and _current_track.get("title"):
@@ -494,7 +500,7 @@ async def _build_system(
             _track_str += f" [обложка: {t['cover_url']}]"
         _add("track", _track_str)
 
-    if d["memory"]:
+    if d.get("memory"):
         _add("memory", d["memory"])
     if d.get("graph"):
         _add("graph", d.get("graph"))
@@ -512,22 +518,22 @@ async def _build_system(
         _add("achievements", d.get("achievements"))
     if d.get("patterns"):
         _add("patterns", d.get("patterns"))
-    if d["return"]:
+    if d.get("return"):
         _add("return", d["return"])
-    if d["identity_model"]:
+    if d.get("identity_model"):
         _add("identity_model", d["identity_model"])
     if query and d.get("trigger"):
         _add("trigger", d["trigger"])
-    if d["narrative"]:
+    if d.get("narrative"):
         _add("narrative", d["narrative"])
-    game_ctx, lib_ctx = d["steam"] or (None, None)
+    game_ctx, lib_ctx = d.get("steam") or (None, None)
     if game_ctx:
         _add("steam", game_ctx)
     elif lib_ctx:
         _add("steam", lib_ctx)
-    if d["style"]:
+    if d.get("style"):
         _add("style", d["style"])
-    version_season = d["version"]
+    version_season = d.get("version")
     if version_season is not None:
         _add("version", version_season[0])
         _add("season", version_season[1])

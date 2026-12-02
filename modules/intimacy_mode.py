@@ -61,6 +61,17 @@ _was_active_since_reflection: bool = False
 DIALOGUE_LIMIT = 40
 _dialogue: dict[str, list[tuple[str, str]]] = {}
 
+# channel -> последний ответ Сакуры в 18+ (для бесшовного «Дальше» / «продолжай»)
+_last_reply: dict[str, str] = {}
+# TG стелс-капсула: message_id всех сообщений сеанса 18+ и id последнего сообщения с кнопками
+_tg_messages: dict[int, list[int]] = {}
+_tg_last_markup: dict[int, int] = {}
+
+_CONTINUATION_RX = re.compile(
+    r"^(?:и\s+)?(?:дальше|продолжай|продолжить|продолжи|не\s+останавливайся|допиши|ещ[её]|пиши\s+дальше)[!.,?\s]*$",
+    re.IGNORECASE,
+)
+
 
 # ── Словари ──────────────────────────────────────────────────────────
 # Каждая запись — регулярное выражение для основы слова; левая граница
@@ -180,6 +191,74 @@ def _off(channel: str, reason: str) -> None:
         log.info("[intimacy] off channel=%s reason=%s", channel, reason)
     _state.pop(channel, None)
     _dialogue.pop(channel, None)
+    _last_reply.pop(channel, None)
+
+
+def is_continuation_request(text: str) -> bool:
+    """True, если реплика просит бесшовно продолжить прерванную сцену/ответ."""
+    return bool(_CONTINUATION_RX.match((text or "").strip()))
+
+
+def set_last_reply(channel: str | None, text: str) -> None:
+    """Сохраняет последний ответ Сакуры в активном 18+ канале для кнопки «Дальше»."""
+    ch = _normalize_channel(channel)
+    if ch not in ("voice", "text", "tg_private") or not is_active(ch) or not text:
+        return
+    _last_reply[ch] = text
+
+
+def get_last_reply(channel: str | None) -> str:
+    """Последний ответ Сакуры в активном 18+ канале (пусто, если режим выключен)."""
+    ch = _normalize_channel(channel)
+    if not ch or not is_active(ch):
+        return ""
+    return _last_reply.get(ch, "")
+
+
+def track_tg_message(chat_id: int, message_id: int | None) -> None:
+    """Запоминает ID сообщения (пользователя или бота) текущего TG 18+ сеанса в RAM."""
+    if not chat_id or message_id is None:
+        return
+    cid = int(chat_id)
+    mid = int(message_id)
+    buf = _tg_messages.setdefault(cid, [])
+    if mid not in buf:
+        buf.append(mid)
+
+
+def pop_tg_messages(chat_id: int) -> list[int]:
+    """Извлекает и очищает список tracked message_id для TG-чата (включая last_markup)."""
+    cid = int(chat_id)
+    _tg_last_markup.pop(cid, None)
+    return _tg_messages.pop(cid, [])
+
+
+def set_last_markup_msg(chat_id: int, message_id: int | None) -> None:
+    """Запоминает message_id самого последнего сообщения бота с inline-кнопками 18+."""
+    cid = int(chat_id)
+    if message_id is None:
+        _tg_last_markup.pop(cid, None)
+    else:
+        _tg_last_markup[cid] = int(message_id)
+
+
+def get_last_markup_msg(chat_id: int) -> int | None:
+    return _tg_last_markup.get(int(chat_id))
+
+
+def pop_last_markup_msg(chat_id: int) -> int | None:
+    return _tg_last_markup.pop(int(chat_id), None)
+
+
+def consume_expired_tg_messages() -> dict[int, list[int]]:
+    """Если TTL tg_private истёк, отдаёт накопленные TG message_id на удаление и чистит состояние."""
+    if not _tg_messages or is_active("tg_private"):
+        return {}
+    _off("tg_private", "ttl_expired")
+    out = {cid: list(mids) for cid, mids in _tg_messages.items() if mids}
+    _tg_messages.clear()
+    _tg_last_markup.clear()
+    return out
 
 
 def remember_turn(channel: str | None, user_text: str, reply: str) -> None:
@@ -269,6 +348,9 @@ def _reset_state() -> None:
     global _was_active_since_reflection
     _state.clear()
     _dialogue.clear()
+    _last_reply.clear()
+    _tg_messages.clear()
+    _tg_last_markup.clear()
     _was_active_since_reflection = False
 
 

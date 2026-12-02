@@ -116,3 +116,49 @@ def prompt_track(active: str | None = None, now: float | None = None) -> dict:
                 and (best_ts is None or rec["ts"] > best_ts):
             best, best_ts = rec["track"], rec["ts"]
     return best or (own if own.get("title") else {})
+
+
+# ── Стек недавних активных окон ПК ───────────────────────────────────
+_recent_windows: dict[str, list[tuple[str, float]]] = {}
+RECENT_WINDOWS_LIMIT = 5
+RECENT_WINDOWS_MAX_AGE_S = 900.0
+
+
+def record_active_window(device_id: str | None, window: str | None, now: float | None = None) -> None:
+    """Записывает непустое окно в кольцевой стек последних 5 уникальных окон устройства."""
+    import time
+    title = " ".join((window or "").split())
+    if not title:
+        return
+    dev = device_id or "laptop"
+    t = time.monotonic() if now is None else now
+    stack = [item for item in _recent_windows.get(dev, []) if item[0] != title]
+    stack.insert(0, (title, t))
+    _recent_windows[dev] = stack[:RECENT_WINDOWS_LIMIT]
+
+
+def get_recent_windows(
+    device_id: str | None = None,
+    max_age_s: float = RECENT_WINDOWS_MAX_AGE_S,
+    now: float | None = None,
+) -> list[tuple[str, int]]:
+    """[(title, age_seconds), ...] недавних уникальных окон (до 5 шт., не старше max_age_s)."""
+    import time
+    t = time.monotonic() if now is None else now
+    if device_id:
+        items = list(_recent_windows.get(device_id, []))
+    else:
+        items = [pair for dev_items in _recent_windows.values() for pair in dev_items]
+    # Новейшие первыми, без дублей по заголовку
+    items.sort(key=lambda pair: pair[1], reverse=True)
+    out: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    for title, ts in items:
+        age = max(0, int(t - ts))
+        if age > max_age_s or title in seen:
+            continue
+        seen.add(title)
+        out.append((title, age))
+        if len(out) >= RECENT_WINDOWS_LIMIT:
+            break
+    return out

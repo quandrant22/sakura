@@ -118,8 +118,9 @@ class Test1_SearchTriggered(unittest.TestCase):
         self.assertTrue(needs_search("кто президент Франции"))
         # кто такой — мягкий триггер целиком — тоже поиск
         self.assertTrue(needs_search("кто такой"))
-        # приветствие имеет приоритет: STOP подавляет даже вопрос
-        self.assertFalse(needs_search("привет кто президент Франции"))
+        # приветствие перед явным вопросом больше не глушит поиск (Mind v4)
+        self.assertTrue(needs_search("привет кто президент Франции"))
+        self.assertFalse(needs_search("привет"))
 
     def test_time_markers_search(self):
         from modules.web_search import needs_search
@@ -147,8 +148,8 @@ class Test1_SearchTriggered(unittest.TestCase):
         self.assertFalse(needs_search("перенайди мне песню"))
         # «найдись» — другой глагол, не прямая просьба искать
         self.assertFalse(needs_search("найдись в моём плейлисте"))
-        # приветствие важнее глагола: STOP подавляет ведущий глагол
-        self.assertFalse(needs_search("привет найди борщ"))
+        # приветствие перед прямой просьбой поиска не глушит поиск (Mind v4)
+        self.assertTrue(needs_search("привет найди борщ"))
 
     def test_word_boundary_no_false_positive(self):
         from modules.web_search import needs_search

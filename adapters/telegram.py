@@ -18,7 +18,7 @@ import time
 import psutil
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, LinkPreviewOptions
+from aiogram.types import Message, LinkPreviewOptions, InlineKeyboardMarkup, InlineKeyboardButton
 
 from config import (
     TELEGRAM_TOKEN, MASTER_ID, GROUP_CHAT_ID,
@@ -97,12 +97,93 @@ async def send_telegram_text(chat_id: int, text: str, **kwargs):
     return await _shared_send_telegram_text(bot, MASTER_ID, chat_id, text, **kwargs)
 
 
-async def send_safe(chat_id: int, text: str):
-    return await _shared_send_safe(bot, MASTER_ID, chat_id, text)
+async def send_safe(chat_id: int, text: str, reply_markup=None):
+    return await _shared_send_safe(bot, MASTER_ID, chat_id, text, reply_markup=reply_markup)
 
 
-async def send_as_conversation(chat_id: int, text: str):
-    return await _shared_send_as_conversation(bot, MASTER_ID, chat_id, text)
+async def send_as_conversation(chat_id: int, text: str, reply_markup=None):
+    return await _shared_send_as_conversation(bot, MASTER_ID, chat_id, text, reply_markup=reply_markup)
+
+
+def _intimate_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🔥 Дальше", callback_data="intimate:continue"),
+        InlineKeyboardButton(text="🔒 Спрятать (Обычный режим)", callback_data="intimate:hide"),
+    ]])
+
+
+async def _delete_tg_messages(chat_id: int, msg_ids: list[int]) -> int:
+    deleted = 0
+    for mid in msg_ids:
+        if not mid:
+            continue
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=mid)
+            deleted += 1
+        except Exception as err:
+            log.debug("[18+] delete_message(%s): %s", mid, type(err).__name__)
+    return deleted
+
+
+async def _clear_prev_im_markup(chat_id: int, *, extra_msg_id: int | None = None) -> None:
+    from modules.intimacy_mode import pop_last_markup_msg
+    prev_id = pop_last_markup_msg(chat_id)
+    targets = []
+    if prev_id:
+        targets.append(prev_id)
+    if extra_msg_id and extra_msg_id not in targets:
+        targets.append(extra_msg_id)
+    for mid in targets:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=chat_id, message_id=mid, reply_markup=None,
+            )
+        except Exception as err:
+            log.debug("[18+] edit_message_reply_markup(%s): %s", mid, type(err).__name__)
+
+
+async def _cleanup_expired_im_vault() -> None:
+    from modules.intimacy_mode import consume_expired_tg_messages
+    expired = consume_expired_tg_messages()
+    for cid, mids in expired.items():
+        await _delete_tg_messages(cid, mids)
+
+
+async def _send_im_reply(chat_id: int, text: str) -> list:
+    from modules.intimacy_mode import track_tg_message, set_last_markup_msg
+    await _clear_prev_im_markup(chat_id)
+    sent_msgs = await send_as_conversation(chat_id, text, reply_markup=_intimate_keyboard()) or []
+    last_mid = None
+    for m in sent_msgs:
+        mid = getattr(m, "message_id", None)
+        if mid is not None:
+            track_tg_message(chat_id, mid)
+            last_mid = mid
+    if last_mid is not None:
+        set_last_markup_msg(chat_id, last_mid)
+    return sent_msgs
+
+
+async def cmd_vault_impl(message: Message) -> None:
+    """/vault и /private — стелс-переключатель 18+ режима в личном чате."""
+    from modules.intimacy_mode import is_active, mark, deactivate, pop_tg_messages
+    await _cleanup_expired_im_vault()
+    chat_id = message.chat.id
+    cmd_mid = getattr(message, "message_id", None)
+    was_active = is_active("tg_private")
+    if cmd_mid:
+        try:
+            await message.delete()
+        except Exception:
+            pass
+    if was_active:
+        deactivate("tg_private")
+        mids = pop_tg_messages(chat_id)
+        await _delete_tg_messages(chat_id, mids)
+        await bot.send_message(chat_id, "🔒 Обычный режим.")
+    else:
+        mark("режим 18+", "tg_private")
+        await _send_im_reply(chat_id, "Я здесь, Мастер. Только мы вдвоём.")
 
 
 def _master_only(impl, **extra_kw):
@@ -173,6 +254,44 @@ def _register_commands():
         await callback.message.edit_text(reply or "Этот вопрос уже неактуален.")
         await callback.answer()
     dp.callback_query(F.data.startswith("power:"))(_power_cb)
+
+    dp.message(Command("vault", "private"))(_master_only(cmd_vault_impl))
+
+    async def _intimate_cb(callback):
+        if not is_master(callback.from_user.id):
+            return
+        from config import CHAT_HISTORY_LIMIT
+        from modules.intimacy_mode import is_active, mark, deactivate, pop_tg_messages
+        data = callback.data or ""
+        msg = callback.message
+        chat_id = msg.chat.id if msg else MASTER_ID
+        msg_id = getattr(msg, "message_id", None)
+        if data == "intimate:hide":
+            await callback.answer("Обычный режим")
+            deactivate("tg_private")
+            mids = pop_tg_messages(chat_id)
+            if msg_id and msg_id not in mids:
+                mids.append(msg_id)
+            await _delete_tg_messages(chat_id, mids)
+            return
+        if data == "intimate:continue":
+            await callback.answer()
+            await _clear_prev_im_markup(chat_id, extra_msg_id=msg_id)
+            if is_active("tg_private"):
+                mark("продолжай", "tg_private")
+            else:
+                mark("режим 18+", "tg_private")
+            reply = await ask_gemini(
+                "продолжай",
+                history_limit=CHAT_HISTORY_LIMIT,
+                channel="tg_private",
+                search=False,
+            )
+            if reply:
+                await _send_im_reply(chat_id, reply)
+            return
+        await callback.answer()
+    dp.callback_query(F.data.startswith("intimate:"))(_intimate_cb)
 
 _register_commands()
 
@@ -295,11 +414,36 @@ async def handle_message(message: Message):
     from adapters.persona_commands import pending_input_impl as _pdoc_input
     if await _pdoc_input(message):
         return
-    from modules.intimacy_mode import mark as _im_mark
-    from modules.intimacy_mode import redact as _im_redact
+    from modules.intimacy_mode import (
+        mark as _im_mark,
+        redact as _im_redact,
+        is_active as _im_is_active,
+        classify as _im_classify,
+        _is_stop as _im_is_stop,
+        track_tg_message as _im_track_msg,
+        pop_tg_messages as _im_pop_msgs,
+    )
+    await _cleanup_expired_im_vault()
+    _was_im_tg = _im_is_active("tg_private")
     _im_mark(text, "tg_private")
+    _now_im_tg = _im_is_active("tg_private")
+    if _was_im_tg and not _now_im_tg:
+        _stop_mids = _im_pop_msgs(message.chat.id)
+        if getattr(message, "message_id", None) is not None and message.message_id not in _stop_mids:
+            _stop_mids.append(message.message_id)
+        await _delete_tg_messages(message.chat.id, _stop_mids)
+        await send_as_conversation(message.chat.id, "Хорошо, вернулись в обычный режим.")
+        return
+    if _now_im_tg:
+        _im_track_msg(message.chat.id, getattr(message, "message_id", None))
     log.info(f"[вход] {_im_redact(text[:300], 'tg_private')}")
     await asyncio.to_thread(update_master_status, text)
+
+    _explicit_sakura_cmd = bool(re.match(r"^\s*сакура\s*[,:]", text_lower))
+    _skip_v3_for_im = (
+        (_was_im_tg or _now_im_tg or _im_classify(text) in ("manual", "strong", "weak2") or _im_is_stop(text))
+        and not _explicit_sakura_cmd
+    )
 
     from sakura_core.tts_control import is_tts_stop
     if is_tts_stop(text_lower):
@@ -410,26 +554,30 @@ async def handle_message(message: Message):
             request_chain=MODEL_CHAIN,
         )
 
-    try:
-        from sakura_core.bridge import v3_fast_path
-        _laptop_ws, _laptop_dev = _get_active_ws()
-        async def _v3_chat(chat_text: str):
-            # Гибрид «команда + разговор»: команды исполнены, отвечаем на реплику;
-            # о сделанном модель узнаёт из sakura_core/action_note.
-            from config import CHAT_HISTORY_LIMIT
-            _hybrid = await ask_gemini(chat_text, history_limit=CHAT_HISTORY_LIMIT,
-                                       channel="tg_private")
-            await send_as_conversation(message.chat.id, _hybrid)
+    if not _skip_v3_for_im:
+        try:
+            from sakura_core.bridge import v3_fast_path
+            _laptop_ws, _laptop_dev = _get_active_ws()
+            async def _v3_chat(chat_text: str):
+                # Гибрид «команда + разговор»: команды исполнены, отвечаем на реплику;
+                # о сделанном модель узнаёт из sakura_core/action_note.
+                from config import CHAT_HISTORY_LIMIT
+                _hybrid = await ask_gemini(chat_text, history_limit=CHAT_HISTORY_LIMIT,
+                                           channel="tg_private")
+                if _im_is_active("tg_private"):
+                    await _send_im_reply(message.chat.id, _hybrid)
+                else:
+                    await send_as_conversation(message.chat.id, _hybrid)
 
-        _tg_win = await asyncio.to_thread(_active_device_window, _laptop_dev)
-        if await v3_fast_path(text, data={"active_window": _tg_win},
-                              device_ws=_laptop_ws, device_id=_laptop_dev,
-                              register_command=_tg_register_command, ack=message.answer,
-                              resolve_reply=_tg_resolve_reply, on_chat=_v3_chat,
-                              source="telegram"):
-            return
-    except Exception as _v3_err:
-        log.debug(f"[v3] быстрый путь: {type(_v3_err).__name__}: {_v3_err}")
+            _tg_win = await asyncio.to_thread(_active_device_window, _laptop_dev)
+            if await v3_fast_path(text, data={"active_window": _tg_win},
+                                  device_ws=_laptop_ws, device_id=_laptop_dev,
+                                  register_command=_tg_register_command, ack=message.answer,
+                                  resolve_reply=_tg_resolve_reply, on_chat=_v3_chat,
+                                  source="telegram"):
+                return
+        except Exception as _v3_err:
+            log.debug(f"[v3] быстрый путь: {type(_v3_err).__name__}: {_v3_err}")
 
     reply_ctx = _get_reply_context(message)
 
@@ -442,7 +590,7 @@ async def handle_message(message: Message):
 
     asked   = parse_device_from_text(text)
     dev_id  = asked or next(iter(get_online_devices()), None) or "laptop"
-    if await handle_device_command(
+    if not _skip_v3_for_im and await handle_device_command(
         message, text, dev_id, connected_devices,
         stream_tts_to_device=stream_tts_to_device,
         get_current_emotion=get_current_emotion,
@@ -455,30 +603,39 @@ async def handle_message(message: Message):
 
     _t0 = __import__("time").monotonic()
     from config import CHAT_HISTORY_LIMIT
+    _tg_forwarded = bool(
+        getattr(message, "forward_date", None)
+        or getattr(message, "forward_from", None)
+        or getattr(message, "forward_from_chat", None)
+        or getattr(message, "forward_origin", None)
+    )
     reply = await ask_gemini(
         _text_raw + reply_ctx, history_limit=CHAT_HISTORY_LIMIT,
-        channel="tg_private",
+        channel="tg_private", is_forwarded=_tg_forwarded,
     )
     log.info(f"[ответ] {__import__('time').monotonic()-_t0:.1f}с | {_im_redact(reply, 'tg_private')}")
-    await send_as_conversation(message.chat.id, reply)
+    if _im_is_active("tg_private"):
+        await _send_im_reply(message.chat.id, reply)
+    else:
+        await send_as_conversation(message.chat.id, reply)
 
-    try:
-        from sakura_core.reactions import get_mood_reaction, get_sticker_or_gif
-        reaction = get_mood_reaction(text)
-        if reaction:
-            sticker, gif = get_sticker_or_gif(reaction["emotion"])
-            if sticker:
-                try:
-                    await bot.send_sticker(message.chat.id, sticker)
-                except Exception as e:
-                    log.debug(f"[tg] reaction sticker: {type(e).__name__}: {e}")
-            elif gif:
-                try:
-                    await bot.send_animation(message.chat.id, gif)
-                except Exception as e:
-                    log.debug(f"[tg] reaction gif: {type(e).__name__}: {e}")
-    except Exception as e:
-        log.debug(f"[tg] reaction: {type(e).__name__}: {e}")
+        try:
+            from sakura_core.reactions import get_mood_reaction, get_sticker_or_gif
+            reaction = get_mood_reaction(text)
+            if reaction:
+                sticker, gif = get_sticker_or_gif(reaction["emotion"])
+                if sticker:
+                    try:
+                        await bot.send_sticker(message.chat.id, sticker)
+                    except Exception as e:
+                        log.debug(f"[tg] reaction sticker: {type(e).__name__}: {e}")
+                elif gif:
+                    try:
+                        await bot.send_animation(message.chat.id, gif)
+                    except Exception as e:
+                        log.debug(f"[tg] reaction gif: {type(e).__name__}: {e}")
+        except Exception as e:
+            log.debug(f"[tg] reaction: {type(e).__name__}: {e}")
 
 
 # ── Voice / Photo / Video handlers ─────────────────────────────

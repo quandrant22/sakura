@@ -209,6 +209,7 @@ async def stream_llm_to_tts(
     chain=None,
     gate: Optional[VoiceGate] = None,
     received_at: Optional[float] = None,
+    thinking_level: Optional[str] = None,
 ) -> tuple[str, str]:
     """Стриминг LLM→TTS: предложение готово → сразу в синтез.
 
@@ -345,11 +346,22 @@ async def stream_llm_to_tts(
 
     async def _tokens():
         first = True
+        import inspect
+        st_kwargs: dict = {}
+        if thinking_level:
+            try:
+                sig = inspect.signature(_llm.stream_tokens)
+                if "thinking_level" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    st_kwargs["thinking_level"] = thinking_level
+            except (TypeError, ValueError):
+                pass
         async for tok in _llm.stream_tokens(
                 contents, system=system, model=model, max_tokens=max_tokens,
                 temperature=temperature, api_key=key,
                 timeout=max(0.0, deadline - time.monotonic()),
-                chain=chain):
+                chain=chain, **st_kwargs):
             if first:
                 first = False
                 turn_timing.mark("first_token")

@@ -86,7 +86,7 @@ async def _fetch(queries: list[str], objective: str, timeout: float = 8.0) -> li
 
 async def run(question: str, *, channel: str = "text", subject: str | None = None,
               active_window: str | None = None, dialogue: str = "", screen: str = "",
-              hint: str = "") -> Evidence:
+              hint: str = "", fast: bool = False) -> Evidence:
     """Найти доказательства для ответа. Не бросает исключений."""
     from sakura_core.search import context, pages, plan, rank
     budget = BUDGETS.get(channel, BUDGETS["text"])
@@ -107,17 +107,31 @@ async def run(question: str, *, channel: str = "text", subject: str | None = Non
     if subject is None:
         subject = context.resolve_subject(active_window)
 
+    base_key = _key(question, subject, channel)
+    cached = _cache.get(base_key)
+    if cached and time.monotonic() - cached[0] < CACHE_TTL_S:
+        log.info(f"[search] кэш: «{subject}» {len(cached[1].items)} стр.")
+        return cached[1]
+
     t = time.monotonic()
-    p = await plan.make(question, subject=subject, dialogue=dialogue, screen=screen, hint=hint,
-                        timeout=min(budget.plan, left()))
-    t = mark("план", t)
+    if fast:
+        p = plan.fallback(question, subject=subject, hint=hint)
+        if not p.queries:
+            p = plan.Plan(entity=subject, queries=[question], source="fast")
+        else:
+            p.source = "fast"
+    else:
+        p = await plan.make(question, subject=subject, dialogue=dialogue, screen=screen, hint=hint,
+                            timeout=min(budget.plan, left()))
+        t = mark("план", t)
     entity = p.entity or subject
 
     key = _key(question, entity, channel)
-    cached = _cache.get(key)
-    if cached and time.monotonic() - cached[0] < CACHE_TTL_S:
-        log.info(f"[search] кэш: «{entity}» {len(cached[1].items)} стр.")
-        return cached[1]
+    if key != base_key:
+        cached = _cache.get(key)
+        if cached and time.monotonic() - cached[0] < CACHE_TTL_S:
+            log.info(f"[search] кэш: «{entity}» {len(cached[1].items)} стр.")
+            return cached[1]
 
     try:
         remaining = left()
@@ -128,7 +142,7 @@ async def run(question: str, *, channel: str = "text", subject: str | None = Non
         items = []
     t = mark("поиск", t)
 
-    if budget.judge > 0 and items:
+    if not fast and budget.judge > 0 and items:
         picked = await rank.judge(items, question, entity, timeout=min(budget.judge, left()))
     else:
         picked = rank.by_words(items, entity) if entity else items
@@ -154,5 +168,8 @@ async def run(question: str, *, channel: str = "text", subject: str | None = Non
     log.info(f"[search] канал={channel} тема=«{entity or '—'}» план={p.source} запросы={p.queries} "
              f"найдено={len(items)} отобрано={len(picked)} за {total}с {marks}")
     if ev.ok:
-        _cache[key] = (time.monotonic(), ev)
+        now = time.monotonic()
+        _cache[key] = (now, ev)
+        if key != base_key:
+            _cache[base_key] = (now, ev)
     return ev

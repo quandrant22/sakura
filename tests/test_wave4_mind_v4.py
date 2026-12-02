@@ -1,0 +1,594 @@
+"""tests/test_wave4_mind_v4.py — комплексные тесты Волны 4 (Mind v4).
+
+Покрывает:
+  - Решатель квизов на gemma-4-31b-it (цепочка, 1536 токенов, thinking_level, 3-шаговый ретрай)
+  - Быстрый поиск (needs_search без ложных стопов/регистра, cache before plan, fast=True)
+  - Компактный каталог build_llm_catalog (экономия >= 30% при сохранении всех id и param)
+  - Кольцевой стек недавних окон ПК, Theory of Mind и Zero Guessing в системном промпте
+  - Адаптивный thinking_level и нативный tool-call цикл (MAX_TOOL_STEPS=3) в ask_gemini / voice
+  - Фолбэк моделей при finish_reason (SAFETY / PROHIBITED_CONTENT / BLOCKLIST / OTHER)
+  - Стелс-капсула 18+ в Telegram (chat.db стелс, /vault, кнопки только под последним
+    сообщением и при >4096 симв., снятие кнопок с предыдущего, автоудаление при hide/стопе/TTL,
+    пропуск v3_fast_path, бесшовное продолжение, контекст 3-го лица и отстранённый guest.md).
+
+Run: .venv/Scripts/python.exe -m pytest tests/test_wave4_mind_v4.py -q
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import config
+import personality
+from modules import intimacy_mode as im
+from modules import state as st
+from modules import web_search as ws
+from sakura_core import llm, prompt as P, quiz_solver as qs, registry, send
+from sakura_core.search import pipeline
+
+
+def _run(coro):
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+@pytest.fixture(autouse=True)
+def _clean_im_state():
+    im._reset_state()
+    yield
+    im._reset_state()
+
+
+# ── Задача 1: Quiz Solver ──────────────────────────────────────────────
+
+def test_quiz_defaults_31b_and_1536():
+    assert config.QUIZ_MODEL_CHAIN == ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
+    assert config.QUIZ_MAX_TOKENS == 1536
+    assert "исключением неверных вариантов" in qs.STYLE_FULL
+
+
+def test_quiz_three_attempt_escalation(monkeypatch):
+    calls = []
+    bad = SimpleNamespace(text='{"reasoning": "вода...', candidates=[])
+    good = SimpleNamespace(text='{"answer": {"text": "42"}}', candidates=[])
+
+    async def fake_gen_agent(parts, **kw):
+        calls.append((parts[-1].text, kw))
+        return SimpleNamespace(model="gemma-4-31b-it", tokens=10, response=bad if len(calls) < 3 else good)
+
+    monkeypatch.setattr(llm, "generate_agent", fake_gen_agent)
+    res = _run(qs.solve({"index": 1, "kind": "number", "text": "Ответ?"}))
+    assert res["answer"] == {"text": "42"}
+    assert len(calls) == 3
+    # 1: 31b high reasoning + 1536
+    assert calls[0][1]["thinking_level"] == "high"
+    assert calls[0][1]["max_tokens"] == 1536
+    assert qs.STYLE_FULL in calls[0][0]
+    # 2: short + minimal + 1024
+    assert calls[1][1]["thinking_level"] == "minimal"
+    assert calls[1][1]["max_tokens"] == 1024
+    assert qs.STYLE_SHORT in calls[1][0]
+    # 3: answer_only
+    assert calls[2][1]["max_tokens"] == 512
+    assert qs.STYLE_ANSWER in calls[2][0]
+
+
+# ── Задача 2: Thinking, Tool Loop, Recent Windows, ToM ─────────────────
+
+def test_token_budgets_and_thinking_levels():
+    assert config.CHAT_MAX_TOKENS == 2048
+    assert config.INTIMATE_MAX_TOKENS == 2500
+
+    for lvl in ("minimal", "low", "medium", "high"):
+        tc = llm._thinking("gemini-3.5-flash-lite", lvl)
+        assert tc is not None
+        assert str(tc.thinking_level).lower().endswith(lvl)
+    assert llm._thinking("gemma-4-31b-it", "high") is None
+
+
+def test_is_complex_or_knowledge_query():
+    assert llm.is_complex_or_knowledge_query("Напиши Python скрипт для парсинга JSON")
+    assert llm.is_complex_or_knowledge_query("Почему небо голубое? Объясни физику")
+    assert llm.is_complex_or_knowledge_query("сколько стоит биткоин")
+    assert not llm.is_complex_or_knowledge_query("привет")
+    assert not llm.is_complex_or_knowledge_query("как дела?")
+    assert not llm.is_complex_or_knowledge_query("спокойной ночи")
+
+
+def test_recent_windows_ring_stack_and_master_prompt():
+    st._recent_windows.clear()
+    now = 1000.0
+    for i in range(7):
+        st.record_active_window("laptop", f"Window-{i}", now=now + i * 10)
+    wins = st.get_recent_windows("laptop", max_age_s=900, now=now + 70)
+    assert [w for w, _ in wins] == ["Window-6", "Window-5", "Window-4", "Window-3", "Window-2"]
+    assert all(isinstance(age, int) for _, age in wins)
+
+    # Старые окна > max_age_s отсеиваются
+    st.record_active_window("laptop", "OldWin", now=10.0)
+    wins2 = st.get_recent_windows("laptop", max_age_s=900, now=2000.0)
+    assert all(w != "OldWin" for w, _ in wins2)
+
+    master_sys = personality.get_system_prompt(mode="master")
+    guest_sys = personality.get_system_prompt(mode="guest")
+    intimate_sys = personality.get_system_prompt(mode="intimate")
+    assert "ТЕОРИЯ РАЗУМА" in master_sys and "Нулевое додумывание" in master_sys
+    assert "ТЕОРИЯ РАЗУМА" not in guest_sys
+    assert "ТЕОРИЯ РАЗУМА" not in intimate_sys
+
+
+def test_ask_gemini_native_tool_loop_and_compat(monkeypatch):
+    # 1. Полный 2-шаговый цикл с реальным generate() через Fake GenAI client
+    fc_part = SimpleNamespace(name="get_environment_state", args={})
+    resp_tool = SimpleNamespace(
+        text="",
+        function_calls=[fc_part],
+        candidates=[SimpleNamespace(
+            finish_reason=SimpleNamespace(name="STOP"),
+            content=SimpleNamespace(role="model", parts=[SimpleNamespace(function_call=fc_part)]),
+        )],
+        usage_metadata=SimpleNamespace(total_token_count=15),
+    )
+    resp_final = SimpleNamespace(
+        text="На ПК открыт редактор VS Code.",
+        function_calls=[],
+        candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+        usage_metadata=SimpleNamespace(total_token_count=20),
+    )
+    seq = [resp_tool, resp_final]
+    captured_contents = []
+
+    class FakeAioModels:
+        async def generate_content(self, model, contents, config):
+            captured_contents.append(contents)
+            return seq.pop(0)
+
+    monkeypatch.setattr(llm, "get_client", lambda k: SimpleNamespace(aio=SimpleNamespace(models=FakeAioModels())))
+    monkeypatch.setattr(llm, "_initial_key", lambda k=None: "k")
+    monkeypatch.setattr("config.get_active_key", lambda: "k")
+    monkeypatch.setattr("config.mark_key_used", lambda k: None)
+    monkeypatch.setattr(llm, "_build_system", AsyncMock(return_value="SYS"))
+    monkeypatch.setattr(llm, "_build_contents", lambda msg, **kw: [msg])
+    monkeypatch.setattr(llm, "maybe_read_url", AsyncMock(return_value=""))
+    monkeypatch.setattr(ws, "needs_search", lambda t: False)
+
+    st._recent_windows.clear()
+    st.record_active_window("laptop", "VS Code")
+    out = _run(llm.ask_gemini("что я сейчас открывал?", save_history=False))
+    assert "VS Code" in out
+    assert len(captured_contents) == 2
+    assert len(captured_contents[1]) == 3  # user + model(fc) + user(function_response)
+
+    # 2. Обратная совместимость со старым моком generate(), возвращающим str
+    monkeypatch.setattr(llm, "generate", AsyncMock(return_value="Простой ответ"))
+    out2 = _run(llm.ask_gemini("привет", save_history=False))
+    assert out2 == "Простой ответ"
+
+
+def test_ask_gemini_voice_adaptive_thinking(monkeypatch):
+    seen = []
+
+    async def fake_stream(contents, **kw):
+        seen.append(kw)
+        return ("Длинный разбор алгоритма.", "neutral")
+
+    import adapters.voice as av
+    monkeypatch.setattr(av, "stream_llm_to_tts", fake_stream)
+    monkeypatch.setattr(llm, "_build_system", AsyncMock(return_value="SYS"))
+    monkeypatch.setattr(llm, "_build_contents", lambda msg, **kw: [msg])
+    monkeypatch.setattr("config.get_active_key", lambda: "k")
+    monkeypatch.setattr(ws, "needs_search", lambda t: False)
+    monkeypatch.setattr("memory.memory.add_to_history", lambda *a, **k: None)
+
+    _run(llm.ask_gemini_voice("Объясни подробно как работает сортировка слиянием?", websocket=object()))
+    assert seen[-1]["thinking_level"] == "medium"
+    assert seen[-1]["max_tokens"] >= 400
+
+    _run(llm.ask_gemini_voice("привет", websocket=object()))
+    assert seen[-1]["thinking_level"] == "minimal"
+    assert seen[-1]["max_tokens"] == 120
+
+
+# ── Задача 3: Веб-поиск и компактный каталог ───────────────────────────
+
+def test_needs_search_lowercase_conversational_and_no_mne_block():
+    for q in (
+        "когда выйдет гта 6",
+        "сколько стоит айфон 16",
+        "привет, сколько стоит биткоин?",
+        "подскажи, какая погода в казани",
+        "объясни мне что такое квантовая физика",
+        "найди мне рецепт пиццы",
+        "покажи мне цену эфира сегодня?",
+        "проверь курс доллара",
+        "назови столицу бразилии",
+        "расскажи про черные дыры",
+    ):
+        assert ws.needs_search(q), f"должно искать: {q!r}"
+
+    for s in (
+        "привет",
+        "как дела",
+        "что у меня играет",
+        "погода сейчас хорошая",
+        "переведи на английский",
+        "объясни мне",
+        "открой браузер",
+    ):
+        assert not ws.needs_search(s), f"не должно искать: {s!r}"
+
+
+def test_search_pipeline_cache_before_plan_and_fast_mode(monkeypatch):
+    pipeline.reset_cache()
+    from sakura_core.search import plan, rank, providers
+
+    plan_calls = 0
+    judge_calls = 0
+    fetch_calls = 0
+
+    async def fake_plan(q, **kw):
+        nonlocal plan_calls
+        plan_calls += 1
+        return plan.Plan(entity="Bitcoin", queries=["курс биткоина"], source="model")
+
+    async def fake_judge(items, q, entity, **kw):
+        nonlocal judge_calls
+        judge_calls += 1
+        return items
+
+    async def fake_fetch(queries, obj, timeout=8.0):
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return [{"title": "BTC", "url": "https://ex.com", "text": "100k"}]
+
+    monkeypatch.setattr(plan, "make", fake_plan)
+    monkeypatch.setattr(rank, "judge", fake_judge)
+    monkeypatch.setattr(providers, "fetch_all", fake_fetch)
+
+    ev1 = _run(pipeline.run("сколько стоит биткоин", channel="voice", subject="Bitcoin"))
+    assert ev1.ok and plan_calls == 1 and judge_calls == 1 and fetch_calls == 1
+
+    # Повторный запрос: кэш ДО plan.make -> 0 новых вызовов!
+    ev2 = _run(pipeline.run("сколько стоит биткоин", channel="voice", subject="Bitcoin"))
+    assert ev2.ok and plan_calls == 1 and judge_calls == 1 and fetch_calls == 1
+
+    # fast=True: пропускает и plan.make, и rank.judge
+    ev3 = _run(pipeline.run("курс эфира", channel="voice", subject="", fast=True))
+    assert ev3.ok and plan_calls == 1 and judge_calls == 1 and fetch_calls == 2
+
+
+def test_compact_catalog_reduction_preserving_ids_and_params():
+    import sakura_core.bridge  # noqa: F401
+    decls = registry.load()
+    old_len = sum(
+        len(f"- {d.id} (param: {d.param.name}): {d.desc}" if d.param else f"- {d.id}: {d.desc}") + 1
+        for d in decls
+    ) - 1
+    cat = registry.build_llm_catalog(decls)
+    reduction = 1.0 - (len(cat) / old_len)
+    assert 0.30 <= reduction <= 0.45, f"ожидали 30-45% сжатия, получили {reduction:.1%}"
+    for d in decls:
+        assert d.id in cat
+        if d.param is not None:
+            assert d.param.name in cat
+
+
+# ── Задача 4: finish_reason фолбэк, 18+ стелс-капсула, гости, 3-е лицо ─
+
+def test_generate_and_stream_failover_on_blocked_finish_reason(monkeypatch):
+    tried = []
+
+    class FakeAioModels:
+        async def generate_content(self, model, contents, config):
+            tried.append(("gen", model))
+            if model == "gemini-3.5-flash-lite":
+                return SimpleNamespace(
+                    text="",
+                    candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="SAFETY"))],
+                )
+            return SimpleNamespace(
+                text="Чувственный ответ Gemma",
+                candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            )
+
+        async def generate_content_stream(self, model, contents, config):
+            tried.append(("stream", model))
+            if model == "gemini-3.5-flash-lite":
+                async def _bad():
+                    yield SimpleNamespace(
+                        text="",
+                        candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="PROHIBITED_CONTENT"))],
+                    )
+                return _bad()
+
+            async def _ok():
+                yield SimpleNamespace(
+                    text="Поток от Gemma",
+                    candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+                )
+            return _ok()
+
+    monkeypatch.setattr(llm, "get_client", lambda k: SimpleNamespace(aio=SimpleNamespace(models=FakeAioModels())))
+    monkeypatch.setattr(llm, "_initial_key", lambda k=None: "k")
+
+    out = _run(llm.generate("тест", chain=("gemini-3.5-flash-lite", "gemma-4-31b-it")))
+    assert out == "Чувственный ответ Gemma"
+    assert ("gen", "gemini-3.5-flash-lite") in tried and ("gen", "gemma-4-31b-it") in tried
+
+    async def _collect():
+        chunks = []
+        async for tok in llm.stream_tokens("тест", chain=("gemini-3.5-flash-lite", "gemma-4-31b-it")):
+            chunks.append(tok)
+        return "".join(chunks)
+
+    assert _run(_collect()) == "Поток от Gemma"
+
+
+def test_intimate_mode_chain_prompt_blocks_and_no_search(monkeypatch):
+    im.mark("режим 18+", "tg_private")
+    seen_gen = []
+    search_called = False
+
+    async def fake_gen(contents, **kw):
+        seen_gen.append(kw)
+        return "Я рядом с тобой."
+
+    monkeypatch.setattr(llm, "generate", fake_gen)
+    monkeypatch.setattr(llm, "maybe_read_url", AsyncMock(return_value=""))
+    monkeypatch.setattr("config.get_active_key", lambda: "k")
+    monkeypatch.setattr("config.mark_key_used", lambda k: None)
+
+    def _boom_search(_t):
+        nonlocal search_called
+        search_called = True
+        return True
+
+    monkeypatch.setattr(ws, "needs_search", _boom_search)
+    reply = _run(llm.ask_gemini("сколько ты готова дать мне прямо сейчас?", channel="tg_private", save_history=True))
+    assert reply == "Я рядом с тобой."
+    assert not search_called
+    assert seen_gen[0]["chain"][0] == "gemma-4-31b-it"
+    assert seen_gen[0]["max_tokens"] == config.INTIMATE_MAX_TOKENS
+    assert seen_gen[0]["thinking"] is False
+    assert seen_gen[0]["tools"] is None
+
+    # Системный промпт в 18+ выкидывает caps/tasks/summary/coding/apps/fortune/ctx_block
+    sys_im = _run(P._build_system(query="открой код", channel="tg_private"))
+    assert "КОДИНГ:" not in sys_im
+    assert "АКТИВНОСТЬ:" not in sys_im
+
+
+def test_send_chunking_4096_markup_only_on_last_and_stealth_tg_vault(monkeypatch):
+    im.mark("режим 18+", "tg_private")
+    sent_calls = []
+    edited_calls = []
+    deleted_calls = []
+    next_mid = [100]
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, **kw):
+            next_mid[0] += 1
+            sent_calls.append((chat_id, text, kw))
+            return SimpleNamespace(message_id=next_mid[0], chat=SimpleNamespace(id=chat_id))
+
+        async def send_chat_action(self, chat_id, action):
+            pass
+
+        async def edit_message_reply_markup(self, chat_id, message_id, reply_markup=None):
+            edited_calls.append((chat_id, message_id, reply_markup))
+
+        async def delete_message(self, chat_id, message_id):
+            deleted_calls.append((chat_id, message_id))
+
+    import adapters.telegram as tg
+    fake_bot = FakeBot()
+    monkeypatch.setattr(tg, "bot", fake_bot)
+    monkeypatch.setattr(tg, "MASTER_ID", 777)
+
+    # 1. Сообщение > 4096 символов: НЕ дробится на абзацы, а режется по 4096; кнопки ТОЛЬКО на последнем!
+    long_text = ("А" * 4090) + "\n\n" + ("Б" * 500) + "\n\n" + ("В" * 500) + ". Раз! Два! Три!"
+    sent1 = _run(tg._send_im_reply(777, long_text))
+    assert len(sent_calls) == 2
+    assert sent_calls[0][2].get("reply_markup") is None
+    assert sent_calls[1][2].get("reply_markup") is not None
+    assert im.get_last_markup_msg(777) == sent1[-1].message_id
+
+    # 2. Новое сообщение автоматически снимает кнопки со старого последнего!
+    sent2 = _run(tg._send_im_reply(777, "Второй ответ"))
+    assert (777, sent1[-1].message_id, None) in edited_calls
+    assert im.get_last_markup_msg(777) == sent2[-1].message_id
+
+    # 3. Выключение скрывает и удаляет все отслеженные сообщения
+    im.deactivate("tg_private")
+    mids = im.pop_tg_messages(777)
+    _run(tg._delete_tg_messages(777, mids))
+    assert len(deleted_calls) == 3  # 2 чанка первого + 1 второй
+
+
+def test_vault_command_and_ttl_expiry(monkeypatch):
+    import adapters.telegram as tg
+
+    calls = {"sent": [], "deleted": [], "markup_cleared": []}
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, **kw):
+            mid = 500 + len(calls["sent"])
+            calls["sent"].append((chat_id, text, kw))
+            return SimpleNamespace(message_id=mid)
+
+        async def delete_message(self, chat_id, message_id):
+            calls["deleted"].append((chat_id, message_id))
+
+        async def edit_message_reply_markup(self, chat_id, message_id, reply_markup=None):
+            calls["markup_cleared"].append((chat_id, message_id))
+
+    monkeypatch.setattr(tg, "bot", FakeBot())
+    monkeypatch.setattr(tg, "MASTER_ID", 777)
+
+    deleted_cmd = []
+
+    class FakeMsg:
+        def __init__(self, mid):
+            self.message_id = mid
+            self.chat = SimpleNamespace(id=777)
+            self.from_user = SimpleNamespace(id=777)
+
+        async def delete(self):
+            deleted_cmd.append(self.message_id)
+
+    # Включить /vault
+    _run(tg.cmd_vault_impl(FakeMsg(11)))
+    assert im.is_active("tg_private")
+    assert 11 in deleted_cmd
+    assert len(calls["sent"]) == 1 and calls["sent"][0][2].get("reply_markup") is not None
+
+    # Протухание TTL отдает накопленные сообщения на автоудаление
+    im._state["tg_private"] = (0.0, 0.0)
+    _run(tg._cleanup_expired_im_vault())
+    assert not im.is_active("tg_private")
+    assert (777, 500) in calls["deleted"]
+
+
+def test_stealth_logging_guest_allegiance_and_third_party(monkeypatch):
+    from sakura_core import chat_hooks
+
+    db_records = []
+    monkeypatch.setattr(chat_hooks, "record", AsyncMock(side_effect=lambda *a, **k: db_records.append((a, k)) or ({"id": 1}, None)))
+    monkeypatch.setattr(chat_hooks, "apply_privacy", AsyncMock(return_value=None))
+    monkeypatch.setattr("modules.users.is_master", lambda uid: uid == 777)
+    monkeypatch.setattr("config.MASTER_ID", 777)
+
+    im.mark("режим 18+", "tg_private")
+    msg = SimpleNamespace(
+        text="поцелуй меня",
+        chat=SimpleNamespace(type="private", id=777),
+        from_user=SimpleNamespace(id=777),
+    )
+    called = []
+    _run(chat_hooks.tg_incoming_middleware(AsyncMock(side_effect=lambda e, d: called.append(True)), msg, {}))
+    assert called == [True]
+    # Исходящее сообщение от бота в 18+ также НЕ пишется в chat.db
+    _run(chat_hooks.on_tg_sent(SimpleNamespace(chat_id=777, text="Интимный ответ")))
+    assert db_records == []  # ничего не попало в chat.db
+
+    # Гость: преданность только Мастеру
+    guest_txt = personality.get_system_prompt(mode="guest")
+    assert "принадлежишь только своему Мастеру" in guest_txt
+
+    # 3-е лицо / пересланное сообщение не попадает в память
+    remembered = []
+    seen_contents = []
+
+    async def fake_gen_3p(contents, **kw):
+        seen_contents.append(str(contents))
+        return "Скажи ей спокойно."
+
+    monkeypatch.setattr(llm, "generate", fake_gen_3p)
+    monkeypatch.setattr(llm, "_build_system", AsyncMock(return_value="SYS"))
+    monkeypatch.setattr(llm, "_build_contents", lambda m, extra_system="", **kw: [f"{extra_system}\n{m}"])
+    monkeypatch.setattr(llm, "maybe_read_url", AsyncMock(return_value=""))
+    monkeypatch.setattr(ws, "needs_search", lambda t: False)
+    monkeypatch.setattr("config.get_active_key", lambda: "k")
+    monkeypatch.setattr("memory.memory.add_to_history", lambda *a, **k: None)
+    monkeypatch.setattr("sakura_core.memory_tasks.extract_and_remember", lambda *a, **k: remembered.append(a))
+
+    im.deactivate("tg_private")
+    _run(llm.ask_gemini("Что ей ответить на сообщение?", is_forwarded=True, save_history=True))
+    assert remembered == []
+    assert "КОНТЕКСТ 3-ГО ЛИЦА" in seen_contents[-1]
+
+
+def test_intimate_seamless_continuation_and_v3_skip_in_tg(monkeypatch):
+    import adapters.telegram as tg
+
+    # 1. Бесшовное продолжение использует хвост прошлого ответа (~100 симв.)
+    im.mark("режим 18+", "tg_private")
+    prev = "Начало длинной сцены. " + ("X" * 90) + "КОНЕЦ_ХВОСТА"
+    im.set_last_reply("tg_private", prev)
+    seen_c = []
+
+    async def fake_gen(contents, **kw):
+        seen_c.append(str(contents))
+        return "И продолжение прямо оттуда."
+
+    monkeypatch.setattr(llm, "generate", fake_gen)
+    monkeypatch.setattr(llm, "_build_system", AsyncMock(return_value="SYS"))
+    monkeypatch.setattr(llm, "_build_contents", lambda m, extra_system="", **kw: [f"{extra_system}\n{m}"])
+    monkeypatch.setattr(llm, "maybe_read_url", AsyncMock(return_value=""))
+    monkeypatch.setattr(ws, "needs_search", lambda t: False)
+    monkeypatch.setattr("config.get_active_key", lambda: "k")
+
+    _run(llm.ask_gemini("продолжай", channel="tg_private", save_history=True))
+    assert "КОНЕЦ_ХВОСТА" in seen_c[-1]
+
+    # 2. v3_fast_path пропускается в активном 18+, но разрешается с «сакура, ...»
+    v3_calls = []
+
+    async def fake_v3(text, **kw):
+        v3_calls.append(text)
+        return True
+
+    sent = []
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, **kw):
+            mid = 900 + len(sent)
+            sent.append((chat_id, text, kw))
+            return SimpleNamespace(message_id=mid)
+
+        async def send_chat_action(self, *a):
+            pass
+
+        async def edit_message_reply_markup(self, *a, **k):
+            pass
+
+        async def delete_message(self, *a, **k):
+            pass
+
+    monkeypatch.setattr(tg, "bot", FakeBot())
+    monkeypatch.setattr(tg, "MASTER_ID", 777)
+    monkeypatch.setattr("sakura_core.bridge.v3_fast_path", fake_v3)
+    monkeypatch.setattr(tg, "is_master", lambda uid: True)
+    monkeypatch.setattr(tg, "get_role", lambda uid: "master")
+    monkeypatch.setattr(tg, "update_master_status", lambda t: None)
+    monkeypatch.setattr("adapters.group_chat.handle_group_message", AsyncMock(return_value=False))
+    monkeypatch.setattr("adapters.group_chat.handle_reply_to_notification", AsyncMock(return_value=False))
+    monkeypatch.setattr("adapters.group_chat.handle_device_command", AsyncMock(return_value=False))
+    monkeypatch.setattr("adapters.persona_commands.pending_input_impl", AsyncMock(return_value=False))
+    monkeypatch.setattr("sakura_core.power_confirm.handle_answer", AsyncMock(return_value=False))
+    monkeypatch.setattr("sakura_core.bridge.handle_v3_confirm", AsyncMock(return_value=False))
+    monkeypatch.setattr(tg, "ask_gemini", AsyncMock(return_value="Ответ без v3"))
+
+    async def _noop(*a, **k):
+        return False
+
+    msg_18 = SimpleNamespace(
+        text="сделай громче мой пульс",
+        chat=SimpleNamespace(type="private", id=777),
+        from_user=SimpleNamespace(id=777),
+        message_id=41,
+        reply_to_message=None,
+        answer=AsyncMock(),
+    )
+    _run(tg.handle_message(msg_18))
+    assert v3_calls == []  # v3 не перехватил реплику!
+
+    msg_cmd = SimpleNamespace(
+        text="сакура, сделай громче",
+        chat=SimpleNamespace(type="private", id=777),
+        from_user=SimpleNamespace(id=777),
+        message_id=42,
+        reply_to_message=None,
+        answer=AsyncMock(),
+    )
+    _run(tg.handle_message(msg_cmd))
+    assert v3_calls == ["сакура, сделай громче"]
+

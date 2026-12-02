@@ -209,7 +209,7 @@ def test_quota_wait_reaches_desktop_and_step_is_not_counted_twice(env, fake):
 
 def test_agent_chains_are_gemma_only():
     assert config.BROWSER_MODEL_CHAIN == ("gemma-4-26b-a4b-it", "gemma-4-31b-it")
-    assert config.QUIZ_MODEL_CHAIN == ("gemma-4-26b-a4b-it", "gemma-4-31b-it")
+    assert config.QUIZ_MODEL_CHAIN == ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
     assert config._gemma_only("X", ("gemma-4-31b-it", "gemini-3.5-flash-lite")) == ("gemma-4-31b-it",)
 
 
@@ -391,7 +391,7 @@ def test_solver_rejects_bad_answer_then_retries(monkeypatch):
     monkeypatch.setattr(llm, "generate_agent", f)
     q = {"index": 1, "kind": "single", "text": "?", "options": OPTS}
     assert asyncio.run(qs.solve(q))["answer"] == {"refs": ["f0:e12"]}
-    f.solve = [text_resp("мусор"), text_resp('{"answer": {}}')]
+    f.solve = [text_resp("мусор"), text_resp('{"answer": {}}'), text_resp('{"answer": {}}')]
     with pytest.raises(qs.SolveError):
         asyncio.run(qs.solve(q))
 
@@ -403,8 +403,10 @@ def test_solver_short_prompt_when_timer_low(monkeypatch):
     asyncio.run(qs.solve(q, seconds_left=45))
     asyncio.run(qs.solve(q, seconds_left=300))
     short, full = f.calls[0], f.calls[1]
-    assert qs.STYLE_SHORT in short[0][-1].text and short[1]["max_tokens"] == 512
-    assert qs.STYLE_FULL in full[0][-1].text and full[1]["max_tokens"] == config.QUIZ_MAX_TOKENS == 768
+    assert qs.STYLE_SHORT in short[0][-1].text and short[1]["max_tokens"] == 768
+    assert short[1]["thinking_level"] == "minimal"
+    assert qs.STYLE_FULL in full[0][-1].text and full[1]["max_tokens"] == config.QUIZ_MAX_TOKENS == 1536
+    assert full[1]["thinking_level"] == "high"
 
 
 def test_verify_checked_and_value():
@@ -860,7 +862,7 @@ def test_navigator_minimal_thinking_solver_default(env, fake, monkeypatch):
     f = FakeLLM(solve=[solve_resp({"refs": ["f0:e11"]})])
     monkeypatch.setattr(llm, "generate_agent", f)
     asyncio.run(qs.solve({"index": 1, "kind": "single", "text": "?", "options": OPTS}))
-    assert "thinking_level" not in f.calls[0][1]
+    assert f.calls[0][1]["thinking_level"] == "high"
 
 
 def test_server_errors_pause_with_own_message(env, fake):
@@ -911,7 +913,7 @@ def test_solver_match_pairs(monkeypatch, question):
 def test_solver_match_rejects_incomplete_or_foreign_pairs(monkeypatch):
     bad1 = solve_resp({"pairs": PAIRS_OK[:1]})
     bad2 = solve_resp({"pairs": [PAIRS_OK[0], {"row_ref": "f0:e42", "option_text": "Берлин"}]})
-    monkeypatch.setattr(llm, "generate_agent", FakeLLM(solve=[bad1, bad2]))
+    monkeypatch.setattr(llm, "generate_agent", FakeLLM(solve=[bad1, bad2, bad2]))
     with pytest.raises(qs.SolveError):
         asyncio.run(qs.solve(MATCH_Q))
 
@@ -1052,14 +1054,14 @@ def test_solver_falls_back_to_26b(env, monkeypatch):
 
     async def raw(model, contents, timeout=None, **cfg):
         seen.append(model)
-        if model == "gemma-4-26b-a4b-it":
+        if model == "gemma-4-31b-it":
             raise Exhausted("429 RESOURCE_EXHAUSTED")
         return SimpleNamespace(text=json.dumps({"reasoning": "r", "answer": {"pairs": PAIRS_OK}}),
                                usage_metadata=None)
 
     monkeypatch.setattr(llm, "generate_raw", raw)
     res = asyncio.run(qs.solve(MATCH_Q))
-    assert seen == ["gemma-4-26b-a4b-it", "gemma-4-31b-it"] and res["model"] == "gemma-4-31b-it"
+    assert seen == ["gemma-4-31b-it", "gemma-4-26b-a4b-it"] and res["model"] == "gemma-4-26b-a4b-it"
 
 
 # ── замер 02.11: кадр только к вопросу с картинкой, ref по тексту варианта ──
@@ -1122,9 +1124,9 @@ def test_retry_after_truncated_answer_is_short_and_cold(monkeypatch):
     monkeypatch.setattr(llm, "generate_agent", gen)
     out = asyncio.run(qs.solve({"index": 1, "kind": "number", "text": "?"}))
     assert out["answer"] == {"text": "42"}
-    assert "thinking_level" not in calls[0] and "temperature" not in calls[0]
+    assert calls[0]["thinking_level"] == "high" and "temperature" not in calls[0]
     assert calls[1]["thinking_level"] == "minimal" and calls[1]["temperature"] == 0.2
-    assert calls[1]["max_tokens"] == 512
+    assert calls[1]["max_tokens"] == 1024
 
     calls.clear()
 
@@ -1149,15 +1151,18 @@ def test_retry_asks_answer_only_and_first_temperature_from_config(monkeypatch):
 
     async def gen(parts, **kw):
         calls.append((parts[-1].text, kw))
-        return SimpleNamespace(model="m", tokens=1, response=trunc if len(calls) == 1 else good)
+        return SimpleNamespace(model="m", tokens=1, response=trunc if len(calls) < 3 else good)
     monkeypatch.setattr(llm, "generate_agent", gen)
     monkeypatch.setattr(config, "QUIZ_TEMPERATURE", 0.3)
     out = asyncio.run(qs.solve({"index": 1, "kind": "number", "text": "?"},
                                on_event=lambda kind, **d: events.append((kind, d))))
     assert out["answer"] == {"text": "7"}
     assert calls[0][1]["temperature"] == 0.3 and '"reasoning"' in calls[0][0]
-    assert '"reasoning"' not in calls[1][0] and "Без рассуждений" in calls[1][0]
-    assert [d["ok"] for k, d in events if k == "attempt"] == [False, True]
+    assert calls[0][1]["thinking_level"] == "high"
+    assert qs.STYLE_SHORT in calls[1][0] and calls[1][1]["max_tokens"] == 1024
+    assert calls[1][1]["thinking_level"] == "minimal"
+    assert '"reasoning"' not in calls[2][0] and "Без рассуждений" in calls[2][0]
+    assert [d["ok"] for k, d in events if k == "attempt"] == [False, False, True]
 
 
 def test_nav_frames_disabled_skips_auto_frames_unless_explicit_shot(env, fake, monkeypatch):

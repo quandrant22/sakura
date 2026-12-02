@@ -49,10 +49,79 @@ from sakura_core.prompt import (  # noqa: E402
 
 # ── Безопасность и мышление ──────────────────────────────────────────────
 
-def _thinking(model: str):
-    """ThinkingConfig: minimal для Gemini 3.x, None для Gemma."""
+_VALID_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
+_BLOCKED_FINISH_REASONS = frozenset({
+    "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "OTHER",
+})
+_INTIMATE_FALLBACK_MODEL = "gemma-4-31b-it"
+_INTIMATE_MODEL_CHAIN = ("gemma-4-31b-it", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+
+
+class _BlockedResponseError(RuntimeError):
+    """Модель заблокировала ответ по safety/content policy."""
+
+
+def _finish_reason_name(obj) -> str:
+    cands = getattr(obj, "candidates", None) or ()
+    if not cands:
+        return ""
+    fr = getattr(cands[0], "finish_reason", None)
+    if not fr:
+        return ""
+    return str(getattr(fr, "name", fr)).split(".")[-1].upper()
+
+
+def _extract_function_calls(response) -> list:
+    fcs = getattr(response, "function_calls", None)
+    if fcs:
+        return list(fcs)
+    cands = getattr(response, "candidates", None) or ()
+    if cands:
+        parts = getattr(getattr(cands[0], "content", None), "parts", None) or ()
+        out = [getattr(p, "function_call", None) for p in parts if getattr(p, "function_call", None)]
+        if out:
+            return out
+    return []
+
+
+def _thinking(model: str, level: Optional[str] = "minimal"):
+    """ThinkingConfig: уровень (minimal/low/medium/high) для Gemini 3.x, None для Gemma."""
+    if not level:
+        return None
+    lvl = str(level).strip().lower()
+    if lvl not in _VALID_THINKING_LEVELS:
+        lvl = "minimal"
     from google.genai import types as _t
-    return _t.ThinkingConfig(thinking_level="minimal") if model.startswith("gemini-3") else None
+    return _t.ThinkingConfig(thinking_level=lvl) if (model or "").startswith("gemini-3") else None
+
+
+_COMPLEX_QUERY_RE = re.compile(
+    r"(?<!\w)(?:"
+    r"код\w*|скрипт\w*|ошибк\w*|баг\w*|traceback|python|sql|regex|функци\w*|класс\w*|"
+    r"архитектур\w*|рефакторинг\w*|алгоритм\w*|сложност\w*|докажи\w*|реши\w*|вычисли\w*|"
+    r"уравнен\w*|интеграл\w*|вероятност\w*|сравни\w*|отличи\w*|разниц\w*|плюсы\s+и\s+минусы|"
+    r"проанализируй\w*|объясни\w*|почему|зачем|как\s+устроен\w*|как\s+работает"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def is_complex_or_knowledge_query(text: str) -> bool:
+    """True для сложных рассуждений, кода, математики, анализа или фактических запросов."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if _COMPLEX_QUERY_RE.search(t):
+        return True
+    if len(t) > 120 or t.count("\n") >= 2:
+        return True
+    try:
+        from modules.web_search import needs_search
+        if needs_search(t):
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def _no_safety():
@@ -414,6 +483,9 @@ def _build_generate_config(
     temperature: float = 0.85,
     safety: bool = True,
     thinking: bool = True,
+    thinking_level: Optional[str] = None,
+    tools=None,
+    tool_config=None,
     response_mime_type: Optional[str] = None,
     response_schema=None,
     audience: str = "master",
@@ -428,9 +500,14 @@ def _build_generate_config(
     if safety:
         cfg_kwargs["safety_settings"] = _safety_settings(audience)
     if thinking:
-        tc = _thinking(model_name)
+        tc = _thinking(model_name, thinking_level or "minimal")
         if tc is not None:
             cfg_kwargs["thinking_config"] = tc
+    if tools is not None:
+        cfg_kwargs["tools"] = tools
+        cfg_kwargs["automatic_function_calling"] = _t.AutomaticFunctionCallingConfig(disable=True)
+        if tool_config is not None:
+            cfg_kwargs["tool_config"] = tool_config
     if response_mime_type:
         cfg_kwargs["response_mime_type"] = response_mime_type
     if response_schema is not None:
@@ -494,14 +571,18 @@ def _mark_key_rl_safe(api_key: str) -> None:
 
 
 async def generate(contents, *, system: str = "", model: Optional[str] = None,
-                   max_tokens: int = 512, temperature: float = 0.85,
+                   max_tokens: Optional[int] = None, temperature: float = 0.85,
                    timeout: float = DEFAULT_TIMEOUT_S,
                    api_key: Optional[str] = None,
                    safety: bool = True, thinking: bool = True,
+                   thinking_level: Optional[str] = None,
+                   tools=None, tool_config=None,
                    response_mime_type: Optional[str] = None,
                    response_schema=None,
-                   chain=None, audience: str = "master") -> str:
+                   chain=None, audience: str = "master",
+                   _raw_out: Optional[list] = None) -> str:
     """Generate with bounded retries, native client.aio transport and a single time budget."""
+    eff_max_tokens = getattr(config, "CHAT_MAX_TOKENS", 2048) if max_tokens is None else max_tokens
     models = _models_to_try(model, chain, contents)
     chain_path = _chain_path(chain, contents)
     started = time.monotonic()
@@ -535,8 +616,9 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
             try:
                 client = get_client(current_key)
                 cfg = _build_generate_config(
-                    model_name, system=system, max_tokens=max_tokens,
+                    model_name, system=system, max_tokens=eff_max_tokens,
                     temperature=temperature, safety=safety, thinking=thinking,
+                    thinking_level=thinking_level, tools=tools, tool_config=tool_config,
                     response_mime_type=response_mime_type,
                     response_schema=response_schema, audience=audience,
                 )
@@ -558,7 +640,21 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                     )
                 usage = getattr(response, "usage_metadata", None)
                 tokens = int(getattr(usage, "total_token_count", 0) or 0)
-                text = (response.text or "").strip()
+                reason = _finish_reason_name(response)
+                if reason in _BLOCKED_FINISH_REASONS:
+                    raise _BlockedResponseError(f"blocked finish_reason={reason}")
+                fcs = _extract_function_calls(response) if tools is not None else []
+                text = (getattr(response, "text", None) or "").strip()
+                if fcs:
+                    if _raw_out is not None:
+                        _raw_out.append(response)
+                    _finish_gemma(limiter, model_name, reserved, ok=True, tokens=tokens)
+                    _mark_key_used_safe(current_key)
+                    log.info(
+                        "[llm] tool_call model=%s chain=%s calls=%d elapsed=%.2fs",
+                        model_name, chain_path, len(fcs), time.monotonic() - started,
+                    )
+                    return text
                 if not text:
                     raise _EmptyResponseError("model returned empty text")
                 _finish_gemma(limiter, model_name, reserved, ok=True, tokens=tokens)
@@ -572,6 +668,8 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                 _finish_gemma(limiter, model_name, reserved, ok=False, error=error)
                 elapsed = time.monotonic() - attempt_started
                 _log_attempt_failure(model_name, current_key, error, elapsed)
+                if isinstance(error, _BlockedResponseError):
+                    break
                 kind = _error_kind(error)
                 if kind == "rate_limit":
                     if not has_fallback:
@@ -600,11 +698,15 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
     return ""
 
 
+_ORIG_GENERATE = generate
+
+
 async def stream_tokens(contents, *, system: str = "", model: Optional[str] = None,
                         max_tokens: int = 200, temperature: float = 0.85,
                         timeout: float = DEFAULT_TIMEOUT_S,
                         api_key: Optional[str] = None,
                         safety: bool = True, thinking: bool = True,
+                        thinking_level: Optional[str] = None,
                         chain=None, audience: str = "master") -> AsyncIterator[str]:
     """Stream incrementally via native client.aio, cancelling cleanly without zombie threads."""
     _SENTINEL = object()
@@ -613,7 +715,7 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
         cfg = _build_generate_config(
             model_name, system=system, max_tokens=max_tokens,
             temperature=temperature, safety=safety, thinking=thinking,
-            audience=audience,
+            thinking_level=thinking_level, audience=audience,
         )
         aio_models = getattr(getattr(client, "aio", None), "models", None)
         if aio_models is not None:
@@ -722,8 +824,11 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                     total = int(getattr(usage, "total_token_count", 0) or 0) if usage else 0
                     if total > 0:
                         stream_tokens_used = total
+                    chunk_reason = _finish_reason_name(chunk)
                     text = getattr(chunk, "text", None)
                     if not text:
+                        if not emitted and chunk_reason in _BLOCKED_FINISH_REASONS:
+                            raise _BlockedResponseError(f"blocked finish_reason={chunk_reason}")
                         continue
                     emitted = True
                     if not key_marked:
@@ -747,6 +852,8 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                     _finish_gemma(limiter, model_name, reserved, ok=False, error=error)
                 elapsed = time.monotonic() - attempt_started
                 _log_attempt_failure(model_name, current_key, error, elapsed)
+                if isinstance(error, _BlockedResponseError):
+                    break
                 if emitted:
                     log.info(
                         "[llm] partial model=%s chain=%s first_token=%.2fs",
@@ -1534,10 +1641,198 @@ def _vision_followup(user_message: str) -> tuple[str | None, str]:
         return None, ""
 
 
+MAX_TOOL_STEPS = 3
+
+
+def is_third_party_context(text: str, *, is_forwarded: bool = False) -> bool:
+    """True, если сообщение переслано от 3-го лица или просит ответ другому человеку."""
+    if is_forwarded:
+        return True
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(re.search(
+        r"(?:"
+        r"(?:что|как)\s+(?:ей|ему|им|девушке|парню|другу|подруге|человеку)\s+ответить"
+        r"|помоги\s+(?:ответить|написать)\s+(?:ей|ему|им|человеку)"
+        r"|он(?:а)?\s+(?:мне\s+)?написал[ао]?\s*:"
+        r"|пересланное\s+сообщение"
+        r")",
+        t,
+        re.IGNORECASE,
+    ))
+
+
+def _mind_tools():
+    """Декларации нативных инструментов Gemini Function Calling для Mind v4."""
+    from google.genai import types as _t
+    return [_t.Tool(function_declarations=[
+        _t.FunctionDeclaration(
+            name="web_search",
+            description="Быстрый веб-поиск актуальных фактов, цен, курсов, новостей, дат, гайдов и справочной информации.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["query"],
+                properties={
+                    "query": _t.Schema(type="STRING", description="Чёткий поисковый запрос"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="read_url",
+            description="Прочитать текстовое содержимое конкретной веб-страницы по URL.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["url"],
+                properties={
+                    "url": _t.Schema(type="STRING", description="Полный HTTP/HTTPS URL"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="memory_search",
+            description="Найти факты о Мастере, его привычках, прошлых событиях и договорённостях в памяти Сакуры.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["query"],
+                properties={
+                    "query": _t.Schema(type="STRING", description="Что вспомнить о Мастере"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="get_environment_state",
+            description="Получить текущее состояние ПК Мастера: стек недавних открытых окон, текущий трек, устройства онлайн.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                properties={},
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="execute_action",
+            description="Выполнить безопасную команду на ПК или сервере естественной фразой (музыка, громкость, приложение, задача, расписание). Опасные действия требуют явного подтверждения Мастера.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["phrase"],
+                properties={
+                    "phrase": _t.Schema(type="STRING", description="Короткая фраза-команда, например 'поставь музыку на паузу'"),
+                },
+            ),
+        ),
+    ])]
+
+
+async def _run_mind_tool(name: str, args: dict) -> str:
+    """Безопасное выполнение одного вызова инструмента из цикла Gemini Function Calling."""
+    args = args or {}
+    try:
+        if name == "web_search":
+            q = str(args.get("query") or "").strip()
+            if not q:
+                return "Пустой поисковый запрос."
+            from sakura_core.search import run as _search_run
+            from modules.web_search import set_latest_sources
+            ev = await _search_run(q, channel="text", fast=True)
+            if ev.ok:
+                if ev.sources:
+                    set_latest_sources(ev.sources)
+                src = ", ".join(ev.sources[:3]) if ev.sources else ""
+                return f"{ev.facts}\n[Источники: {src}]" if src else ev.facts
+            return "По данному запросу актуальная информация в интернете не найдена."
+
+        if name == "read_url":
+            url = str(args.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                return "Некорректный URL (нужен http:// или https://)."
+            from modules.url_reader import process_url
+            from sakura_core.web_safety import wrap_untrusted_web_data
+            content = await process_url(url)
+            if not content:
+                return "Не удалось прочитать содержимое страницы."
+            return wrap_untrusted_web_data(content[:3500])
+
+        if name == "memory_search":
+            q = str(args.get("query") or "").strip()
+            if not q:
+                return "Укажи тему для поиска по памяти."
+            from memory.db import get_memory_context
+            from modules.memory_honesty import enrich_memory_context
+            raw = await asyncio.to_thread(get_memory_context, q)
+            out = enrich_memory_context(raw, q) if raw else ""
+            return out or "В памяти нет записей по этому запросу."
+
+        if name == "get_environment_state":
+            from modules.state import get_recent_windows, prompt_track
+            from modules.device_manager import get_active_device, get_online_devices
+            active_dev = await asyncio.to_thread(get_active_device)
+            online = sorted(await asyncio.to_thread(get_online_devices))
+            wins = get_recent_windows(active_dev, max_age_s=900)
+            track = prompt_track(active_dev)
+            parts = [f"Активное устройство: {active_dev or 'неизвестно'} (онлайн: {', '.join(online) or 'нет'})"]
+            if wins:
+                parts.append("Недавние окна ПК: " + "; ".join(f"{w} ({age}с назад)" for w, age in wins))
+            if track and track.get("title"):
+                parts.append(f"Трек: {track.get('artist', '')} — {track.get('title', '')} ({track.get('status', '?')})")
+            return "\n".join(parts)
+
+        if name == "execute_action":
+            phrase = str(args.get("phrase") or "").strip()
+            if not phrase:
+                return "Пустая команда."
+            from sakura_core.bridge import execute_decision, get_router, resolve_context
+            from modules.device_manager import get_active_device
+            from modules.state import connected_devices, device_track, prompt_track, _pending_commands
+            dev_id = await asyncio.to_thread(get_active_device) or next(iter(connected_devices), None) or "laptop"
+            ws = connected_devices.get(dev_id)
+            ctx_str = resolve_context("", device_track(dev_id) or prompt_track() or None)
+            router = get_router()
+            decision = await router.route(phrase, ctx_str, source="tool")
+            if not decision.action:
+                return "Подходящая команда не распознана."
+            if decision.action.startswith(("system.shutdown", "system.restart", "files.delete", "process.kill", "power.")):
+                return f"Команда {decision.action} требует явного подтверждения Мастера."
+            decl = next((d for d in router._declarations if d.id == decision.action), None)
+            if decl is not None and getattr(decl, "confirm", False):
+                return f"Команда {decision.action} требует явного подтверждения Мастера."
+            def _reg_cmd(action_name, target_dev, payload=None):
+                import uuid
+                cid = str(uuid.uuid4())[:8]
+                _pending_commands[cid] = {"action": action_name, "device": target_dev, "ts": time.time(), "status": "sent"}
+                return cid
+            ok, res = await execute_decision(
+                decision, device_ws=ws, device_id=dev_id,
+                register_command=_reg_cmd, text=phrase, source="tool",
+            )
+            if not ok:
+                return f"Не удалось выполнить {decision.action}."
+            return str(res[0] if isinstance(res, tuple) else (res or f"Выполнено: {decision.action}"))
+
+        return f"Неизвестный инструмент: {name}"
+    except Exception as e:
+        log.warning(f"[tool:{name}] {type(e).__name__}: {e}")
+        return f"Ошибка инструмента {name}: {type(e).__name__}"
+
+
+def _call_generate_compat(gen_fn, contents, **kwargs) -> dict:
+    """Фильтрует новые именованные аргументы при monkeypatch старых тестовых моков."""
+    try:
+        sig = inspect.signature(gen_fn)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if has_varkw:
+            if gen_fn is not _ORIG_GENERATE:
+                kwargs.pop("_raw_out", None)
+            return kwargs
+        return {k: v for k, v in kwargs.items() if k in sig.parameters}
+    except (TypeError, ValueError):
+        kwargs.pop("_raw_out", None)
+        return kwargs
+
+
 async def ask_gemini(
     user_message: str, save_history: bool = True, history_limit: int = 60,
     chain=None, *, extra_system: str = "", search: bool | None = None,
-    channel: str | None = None,
+    channel: str | None = None, third_party: Optional[bool] = None,
+    is_forwarded: bool = False,
 ) -> str:
     """Ответ Сакуры с характером, историей и (при необходимости) поиском.
 
@@ -1550,10 +1845,44 @@ async def ask_gemini(
     _t_mono = __import__("time").monotonic
     _t0 = _t_mono()
 
+    try:
+        from modules.intimacy_mode import (
+            is_active as _im_active,
+            is_intimate_content as _im_content,
+            get_last_reply as _im_last_reply,
+            is_continuation_request as _im_is_continue,
+        )
+        _im_turn = bool(
+            _im_active()
+            or (channel and _im_active(channel))
+            or _im_content(user_message)
+        )
+    except Exception:
+        _im_turn = False
+        _im_last_reply = lambda _ch=None: ""
+        _im_is_continue = lambda _txt: False
+
+    is_3p = bool(third_party) if third_party is not None else is_third_party_context(
+        user_message, is_forwarded=is_forwarded,
+    )
+
     full_system = await _build_system(query=user_message, channel=channel)
     turn_extra_parts: list[str] = []
     if extra_system:
         turn_extra_parts.append(extra_system)
+    if is_3p:
+        turn_extra_parts.append(
+            "[КОНТЕКСТ 3-ГО ЛИЦА: Мастер переслал чужое сообщение или просит совет, как ответить "
+            "другому человеку. НЕ воспринимай этот текст как событие из жизни Мастера и НЕ сохраняй "
+            "его в личную память Мастера.]"
+        )
+    if _im_turn and _im_is_continue(user_message):
+        _prev_im = _im_last_reply(channel)
+        if _prev_im:
+            turn_extra_parts.append(
+                "[ПРОДОЛЖЕНИЕ СЦЕНЫ: продолжи текст естественно и чувственно без повторений и вступлений, "
+                f"буквально со следующего предложения после: «{_prev_im[-100:]}»]"
+            )
     _t_build = _t_mono() - _t0
 
     try:
@@ -1592,10 +1921,11 @@ async def ask_gemini(
         return reply
 
     # Продолжение разговора после вопроса по экрану: поиск с темой экрана.
-    vf_query, vf_context = _vision_followup(user_message) if search is not False else (None, "")
+    # В 18+ режиме веб-поиск не запускается никогда.
+    vf_query, vf_context = _vision_followup(user_message) if (search is not False and not _im_turn) else (None, "")
     if vf_context:
         full_system += "\n\n" + vf_context
-    if search is not False and (vf_query or needs_search(user_message)):
+    if not _im_turn and search is not False and (vf_query or needs_search(user_message)):
         # Единый конвейер (sakura_core/search). Не нашли — честно, без «ответа
         # из памяти модели» под видом интернета.
         ev = await _web_search(user_message, "text", hint=vf_query or "")
@@ -1627,10 +1957,62 @@ async def ask_gemini(
     )
     try:
         _t_prep = _t_mono() - _t0
-        request_chain = chain or _chain_for_request(history_limit, save_history)
-        response = await generate(
-            contents, system=full_system, model=MAIN_MODEL, chain=request_chain,
-        )
+        if _im_turn:
+            if chain is None:
+                request_chain = _INTIMATE_MODEL_CHAIN
+            else:
+                request_chain = tuple(chain) if _INTIMATE_FALLBACK_MODEL in chain else tuple(chain) + (_INTIMATE_FALLBACK_MODEL,)
+            max_tok = config.INTIMATE_MAX_TOKENS
+            use_thinking = False
+            think_lvl = "minimal"
+            tools_for_turn = None
+        else:
+            request_chain = chain or _chain_for_request(history_limit, save_history)
+            max_tok = config.CHAT_MAX_TOKENS
+            use_thinking = True
+            think_lvl = "high" if is_complex_or_knowledge_query(user_message) else "minimal"
+            tools_for_turn = _mind_tools() if (save_history or search is not False) else None
+
+        loop_contents = list(contents)
+        response = ""
+        for step in range(MAX_TOOL_STEPS + 1):
+            step_tools = tools_for_turn if step < MAX_TOOL_STEPS else None
+            raw_holder: list = []
+            gen_kw = _call_generate_compat(
+                generate,
+                loop_contents,
+                system=full_system,
+                model=MAIN_MODEL,
+                max_tokens=max_tok,
+                thinking=use_thinking,
+                thinking_level=think_lvl,
+                tools=step_tools,
+                chain=request_chain,
+                _raw_out=raw_holder,
+            )
+            response = await generate(loop_contents, **gen_kw)
+            if not raw_holder:
+                break
+            raw_resp = raw_holder[0]
+            fcs = _extract_function_calls(raw_resp)
+            if not fcs or step >= MAX_TOOL_STEPS:
+                break
+            from google.genai import types as _t
+            cands = getattr(raw_resp, "candidates", None) or ()
+            model_content = getattr(cands[0], "content", None) if cands else None
+            if model_content is None:
+                model_content = _t.Content(role="model", parts=[_t.Part(function_call=fc) for fc in fcs])
+            loop_contents.append(model_content)
+            tool_parts = []
+            for fc in fcs:
+                fc_name = getattr(fc, "name", "") or ""
+                fc_args = dict(getattr(fc, "args", None) or {})
+                tool_res = await _run_mind_tool(fc_name, fc_args)
+                tool_parts.append(_t.Part.from_function_response(
+                    name=fc_name, response={"result": tool_res},
+                ))
+            loop_contents.append(_t.Content(role="user", parts=tool_parts))
+
         _t_llm = _t_mono() - _t0
         reply    = clean_reply(response)
     except Exception as e:
@@ -1663,42 +2045,44 @@ async def ask_gemini(
             from memory.memory import add_to_history
             await asyncio.to_thread(add_to_history, "user", user_message)
             await asyncio.to_thread(add_to_history, "model", reply)
-            # Ленивый импорт: extract_and_remember → ask_gemini (цикл через функции)
-            from sakura_core.memory_tasks import extract_and_remember
-            spawn(extract_and_remember(user_message, reply), name="remember-from-chat")
-            from memory.memory import should_summarize
-            from sakura_core.memory_tasks import summarize_session
-            if await asyncio.to_thread(should_summarize):
-                spawn(summarize_session(), name="summarize-session")
-            from modules.context import get_full_context
-            ctx_snap = await asyncio.to_thread(get_full_context)
-            from modules.timeline import extract_and_save_from_dialogue
-            spawn(asyncio.to_thread(
-                extract_and_save_from_dialogue, user_message, reply, ctx_snap
-            ), name="save-dialogue-timeline")
-            from modules.mood_vector import mark_interaction, auto_detect_mood_from_reply
-            mark_interaction()
-            spawn(asyncio.to_thread(
-                auto_detect_mood_from_reply, reply, user_message
-            ), name="update-mood-from-reply")
-            try:
-                from modules.self_correction import process_conversation
+            if not is_3p:
+                # Ленивый импорт: extract_and_remember → ask_gemini (цикл через функции)
+                from sakura_core.memory_tasks import extract_and_remember
+                spawn(extract_and_remember(user_message, reply), name="remember-from-chat")
+                from memory.memory import should_summarize
+                from sakura_core.memory_tasks import summarize_session
+                if await asyncio.to_thread(should_summarize):
+                    spawn(summarize_session(), name="summarize-session")
+                from modules.context import get_full_context
+                ctx_snap = await asyncio.to_thread(get_full_context)
+                from modules.timeline import extract_and_save_from_dialogue
                 spawn(asyncio.to_thread(
-                    process_conversation, user_message, reply
-                ), name="self-correction")
-            except Exception as e:
-                log.debug(f"[llm] ask_gemini: {type(e).__name__}: {e}")
-            try:
-                from modules.secret_diary import write_entry as diary_write
-                spawn(diary_write(
-                    f"Мастер: {user_message[:200]}\nСакура: {reply[:200] if reply else ''}",
-                    "neutral"
-                ), name="write-diary-entry")
-            except Exception as e:
-                log.debug(f"[llm] ask_gemini: {type(e).__name__}: {e}")
+                    extract_and_save_from_dialogue, user_message, reply, ctx_snap
+                ), name="save-dialogue-timeline")
+                from modules.mood_vector import mark_interaction, auto_detect_mood_from_reply
+                mark_interaction()
+                spawn(asyncio.to_thread(
+                    auto_detect_mood_from_reply, reply, user_message
+                ), name="update-mood-from-reply")
+                try:
+                    from modules.self_correction import process_conversation
+                    spawn(asyncio.to_thread(
+                        process_conversation, user_message, reply
+                    ), name="self-correction")
+                except Exception as e:
+                    log.debug(f"[llm] ask_gemini: {type(e).__name__}: {e}")
+                try:
+                    from modules.secret_diary import write_entry as diary_write
+                    spawn(diary_write(
+                        f"Мастер: {user_message[:200]}\nСакура: {reply[:200] if reply else ''}",
+                        "neutral"
+                    ), name="write-diary-entry")
+                except Exception as e:
+                    log.debug(f"[llm] ask_gemini: {type(e).__name__}: {e}")
         else:
-            from modules.intimacy_mode import remember_turn as _im_remember
+            from modules.intimacy_mode import remember_turn as _im_remember, set_last_reply as _im_set_last
             _im_remember(channel, user_message, reply)
+            _im_set_last(channel, reply)
             _im_note(channel, user_message)
             log.info("[llm] memory skipped for intimate conversation turn")
 
@@ -1777,7 +2161,16 @@ async def ask_gemini_voice(
         full_system += voice_hints
     max_tok = (config.VOICE_MAX_TOKENS if config.VOICE_MAX_TOKENS_OVERRIDE
                else _LEN_TOKENS.get(length, config.VOICE_MAX_TOKENS))
-    log.info(f"[voice] len={length} → hint={'да' if len_hint else 'нет'}, max_tokens={max_tok}")
+    try:
+        from modules.intimacy_mode import is_active as _im_act_v, is_intimate_content as _im_cont_v
+        _im_voice = bool(_im_act_v() or (channel and _im_act_v(channel)) or _im_cont_v(user_message))
+    except Exception:
+        _im_voice = False
+    _voice_complex = (not _im_voice) and is_complex_or_knowledge_query(user_message)
+    _voice_think = "medium" if _voice_complex else "minimal"
+    if _voice_complex and not config.VOICE_MAX_TOKENS_OVERRIDE:
+        max_tok = max(max_tok, 400)
+    log.info(f"[voice] len={length} → hint={'да' if len_hint else 'нет'}, max_tokens={max_tok}, think={_voice_think}")
     _t_now = __import__("time").monotonic()
     _from_recv = (f" (+{_t_now-received_at:.2f}с от приёма)"
                   if received_at is not None else "")
@@ -1788,10 +2181,10 @@ async def ask_gemini_voice(
 
     from modules.web_search import needs_search, facts_prompt
     # Продолжение разговора после вопроса по экрану: поиск с темой экрана.
-    vf_query, vf_context = _vision_followup(user_message)
+    vf_query, vf_context = _vision_followup(user_message) if not _im_voice else (None, "")
     if vf_context:
         full_system += "\n\n" + vf_context
-    search_needed = bool(vf_query) or needs_search(user_message)
+    search_needed = (not _im_voice) and (bool(vf_query) or needs_search(user_message))
     search_facts  = None
     if search_needed:
         ev = await _web_search(user_message, "voice", hint=vf_query or "")
@@ -1808,6 +2201,20 @@ async def ask_gemini_voice(
         voice_extra = facts_prompt(search_facts[:VOICE_FACTS_MAX]).strip()
     elif search_needed:
         full_system += SEARCH_NOT_FOUND
+    if _im_voice:
+        try:
+            from modules.intimacy_mode import get_last_reply as _im_last_v, is_continuation_request as _im_cont_req_v
+            if _im_cont_req_v(user_message):
+                _prev_v = _im_last_v(channel)
+                if _prev_v:
+                    voice_extra = (
+                        f"{voice_extra}\n\n" if voice_extra else ""
+                    ) + (
+                        "[ПРОДОЛЖЕНИЕ СЦЕНЫ: продолжи естественно без повторений и вступлений, "
+                        f"со следующего предложения после: «{_prev_v[-100:]}»]"
+                    )
+        except Exception:
+            pass
 
     contents = await asyncio.to_thread(
         _build_contents,
@@ -1815,48 +2222,47 @@ async def ask_gemini_voice(
         history_limit=config.VOICE_HISTORY_LIMIT, channel=channel,
     )
 
-    try:
+    voice_chain = config.VOICE_MODEL_CHAIN
+    if _im_voice:
+        voice_chain = tuple(voice_chain) if _INTIMATE_FALLBACK_MODEL in voice_chain else tuple(voice_chain) + (_INTIMATE_FALLBACK_MODEL,)
+
+    async def _voice_call(model_name: str, call_timeout: float) -> tuple[str, str]:
         if websocket:
             from adapters.voice import stream_llm_to_tts
             from modules.state_arbiter import get_current_emotion
-            full_text, emotion = await stream_llm_to_tts(
-                contents    = contents,
-                system      = full_system,
-                websocket   = websocket,
-                device_id   = device_id,
-                model       = MAIN_MODEL,
-                max_tokens  = max_tok,
-                temperature = 0.85,
-                api_key     = key,
-                emotion     = get_current_emotion(),
-                timeout     = llm_timeout,
-                chain       = config.VOICE_MODEL_CHAIN,
-                gate        = gate,
-                received_at = received_at,
+            stream_kw = _call_generate_compat(
+                stream_llm_to_tts,
+                contents,
+                system=full_system,
+                websocket=websocket,
+                device_id=device_id,
+                model=model_name,
+                max_tokens=max_tok,
+                temperature=0.85,
+                api_key=key,
+                emotion=get_current_emotion(),
+                timeout=call_timeout,
+                chain=voice_chain,
+                gate=gate,
+                received_at=received_at,
+                thinking_level=_voice_think,
             )
-        else:
-            response  = await generate(contents, system=full_system, model=MAIN_MODEL,
-                                       max_tokens=max_tok, temperature=0.85,
-                                       timeout=llm_timeout, chain=config.VOICE_MODEL_CHAIN)
-            full_text = response
+            return await stream_llm_to_tts(contents, **stream_kw)
+        gen_kw = _call_generate_compat(
+            generate, contents, system=full_system, model=model_name,
+            max_tokens=max_tok, temperature=0.85,
+            timeout=call_timeout, chain=voice_chain,
+            thinking=not _im_voice,
+            thinking_level=_voice_think,
+        )
+        return (await generate(contents, **gen_kw), emotion)
+
+    try:
+        full_text, emotion = await _voice_call(MAIN_MODEL, llm_timeout)
     except Exception as e:
         log.error(f"[Voice] {e}")
         try:
-            if websocket:
-                from adapters.voice import stream_llm_to_tts
-                from modules.state_arbiter import get_current_emotion
-                full_text, emotion = await stream_llm_to_tts(
-                    contents, full_system, websocket, device_id,
-                    model=FALLBACK_MODEL, max_tokens=max_tok,
-                    api_key=key, emotion=get_current_emotion(), timeout=8.0,
-                    chain=config.VOICE_MODEL_CHAIN, gate=gate,
-                    received_at=received_at,
-                )
-            else:
-                r = await generate(contents, system=full_system, model=FALLBACK_MODEL,
-                                   max_tokens=max_tok, timeout=8.0,
-                                   chain=config.VOICE_MODEL_CHAIN)
-                full_text = r
+            full_text, emotion = await _voice_call(FALLBACK_MODEL, 8.0)
         except Exception as e2:
             log.error(f"[Voice fallback] {e2}")
             if websocket:
@@ -1901,8 +2307,9 @@ async def ask_gemini_voice(
             from sakura_core.memory_tasks import extract_and_remember
             spawn(extract_and_remember(user_message, clean_text), name="voice-remember-from-chat")
     else:
-        from modules.intimacy_mode import remember_turn as _im_remember
+        from modules.intimacy_mode import remember_turn as _im_remember, set_last_reply as _im_set_last_v
         _im_remember(channel, user_message, clean_text)
+        _im_set_last_v(channel, clean_text)
         _im_note(channel, user_message)
         log.info("[voice] history skipped for intimate turn")
     log.info(f"[{channel}] ответ: {_im_redact(clean_text, channel)}")

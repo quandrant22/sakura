@@ -67,7 +67,10 @@ RULES = {
 SHAPES = {"single": '"refs": ["…"]', "select": '"refs": ["…"]', "multi": '"refs": ["…"]',
           "text": '"text": "…"', "number": '"text": "…"', "order": '"order": ["…"]',
           "pairs": '"pairs": [{"row_ref": "…", "option_text": "…"}]'}
-STYLE_FULL = "reasoning — рассуждение по шагам, коротко (до 6 предложений)."
+STYLE_FULL = (
+    "reasoning — разбор по шагам с исключением неверных вариантов "
+    "(1–3 коротких предложения, без пересказа условия), затем сразу ответ."
+)
 STYLE_SHORT = "Времени мало: reasoning — одно короткое предложение, сразу ответ."
 STYLE_ANSWER = "Без рассуждений: сразу ответ."
 
@@ -277,17 +280,22 @@ async def solve(question: dict, crop: bytes | None = None, *, seconds_left=None,
                 pass
 
     first_temp = getattr(config, "QUIZ_TEMPERATURE", None)
-    for attempt in (1, 2):
-        retry = attempt == 2
-        prompt = build_prompt(question, has_crop=bool(crop), short=short, answer_only=retry)
-        if retry:
-            extra = {"temperature": RETRY_TEMPERATURE, "thinking_level": "minimal"}
-        else:
-            extra = {"temperature": first_temp} if first_temp is not None else {}
+    attempts = (
+        (1, short, False, 768 if short else config.QUIZ_MAX_TOKENS,
+         "minimal" if short else "high", first_temp),
+        (2, True, False, 1024, "minimal", RETRY_TEMPERATURE),
+        (3, True, True, 512, "minimal", RETRY_TEMPERATURE),
+    )
+    for attempt, use_short, answer_only, max_tok, think_lvl, temp in attempts:
+        prompt = build_prompt(question, has_crop=bool(crop),
+                              short=use_short, answer_only=answer_only)
+        extra = {"thinking_level": think_lvl}
+        if temp is not None:
+            extra["temperature"] = temp
         result = await generate_agent(
             parts + [T.Part(text=prompt)], chain=agent_chain(config.QUIZ_MODEL_CHAIN, "QUIZ_MODEL_CHAIN"),
-            response_mime_type="application/json", response_schema=_schema(reasoning=not retry),
-            max_tokens=512 if (short or retry) else config.QUIZ_MAX_TOKENS,
+            response_mime_type="application/json", response_schema=_schema(reasoning=not answer_only),
+            max_tokens=max_tok,
             limiter=limiter, on_event=on_event, fast_failover=True, **extra)
         tokens += result.tokens
         obj = None

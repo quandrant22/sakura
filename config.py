@@ -241,10 +241,9 @@ def _gemma_only(name, chain):
 
 BROWSER_MODEL_CHAIN = _gemma_only("BROWSER_MODEL_CHAIN", _parse_model_chain(
     "BROWSER_MODEL_CHAIN", ("gemma-4-26b-a4b-it", "gemma-4-31b-it")))
-# Решатель: 26b, при сбое/квоте — 31b. Замер 02.11 (97 вопросов, 2 прогона):
-# 26b — 2–4 с на вопрос и без ошибок, 31b — 10–110 с при той же точности.
+# Решатель: полноразмерная 31b первой для точности рассуждений, 26b в резерве.
 QUIZ_MODEL_CHAIN = _gemma_only("QUIZ_MODEL_CHAIN", _parse_model_chain(
-    "QUIZ_MODEL_CHAIN", ("gemma-4-26b-a4b-it", "gemma-4-31b-it")))
+    "QUIZ_MODEL_CHAIN", ("gemma-4-31b-it", "gemma-4-26b-a4b-it")))
 # Мысли навигатора: thinking_level для Gemma 4 (minimal — почти без мыслей,
 # быстрее); пусто — по умолчанию модели. Решатель думает по умолчанию.
 BROWSER_NAV_THINKING = os.getenv("BROWSER_NAV_THINKING", "minimal").strip().lower()
@@ -253,10 +252,9 @@ BROWSER_NAV_THINKING = os.getenv("BROWSER_NAV_THINKING", "minimal").strip().lowe
 QUIZ_CROP = os.getenv("QUIZ_CROP", "media").strip().lower()
 # Температура первой попытки решателя; пусто — по умолчанию модели (Gemma 1.0).
 QUIZ_TEMPERATURE = (lambda v: float(v) if v else None)(os.getenv("QUIZ_TEMPERATURE", "").strip())
-# Потолок токенов первой попытки решателя. Замер 02.11 №5: 19 вопросов
-# зацикливались до 2048 (~40 с), обычный ответ — сотни токенов; обрыв раньше —
-# быстрее к повтору без рассуждения.
-QUIZ_MAX_TOKENS = max(256, int(os.getenv("QUIZ_MAX_TOKENS", "768")))
+# Потолок токенов первой попытки решателя: 1536, чтобы подробное reasoning
+# не обрывало JSON до поля answer.
+QUIZ_MAX_TOKENS = max(256, int(os.getenv("QUIZ_MAX_TOKENS", "1536")))
 # Сколько вопросов теста решать одновременно (каждый вызов — через лимитер квот).
 QUIZ_PARALLEL = max(1, int(os.getenv("QUIZ_PARALLEL", "3")))
 # Лимиты задачи; 0 — без лимита. Время считается без пауз (капча, квота);
@@ -278,6 +276,8 @@ except (TypeError, ValueError):
     log.warning("Invalid VOICE_MAX_TOKENS; using default 120")
     VOICE_MAX_TOKENS = 120
 VOICE_MAX_TOKENS_OVERRIDE = "VOICE_MAX_TOKENS" in os.environ
+CHAT_MAX_TOKENS = max(256, int(os.getenv("CHAT_MAX_TOKENS", "2048")))
+INTIMATE_MAX_TOKENS = max(256, int(os.getenv("INTIMATE_MAX_TOKENS", "2500")))
 
 # ── Поиск в интернете через Gemini Search grounding ─────────────────────
 # Имя модели — по решению Мастера: gemini-2.5-flash (категория «Gemini 2.5»,

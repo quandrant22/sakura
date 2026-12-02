@@ -503,6 +503,19 @@ def build_context_block(active_window_override: str | None = None) -> str:
     if p.get("count_today", 0) > 0:
         lines.append("Сегодня уже писала по своей инициативе.")
 
+    # Подмешивание недавних окон ПК (Theory of Mind: переход между задачами)
+    try:
+        from modules.state import get_recent_windows
+        _rec_wins = get_recent_windows(d.get("active_device") or None, max_age_s=900)
+        if _rec_wins:
+            _win_fmt = ", ".join(
+                f"{w} ({'сейчас' if age < 60 else f'{age // 60}м назад'})"
+                for w, age in _rec_wins
+            )
+            lines.append(f"НЕДАВНИЕ ОКНА ПК: {_win_fmt}")
+    except Exception:
+        pass
+
     presence = get_presence(ctx)
     return "\n".join(lines) + f"\n\nПРИСУТСТВИЕ: {presence['directive']}"
 

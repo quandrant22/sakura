@@ -92,28 +92,38 @@ async def send_telegram_text(bot, master_id, chat_id: int, text: str, **kwargs):
     return result
 
 
-async def send_safe(bot, master_id, chat_id: int, text: str):
+async def send_safe(bot, master_id, chat_id: int, text: str, reply_markup=None) -> list:
     if not (text or "").strip():
         log.warning(f"[send_safe] Попытка отправить пустое сообщение в {chat_id}")
-        return
+        return []
     limit = 4096
-    if len(text) <= limit:
-        await send_telegram_text(bot, master_id, chat_id, text)
-        return
-    for i in range(0, len(text), limit):
-        await send_telegram_text(bot, master_id, chat_id, text[i:i + limit])
+    chunks = [text] if len(text) <= limit else [text[i:i + limit] for i in range(0, len(text), limit)]
+    sent = []
+    for idx, chunk in enumerate(chunks):
+        kw = {"reply_markup": reply_markup} if (reply_markup is not None and idx == len(chunks) - 1) else {}
+        msg = await send_telegram_text(bot, master_id, chat_id, chunk, **kw)
+        if msg is not None:
+            sent.append(msg)
+    return sent
 
 
-async def send_as_conversation(bot, master_id, chat_id: int, text: str):
-    if len(text) <= 400 or len(re.findall(r'[.!?…]', text)) < 3:
-        await send_safe(bot, master_id, chat_id, text)
-        return
+async def send_as_conversation(bot, master_id, chat_id: int, text: str, reply_markup=None) -> list:
+    is_intimate_tg = False
+    if chat_id == master_id:
+        try:
+            from modules.intimacy_mode import is_active as _im_active
+            is_intimate_tg = bool(_im_active("tg_private"))
+        except Exception:
+            pass
+    # В 18+ и при наличии inline-кнопок не дробим ответ на пузыри — режем только по лимиту 4096.
+    if is_intimate_tg or reply_markup is not None or len(text) <= 400 or len(re.findall(r'[.!?…]', text)) < 3:
+        return await send_safe(bot, master_id, chat_id, text, reply_markup=reply_markup)
 
     parts = _split_into_parts(text)
     if len(parts) <= 1:
-        await send_safe(bot, master_id, chat_id, text)
-        return
+        return await send_safe(bot, master_id, chat_id, text, reply_markup=reply_markup)
 
+    sent = []
     for i, part in enumerate(parts):
         if not part:
             continue
@@ -122,7 +132,8 @@ async def send_as_conversation(bot, master_id, chat_id: int, text: str):
             await asyncio.sleep(delay)
             await bot.send_chat_action(chat_id, "typing")
             await asyncio.sleep(0.5)
-        await send_safe(bot, master_id, chat_id, part)
+        sent.extend(await send_safe(bot, master_id, chat_id, part))
+    return sent
 
 
 # «в телегу» с ошибками распознавания: «в ттелегу», «в телегуу», «в телеграмм»,
