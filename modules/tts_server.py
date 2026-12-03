@@ -536,6 +536,12 @@ _preconnect_ready   = None   # Future: _Preconnected | None
 _preconnect_release = None   # Event: потребитель закончил работу
 _preconnect_lock    = asyncio.Lock()
 
+# ── Warm Standby: 1 прогретая Live-сессия в фоне (автообновление 180-240с) ──
+WARM_STANDBY_TTL_S = float(os.getenv("TTS_WARM_STANDBY_TTL_S", "210.0"))
+_standby_task: asyncio.Task | None = None
+_standby_ready = None
+_standby_stop = False
+
 
 class _Preconnected:
     """Забранная из предбанника сессия: её жизнью владеет потребитель."""
@@ -572,15 +578,20 @@ def preconnect_status() -> str:
 async def preconnect(ttl: float = PRECONNECT_TTL) -> bool:
     """Открыть Live-сессию заранее — до первого токена LLM.
 
-    Идемпотентно: если сессия уже греется или готова, ничего не открывает.
-    True — предбанник занят (своей или прежней сессией).
+    Идемпотентно: если сессия уже греется или готова (в предбаннике или
+    в Warm Standby), новую не открывает.
+    True — готовая/прогреваемая сессия уже доступна.
     """
     global _preconnect_task, _preconnect_ready, _preconnect_release
     if voice_turns.is_silent():
         return False        # speak:false — Live-сессия не нужна
     if not _get_tts_key():
         return False
+    if _standby_ready is not None and not _standby_ready.claimed.is_set():
+        return True
     async with _preconnect_lock:
+        if _standby_ready is not None and not _standby_ready.claimed.is_set():
+            return True
         if _preconnect_task is not None and not _preconnect_task.done():
             return True
         _preconnect_ready   = asyncio.get_running_loop().create_future()
@@ -591,6 +602,126 @@ async def preconnect(ttl: float = PRECONNECT_TTL) -> bool:
         )
         log.info("[TTS] предконнект: старт")
         return True
+
+
+def warm_standby_status() -> str:
+    """Состояние фонового Warm Standby: off|connecting|ready."""
+    if _standby_task is None or _standby_task.done():
+        return "off"
+    if _standby_ready is not None and not _standby_ready.claimed.is_set():
+        return "ready"
+    return "connecting"
+
+
+def _claim_warm_standby():
+    """Забрать прогретую сессию из Warm Standby, если она готова."""
+    global _standby_ready
+    p = _standby_ready
+    if p is None or p.claimed.is_set():
+        return None
+    _standby_ready = None
+    p.claimed.set()
+    log.info(f"[TTS] warm standby: отдана прогретая сессия ({p.model})")
+    return p
+
+
+async def _warm_standby_loop(ttl: float = WARM_STANDBY_TTL_S) -> None:
+    """Держит 1 прогретую Live-сессию в фоне, обновляя её каждые 180-240с.
+
+    Не занимает слот _sem во время простоя, чтобы не блокировать параллельные
+    стадии синтеза; закрывается через stop_warm_standby() при отключении.
+    """
+    global _standby_ready
+    while not _standby_stop:
+        if voice_turns.is_silent():
+            await asyncio.sleep(5.0)
+            continue
+        keys = _tts_keys_to_try()
+        if not keys:
+            await asyncio.sleep(5.0)
+            continue
+        opened = False
+        for idx, key in enumerate(keys):
+            if _standby_stop:
+                break
+            try:
+                client = await (_get_client() if idx == 0 else _get_client(key))
+                if client is None:
+                    continue
+                s0 = time.monotonic()
+                async with _open_session(client, connect_timeout=PRECONNECT_TIMEOUT) as (session, model):
+                    claimed = asyncio.Event()
+                    release = asyncio.Event()
+                    p = _Preconnected(session, key, release, asyncio.current_task(), model, claimed=claimed)
+                    _standby_ready = p
+                    opened = True
+                    log.info(f"[TTS] warm standby: сессия готова за {time.monotonic()-s0:.1f}с ({model}, TTL={ttl:.0f}с)")
+                    claim_task = asyncio.create_task(claimed.wait())
+                    rel_task = asyncio.create_task(release.wait())
+                    try:
+                        await asyncio.wait(
+                            {claim_task, rel_task},
+                            timeout=ttl,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        for t in (claim_task, rel_task):
+                            if not t.done():
+                                t.cancel()
+                    if _standby_ready is p and not claimed.is_set():
+                        _standby_ready = None
+                    if claimed.is_set() and not release.is_set():
+                        try:
+                            await asyncio.wait_for(release.wait(), timeout=max(65.0, float(SESSION_TIMEOUT) + 40.0))
+                        except asyncio.TimeoutError:
+                            log.warning("[TTS] warm standby: таймаут ожидания release — закрываю")
+                    elif not claimed.is_set():
+                        log.info(f"[TTS] warm standby: плановое обновление через {ttl:.0f}с ({model})")
+                break
+            except asyncio.CancelledError:
+                _standby_ready = None
+                raise
+            except Exception as err:
+                _standby_ready = None
+                _drop_client(key)
+                log.debug(f"[TTS] warm standby ошибка на ключе {idx}: {type(err).__name__}: {err}")
+        if not opened and not _standby_stop:
+            await asyncio.sleep(10.0)
+
+
+def start_warm_standby(ttl: float | None = None) -> bool:
+    """Запустить фоновый прогрев 1 Live-сессии (если есть активный event loop)."""
+    global _standby_task, _standby_stop
+    if _standby_task is not None and not _standby_task.done():
+        return True
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    _standby_stop = False
+    eff_ttl = WARM_STANDBY_TTL_S if ttl is None else float(ttl)
+    _standby_task = loop.create_task(_warm_standby_loop(ttl=eff_ttl), name="tts-warm-standby")
+    return True
+
+
+async def stop_warm_standby() -> None:
+    """Остановить Warm Standby и закрыть прогретую сессию без висящих задач."""
+    global _standby_task, _standby_ready, _standby_stop
+    _standby_stop = True
+    p = _standby_ready
+    _standby_ready = None
+    if p is not None:
+        p.release.set()
+    task = _standby_task
+    _standby_task = None
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
 
 
 async def _preconnect_holder(ready, release, ttl: float) -> None:
@@ -849,12 +980,15 @@ def _make_audio_sender(websocket, device_id: str):
 
 
 async def _claim_preconnected(grace: float = PRECONNECT_GRACE):
-    """Забрать готовую сессию из предбанника: _Preconnected | None.
+    """Забрать готовую сессию из предбанника или Warm Standby: _Preconnected | None.
 
-    None — предконнект не открылся за grace секунд: вызывающий синтезирует
-    своей сессией, а предбанник снимается (слот освобождается). Забравший
-    ОБЯЗАН выставить release — держатель закроет сессию и вернёт слот.
+    None — прогретая сессия не открылась за grace секунд: вызывающий
+    синтезирует своей сессией, а предбанник снимается (слот освобождается).
+    Забравший ОБЯЗАН выставить release — держатель закроет сессию и вернёт слот.
     """
+    standby = _claim_warm_standby() if _preconnect_ready is None else None
+    if standby is not None:
+        return standby
     ready = _preconnect_ready
     if ready is None:
         return None
@@ -864,10 +998,10 @@ async def _claim_preconnected(grace: float = PRECONNECT_GRACE):
             await asyncio.wait_for(asyncio.shield(ready), grace)
         except asyncio.TimeoutError:
             await release_preconnect()
-            return None
+            return _claim_warm_standby()
     if ready.cancelled() or ready.result() is None:
         await release_preconnect()
-        return None
+        return _claim_warm_standby()
     p = ready.result()
     p.claimed.set()
     # Сессия забрана: глобальные имена свободны для следующего предконнекта

@@ -20,6 +20,56 @@ from desktop.core import config
 
 _BLOCKSIZE = 2048   # ~85мс при 24кГц — стабильнее на Windows
 _PREROLL_MAX_WAIT = 0.6   # сек с первого чанка — дальше предзаполнения не ждём
+_WATCHDOG_POLL_SEC = 1.5  # интервал проверки активного устройства вывода Windows
+
+
+def _get_windows_default_endpoint() -> tuple[str | None, str | None]:
+    """Текущий системный аудио-выход Windows (id, имя) через CoreAudio/pycaw."""
+    import os
+    if os.name != "nt":
+        return None, None
+    co_inited = False
+    try:
+        import comtypes
+        try:
+            comtypes.CoInitialize()
+            co_inited = True
+        except Exception:
+            pass
+        from pycaw.pycaw import AudioUtilities, EDataFlow, ERole
+        enum = AudioUtilities.GetDeviceEnumerator()
+        dev = enum.GetDefaultAudioEndpoint(EDataFlow.eRender.value, ERole.eConsole.value)
+        ep_id = dev.GetId() if dev is not None else None
+        ep_name = None
+        if dev is not None:
+            try:
+                ep_name = AudioUtilities.CreateDevice(dev).FriendlyName
+            except Exception:
+                ep_name = None
+        return ep_id, ep_name
+    except Exception:
+        return None, None
+    finally:
+        if co_inited:
+            try:
+                import comtypes
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
+def _refresh_sounddevice() -> None:
+    """Обновляет кэш устройств PortAudio после подключения/переключения наушников."""
+    if not sd:
+        return
+    try:
+        term = getattr(sd, "_terminate", None)
+        init = getattr(sd, "_initialize", None)
+        if callable(term) and callable(init):
+            term()
+            init()
+    except Exception as e:
+        log.debug(f"[voice] refresh sounddevice: {e}")
 
 
 def find_output_device():
@@ -205,14 +255,15 @@ class Player:
         self._stream = None
         self._stream_lock = threading.Lock()
         self.last_feed_ts = 0.0   # time.monotonic() последнего feed/feed_binary
-        # Предзаполнение: старт звука, когда накоплено PLAYER_PREROLL_MS (45 мс)
+        # Предзаполнение: старт звука, когда накоплено PLAYER_PREROLL_MS (~160 мс jitter pre-buffer)
         # (или пришёл tts_end, или прошло _PREROLL_MAX_WAIT с первого чанка)
-        self._preroll_bytes = int(getattr(config, "PLAYER_PREROLL_MS", 45) * rate / 1000) * 2
+        self._preroll_bytes = int(getattr(config, "PLAYER_PREROLL_MS", 160) * rate / 1000) * 2
         self._cable_stream = None
         self._cable_lock = threading.Lock()
         self._cable_buf = bytearray()
         self._last_cable_retry = 0.0
         self._current_device_id = None
+        self._last_win_endpoint_id, _ = _get_windows_default_endpoint()
         self._resuming_from_underrun = False
         self._reset_response()
         self._open_stream()
@@ -221,12 +272,12 @@ class Player:
         # уронить процесс на проблемном драйвере (и в тестах без карты).
         threading.Thread(target=self._watchdog, daemon=True).start()
 
-    def _open_stream(self):
+    def _open_stream(self, force: bool = False):
         dev_id, name = find_output_device()
         with self._stream_lock:
-            if self._stream and getattr(self._stream, "active", False):
+            if not force and self._stream and getattr(self._stream, "active", False):
                 if getattr(self, "_current_device_id", "unset") == dev_id:
-                    # Устройство не менялось и поток активен — не переоткрываем, сохраняя активность BT-наушников
+                    # Устройство не менялось и поток активен — не переоткрываем, сохраняя непрерывность потока
                     return
             self._current_device_id = dev_id
             if self._stream:
@@ -299,21 +350,39 @@ class Player:
         if n < need:
             outdata[n:] = b"\x00" * (need - n)
 
+    def _check_audio_output_switch(self) -> bool:
+        """Проверяет смену системного аудио-выхода Windows и переоткрывает поток без сброса буфера."""
+        preferred = str(getattr(config, "AUDIO_OUTPUT_DEVICE", "default") or "default").lower()
+        if preferred in ("default", ""):
+            ep_id, ep_name = _get_windows_default_endpoint()
+            prev_ep = getattr(self, "_last_win_endpoint_id", None)
+            if ep_id is not None and ep_id != prev_ep:
+                self._last_win_endpoint_id = ep_id
+                if prev_ep is not None:
+                    log.info(f"[voice] Авто-переключение аудио-выхода Windows → {ep_name or ep_id}")
+                    _refresh_sounddevice()
+                    self._open_stream(force=True)
+                    return True
+        return False
+
     def _watchdog(self):
         try:
             self._last_cable_retry = time.monotonic()
             self._open_cable_stream()
         except Exception as e:
             log.warning(f"[voice] Кабель Discord: {type(e).__name__}: {e}")
-        time.sleep(3.0)
+        time.sleep(2.0)
         while True:
-            time.sleep(5.0)
+            time.sleep(_WATCHDOG_POLL_SEC)
             try:
-                with self._stream_lock:
-                    alive = self._stream and self._stream.active
-                if not alive:
-                    log.warning("[voice] Стрим упал — переоткрываем")
-                    self._open_stream()
+                switched = self._check_audio_output_switch()
+                if not switched:
+                    with self._stream_lock:
+                        alive = self._stream and self._stream.active
+                    if not alive:
+                        log.warning("[voice] Стрим упал — переоткрываем")
+                        _refresh_sounddevice()
+                        self._open_stream(force=True)
             except Exception:
                 pass
             try:

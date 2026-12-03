@@ -490,3 +490,28 @@ def test_ws_exception_in_command_branch_cancels_prefetch(monkeypatch, live):
     assert released == [True], "предконнект не закрыт"
     assert live.closed == 1 and synth_calls == []
     assert _sent_audio(ws_dev) == []
+
+
+def test_warm_standby_claims_without_extra_connect_and_stops_cleanly(live):
+    """Warm Standby: 1 фоновая сессия отдаётся в Стадию 1 с 0мс handshake и чисто гасится."""
+    packets = []
+
+    async def _go():
+        assert tts.start_warm_standby(ttl=210.0) is True
+        for _ in range(40):
+            if tts.warm_standby_status() == "ready":
+                break
+            await asyncio.sleep(0.02)
+        assert tts.warm_standby_status() == "ready"
+        assert await tts.preconnect() is True
+        assert live.connect_calls == 1, "Warm Standby должен переиспользоваться без лишнего handshake"
+        n = await tts._live_synthesize_preferred(
+            "Тёплая проверка.", "спокойная", _packets(packets), label="стадия 1")
+        await asyncio.sleep(0.02)
+        await tts.stop_warm_standby()
+        assert tts.warm_standby_status() == "off"
+        return n
+
+    n = asyncio.run(_go())
+    assert n == 2 and packets == [b"A", b"B"]
+    assert live.closed >= 1

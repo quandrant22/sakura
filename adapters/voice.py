@@ -248,6 +248,7 @@ async def stream_llm_to_tts(
     stream_done = False
     silent = voice_turns.is_silent()
     text_streamer = _ReplyStreamer(websocket, device_id, gate)
+    send_audio = _make_audio_sender(websocket, device_id)
 
     async def _produce(text: str, q: asyncio.Queue, stage: int) -> None:
         try:
@@ -294,7 +295,7 @@ async def stream_llm_to_tts(
             if stop is not None and stop():
                 return False
             try:
-                await _make_audio_sender(websocket, device_id)(data)
+                await send_audio(data)
             except Exception as e:
                 log.error(f"[voice] отправка пакета: {e}")
                 return True
@@ -399,15 +400,19 @@ async def stream_llm_to_tts(
                     joined = " ".join(pending)
                     if not (_tts.TTS_SHORT_SINGLE and len(joined) <= SINGLE_MAX_CHARS
                             and len(pending) <= SINGLE_MAX_SENTENCES):
+                        min_first = (
+                            0 if MIN_FIRST_CHUNK == 0
+                            else max(MIN_FIRST_CHUNK, 30 if _tts.TTS_SHORT_SINGLE else MIN_FIRST_CHUNK)
+                        )
                         first: list[str] = []
-                        while pending and (not first or len(" ".join(first)) < MIN_FIRST_CHUNK):
+                        while pending and (not first or len(" ".join(first)) < min_first):
                             first.append(pending.pop(0))
                         await _before_stage()
                         _new_stage(" ".join(first))
                         started = True
-                        for s in pending:
-                            _new_stage(s)
-                        pending = []
+                        if pending:
+                            _new_stage(" ".join(pending))
+                            pending = []
                 if stop_after:
                     log.info(f"[voice] предел ответа {max_chars} симв — первое "
                              f"предложение обрезано по слову, стрим остановлен")

@@ -373,6 +373,12 @@ async def ws_handler(websocket):
             set_device_offline(device_id)
             await asyncio.to_thread(ps_offline, device_id)
             log.info(f"Устройство отключено: {device_id}")
+            if not connected_devices:
+                try:
+                    from modules.tts_server import stop_warm_standby
+                    await stop_warm_standby()
+                except Exception:
+                    pass
 
             if is_master_device(device_id) and should_farewell():
                 from config import VOICE_MODEL_CHAIN

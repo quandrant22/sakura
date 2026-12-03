@@ -76,8 +76,8 @@ VOLUME_STEP = int(os.getenv("VOLUME_STEP", "10"))
 PREV_RESTART_THRESHOLD_S = float(os.getenv("PREV_RESTART_THRESHOLD_S", "3.0"))
 PREV_DOUBLE_GAP_MS = int(os.getenv("PREV_DOUBLE_GAP_MS", "250"))
 
-# Предзаполнение плеера, мс звука до старта (45 мс — микро-джиттер буфер)
-PLAYER_PREROLL_MS = int(os.getenv("PLAYER_PREROLL_MS", "45"))
+# Предзаполнение плеера, мс звука до старта (160 мс — jitter pre-buffer для бесшовной речи)
+PLAYER_PREROLL_MS = int(os.getenv("PLAYER_PREROLL_MS", "160"))
 
 # Yandex SpeechKit (TTS) — опционально
 YANDEX_API_KEY   = os.getenv("YANDEX_API_KEY", "")

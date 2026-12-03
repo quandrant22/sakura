@@ -172,6 +172,41 @@ def test_audio_ducking_classification():
     assert res_shell is None
 
 
+def test_player_preroll_and_auto_headphone_switch(monkeypatch):
+    """Jitter pre-buffer >= 140мс и авто-переключение аудио-выхода без сброса PCM-буфера."""
+    import desktop.core.voice as dv
+
+    assert 140 <= config.PLAYER_PREROLL_MS <= 180
+
+    p = dv.Player.__new__(dv.Player)
+    p._rate = 24000
+    p._buf = bytearray(b"\x01\x00" * 500)
+    p._lock = dv.threading.Lock()
+    p._stream = type("FakeStream", (), {"active": True, "stop": lambda s: None, "close": lambda s: None})()
+    p._stream_lock = dv.threading.Lock()
+    p._cable_stream = None
+    p._cable_lock = dv.threading.Lock()
+    p._cable_buf = bytearray()
+    p._last_cable_retry = 0.0
+    p._current_device_id = 1
+    p._last_win_endpoint_id = "{old-speaker}"
+    p._preroll_bytes = int(config.PLAYER_PREROLL_MS * 24000 / 1000) * 2
+    p._reset_response()
+    assert p._preroll_bytes == int(160 * 24000 / 1000) * 2
+
+    refreshed = []
+    reopened = []
+    monkeypatch.setattr(dv, "_get_windows_default_endpoint", lambda: ("{new-headphones}", "Headphones"))
+    monkeypatch.setattr(dv, "_refresh_sounddevice", lambda: refreshed.append(True))
+    monkeypatch.setattr(p, "_open_stream", lambda force=False: reopened.append(force))
+
+    assert p._check_audio_output_switch() is True
+    assert refreshed == [True] and reopened == [True]
+    assert p._last_win_endpoint_id == "{new-headphones}"
+    assert len(p._buf) == 1000  # PCM-очередь не сбрасывается при переключении наушников
+    assert p._check_audio_output_switch() is False
+
+
 # ── 5. Тесты тонов и вокальных режимов в tts_server ─────────────────
 
 def test_tts_expanded_tones():

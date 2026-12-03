@@ -363,7 +363,7 @@ class Agent:
 
         media = getattr(self, "media", None)
         window = (media.active_window_hint() if media is not None else None) or get_active_window()
-        track = self._current_track
+        track = getattr(self, "_current_track", {})
         builtin = media.current_track() if media is not None else None
         if builtin:
             track = builtin

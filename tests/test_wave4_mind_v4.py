@@ -190,7 +190,7 @@ def test_ask_gemini_voice_adaptive_thinking(monkeypatch):
 
     _run(llm.ask_gemini_voice("Объясни подробно как работает сортировка слиянием?", websocket=object()))
     assert seen[-1]["thinking_level"] == "medium"
-    assert seen[-1]["max_tokens"] >= 400
+    assert seen[-1]["max_tokens"] >= 1536
 
     _run(llm.ask_gemini_voice("привет", websocket=object()))
     assert seen[-1]["thinking_level"] == "minimal"

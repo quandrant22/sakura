@@ -104,6 +104,13 @@ async def handle_register(websocket, data, ctx) -> None:
     )
     log.info(f"Устройство подключено: {device_id}")
 
+    if is_master_device(device_id):
+        try:
+            from modules.tts_server import start_warm_standby
+            start_warm_standby()
+        except Exception:
+            pass
+
     if is_master_device(device_id) and should_greet_device(device_id):
         greeting = await ask_gemini(
             get_greeting_prompt(), save_history=False, chain=VOICE_MODEL_CHAIN,

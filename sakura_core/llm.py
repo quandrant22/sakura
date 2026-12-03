@@ -2230,8 +2230,8 @@ async def ask_gemini_voice(
         _im_voice = False
     _voice_complex = (not _im_voice) and is_complex_or_knowledge_query(user_message)
     _voice_think = "medium" if _voice_complex else "minimal"
-    if _voice_complex and not config.VOICE_MAX_TOKENS_OVERRIDE:
-        max_tok = max(max_tok, 400)
+    if _voice_think != "minimal" and not config.VOICE_MAX_TOKENS_OVERRIDE:
+        max_tok = max(max_tok, 1536)
     log.info(f"[voice] len={length} → hint={'да' if len_hint else 'нет'}, max_tokens={max_tok}, think={_voice_think}")
     _t_now = __import__("time").monotonic()
     _from_recv = (f" (+{_t_now-received_at:.2f}с от приёма)"
