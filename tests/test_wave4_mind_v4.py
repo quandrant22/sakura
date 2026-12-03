@@ -776,3 +776,110 @@ def test_media_photo_intimate_mode_gemma_and_stealth_delete(monkeypatch):
     assert 556 in im.pop_tg_messages(777)
 
 
+def test_intimate_tpm_diet_drops_memory_graph_rules_and_caps_dialogue_14(monkeypatch):
+    # 1. Окно RAM-диалога 18+ ограничено 14 репликами (7 пар)
+    assert im.DIALOGUE_LIMIT == 14
+    im.mark("режим 18+", "tg_private")
+    for i in range(12):
+        im.remember_turn("tg_private", f"u{i}", f"m{i}")
+    dlg = im.dialogue("tg_private")
+    assert len(dlg) == 14
+    assert dlg[0] == ("user", "u5") and dlg[-1] == ("model", "m11")
+
+    # 2. _build_system при intimate не вызывает db memory / graph / rules
+    called = []
+    monkeypatch.setattr("memory.db.get_memory_context", lambda q="": called.append("memory") or "MEM")
+    monkeypatch.setattr("modules.graph.get_graph_context", lambda q="": called.append("graph") or "GRAPH")
+    monkeypatch.setattr("modules.rules.get_rules_context", lambda: called.append("rules") or "RULES")
+    out = _run(P._build_system(query="помнишь что я люблю?", channel="tg_private"))
+    assert called == []
+    assert "MEM" not in out and "GRAPH" not in out and "RULES" not in out
+
+
+def test_tts_gemini4_live_cascade_fallback_and_dedicated_api_key(monkeypatch):
+    from modules import tts_server as tts
+
+    assert tts.TTS_MODEL == "gemini-4-live"
+    assert tts.TTS_FALLBACK_MODELS == ("gemini-3.8-live", "gemini-2.5-flash-native-audio-latest")
+
+    # 1. Каскадный откат моделей: 4-live -> 3.8-live -> 2.5-native
+    monkeypatch.setattr(tts, "_primary_down_until", 0.0)
+    tried_models = []
+
+    class _CM:
+        def __init__(self, m):
+            self.m = m
+
+        async def __aenter__(self):
+            tried_models.append(self.m)
+            if self.m in ("gemini-4-live", "gemini-3.8-live"):
+                raise RuntimeError("connect failed")
+            return f"sess:{self.m}"
+
+        async def __aexit__(self, *a):
+            return False
+
+    fake_client = SimpleNamespace(aio=SimpleNamespace(live=SimpleNamespace(connect=lambda model, config: _CM(model))))
+
+    async def _run_open():
+        async with tts._open_session(fake_client) as (sess, m):
+            return sess, m
+
+    assert _run(_run_open()) == ("sess:gemini-2.5-flash-native-audio-latest", "gemini-2.5-flash-native-audio-latest")
+    assert tried_models == ["gemini-4-live", "gemini-3.8-live", "gemini-2.5-flash-native-audio-latest"]
+
+    # 2. Приоритет TTS_API_KEY + откат на get_active_key() при ошибке
+    monkeypatch.setattr(tts, "_primary_down_until", 0.0)
+    monkeypatch.setattr(tts, "TTS_MODEL", "gemini-4-live")
+    monkeypatch.setenv("TTS_API_KEY", "free-tts-key")
+    monkeypatch.setattr(tts, "get_active_key", lambda: "tier1-key")
+    used_marks = []
+    monkeypatch.setattr(tts, "mark_key_used", lambda k: used_marks.append(k))
+    monkeypatch.setattr(tts, "_drop_client", lambda k=None: None)
+
+    assert tts._get_tts_key() == "free-tts-key"
+    assert tts._tts_keys_to_try() == ["free-tts-key", "tier1-key"]
+
+    clients_requested = []
+
+    class _OkSession:
+        async def send_client_content(self, **kw):
+            pass
+
+        async def receive(self):
+            yield SimpleNamespace(data=b"\x01\x02", server_content=SimpleNamespace(turn_complete=True))
+
+    class _SessionCM:
+        def __init__(self, fail_connect):
+            self.fail = fail_connect
+
+        async def __aenter__(self):
+            if self.fail:
+                raise RuntimeError("tts_api_key quota exceeded")
+            return _OkSession()
+
+        async def __aexit__(self, *a):
+            return False
+
+    async def fake_get_client(api_key=None):
+        eff = api_key or tts._get_tts_key()
+        clients_requested.append(eff)
+        fail = (eff == "free-tts-key" and clients_requested.count("free-tts-key") >= 2)
+        return SimpleNamespace(aio=SimpleNamespace(live=SimpleNamespace(
+            connect=lambda model, config: _SessionCM(fail)
+        )))
+
+    monkeypatch.setattr(tts, "_get_client", fake_get_client)
+
+    # 2a. Успех на бесплатном ключе: Tier 1 mark_key_used НЕ вызывается
+    pkts1 = _run(tts._synthesize("Привет"))
+    assert pkts1 == [b"\x01\x02"]
+    assert used_marks == []
+
+    # 2b. Сбой на бесплатном ключе -> автоматический откат на tier1-key + mark_key_used('tier1-key')
+    pkts2 = _run(tts._synthesize("Привет снова"))
+    assert pkts2 == [b"\x01\x02"]
+    assert used_marks == ["tier1-key"]
+
+
+

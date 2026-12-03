@@ -400,8 +400,12 @@ async def _build_system(
     # Лёгкий голосовой профиль: выброшенные блоки не собираются вовсе.
     drop = frozenset()
     if persona_mode == "intimate":
-        # В 18+ не тратим контекст на рабочие/инструментальные блоки
-        drop = frozenset({"caps", "tasks", "summary", "coding", "apps", "fortune", "ctx_block"})
+        # В 18+ не тратим контекст на рабочие/инструментальные и тяжёлые общие блоки
+        # (экономия против потолка 16K TPM на gemma-4-31b-it).
+        drop = frozenset({
+            "caps", "tasks", "summary", "coding", "apps", "fortune",
+            "ctx_block", "memory", "graph", "rules",
+        })
     elif profile == "light":
         on_demand = light_blocks_for(query)
         drop = VOICE_LIGHT_DROP - on_demand

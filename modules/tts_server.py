@@ -30,14 +30,22 @@ from sakura_core import voice_turns
 
 log = logging.getLogger(__name__)
 
-# ── Модель, стиль и тон озвучки (этап 3, выбор владельца: L4) ─────────
-# Модель — gemini-3.8-live: в A/B (этап 1Б, 15 фраз × 8 вариантов) только
-# она прочитала всё дословно и дала первый звук ~0.7с. Откат — одной
-# настройкой: TTS_MODEL=gemini-2.5-flash-native-audio-latest. Не поднялась
-# модель (ошибка коннекта) — WARNING и временный откат на TTS_FALLBACK_MODEL.
-TTS_MODEL          = os.getenv("TTS_MODEL", "gemini-3.8-live").strip()
-TTS_FALLBACK_MODEL = os.getenv("TTS_FALLBACK_MODEL",
-                               "gemini-2.5-flash-native-audio-latest").strip()
+# ── Модель, стиль и тон озвучки ──────────────────────────────────────
+# По умолчанию — gemini-4-live; при ошибке коннекта каскадный откат на
+# gemini-3.8-live → gemini-2.5-flash-native-audio-latest.
+TTS_MODEL          = os.getenv("TTS_MODEL", "gemini-4-live").strip()
+TTS_FALLBACK_MODELS = tuple(dict.fromkeys(
+    m.strip()
+    for m in os.getenv(
+        "TTS_FALLBACK_MODELS",
+        "gemini-3.8-live,gemini-2.5-flash-native-audio-latest",
+    ).split(",")
+    if m.strip()
+))
+TTS_FALLBACK_MODEL = os.getenv(
+    "TTS_FALLBACK_MODEL",
+    TTS_FALLBACK_MODELS[0] if TTS_FALLBACK_MODELS else "gemini-3.8-live",
+).strip()
 TTS_FALLBACK_HOLD_S = 600.0   # сколько держать откат, прежде чем снова пробовать
 # Голос задаётся через .env (TTS_VOICE) — смена без правки кода.
 # Список из 30 предустановленных голосов см. в .env.example;
@@ -183,8 +191,39 @@ def _live_timeout(text: str) -> int:
     return min(60, 25 + len(text) // 50)
 
 
+def _dedicated_tts_key() -> str:
+    return os.getenv("TTS_API_KEY", "").strip()
+
+
+def _tts_keys_to_try() -> list[str]:
+    """Ключи для TTS Live API: сначала бесплатный TTS_API_KEY, в откате — Tier-1 get_active_key()."""
+    keys: list[str] = []
+    dedicated = _dedicated_tts_key()
+    if dedicated:
+        keys.append(dedicated)
+    shared = get_active_key()
+    if shared and shared not in keys:
+        keys.append(shared)
+    return keys
+
+
+def _get_tts_key() -> str | None:
+    keys = _tts_keys_to_try()
+    return keys[0] if keys else None
+
+
+def _mark_tts_key_used(key: str | None) -> None:
+    """Отмечает расход только общего Tier-1 ключа (выделенный TTS_API_KEY его не расходует)."""
+    if not key:
+        return
+    dedicated = _dedicated_tts_key()
+    if dedicated and key == dedicated:
+        return
+    mark_key_used(key)
+
+
 async def _get_client(api_key: str | None = None):
-    key = api_key or get_active_key()
+    key = api_key or _get_tts_key()
     if not key:
         return None
     from sakura_core.llm import get_client
@@ -403,6 +442,16 @@ def _active_model() -> str:
     return TTS_MODEL
 
 
+def _fallback_chain(primary: str) -> tuple[str, ...]:
+    """Модели отката после отказа primary (учитывает TTS_FALLBACK_MODEL и TTS_FALLBACK_MODELS)."""
+    candidates = [TTS_FALLBACK_MODEL, *TTS_FALLBACK_MODELS]
+    out: list[str] = []
+    for m in candidates:
+        if m and m != primary and m not in out:
+            out.append(m)
+    return tuple(out)
+
+
 @contextlib.asynccontextmanager
 async def _open_session(client, voice: str | None = None, tone: str | None = None,
                         performance_mode: str = "speech",
@@ -410,29 +459,43 @@ async def _open_session(client, voice: str | None = None, tone: str | None = Non
     """Открыть Live-сессию активной модели → (session, model).
 
     Основная модель не поднялась (ошибка handshake/setup) — WARNING и
-    откат на TTS_FALLBACK_MODEL на TTS_FALLBACK_HOLD_S; ошибки ПОСЛЕ
-    открытия сессии откат не включают."""
+    каскадный откат на TTS_FALLBACK_MODEL / TTS_FALLBACK_MODELS на TTS_FALLBACK_HOLD_S;
+    ошибки ПОСЛЕ открытия сессии откат не включают."""
     global _primary_down_until
-    model = _active_model()
+    primary = _active_model()
+    fallbacks = _fallback_chain(primary)
+    models_to_try = (primary, *fallbacks)
+    last_exc = None
+    session = None
+    chosen_model = primary
     stack = contextlib.AsyncExitStack()
-    try:
-        cm = client.aio.live.connect(model=model, config=_live_config(model, voice, tone, performance_mode=performance_mode))
-        enter = stack.enter_async_context(cm)
-        session = await (asyncio.wait_for(enter, connect_timeout) if connect_timeout else enter)
-    except Exception as e:
-        await stack.aclose()
-        if model == TTS_FALLBACK_MODEL or isinstance(e, asyncio.TimeoutError):
-            raise
-        _primary_down_until = time.monotonic() + TTS_FALLBACK_HOLD_S
-        log.warning(f"[TTS] модель {model} не поднялась ({type(e).__name__}: {e}) — "
-                    f"откат на {TTS_FALLBACK_MODEL} на {TTS_FALLBACK_HOLD_S:.0f}с")
-        model = TTS_FALLBACK_MODEL
-        stack = contextlib.AsyncExitStack()
-        cm = client.aio.live.connect(model=model, config=_live_config(model, voice, tone, performance_mode=performance_mode))
-        enter = stack.enter_async_context(cm)
-        session = await (asyncio.wait_for(enter, connect_timeout) if connect_timeout else enter)
+
+    for idx, model in enumerate(models_to_try):
+        try:
+            stack = contextlib.AsyncExitStack()
+            cm = client.aio.live.connect(
+                model=model,
+                config=_live_config(model, voice, tone, performance_mode=performance_mode),
+            )
+            enter = stack.enter_async_context(cm)
+            session = await (asyncio.wait_for(enter, connect_timeout) if connect_timeout else enter)
+            chosen_model = model
+            break
+        except Exception as e:
+            await stack.aclose()
+            last_exc = e
+            has_next = idx + 1 < len(models_to_try)
+            if isinstance(e, asyncio.TimeoutError) or not has_next:
+                raise
+            _primary_down_until = time.monotonic() + TTS_FALLBACK_HOLD_S
+            log.warning(
+                f"[TTS] модель {model} не поднялась ({type(e).__name__}: {e}) — "
+                f"откат на {models_to_try[idx + 1]} на {TTS_FALLBACK_HOLD_S:.0f}с"
+            )
+    if session is None:
+        raise last_exc  # type: ignore[misc]
     async with stack:
-        yield session, model
+        yield session, chosen_model
 
 # ── Предконнект Live-сессии (п.3 perf/voice-latency) ──────────────────
 # Между получением голосовой команды и первым токеном LLM есть окно
@@ -498,7 +561,7 @@ async def preconnect(ttl: float = PRECONNECT_TTL) -> bool:
     global _preconnect_task, _preconnect_ready, _preconnect_release
     if voice_turns.is_silent():
         return False        # speak:false — Live-сессия не нужна
-    if not get_active_key():
+    if not _get_tts_key():
         return False
     async with _preconnect_lock:
         if _preconnect_task is not None and not _preconnect_task.done():
@@ -522,24 +585,38 @@ async def _preconnect_holder(ready, release, ttl: float) -> None:
     s0 = time.monotonic()
     try:
         async with _sem:
-            client = await _get_client()
-            if client is None:
+            keys = _tts_keys_to_try()
+            if not keys:
                 raise RuntimeError("нет клиента TTS (пустой ключ)")
-            key = get_active_key()
-            # Под таймаутом только handshake (как в _live_synthesize):
-            # зависший коннект не должен держать слот семафора.
-            async with _open_session(client, connect_timeout=PRECONNECT_TIMEOUT) as (session, model):
-                log.info(f"[TTS] предконнект: готов за {time.monotonic()-s0:.1f}с ({model})")
-                if ready.done():
-                    return  # потребителя уже нет — сессия не нужна
-                ready.set_result(_Preconnected(
-                    session, key, release, asyncio.current_task(), model))
+            last_err: Exception | None = None
+            for idx, key in enumerate(keys):
                 try:
-                    await asyncio.wait_for(release.wait(), ttl)
-                except asyncio.TimeoutError:
-                    log.info(f"[TTS] предконнект: не востребован "
-                             f"за {ttl:.0f}с — закрываю")
-                    _clear_if_current(ready)  # следующий preconnect откроет своё
+                    client = await (_get_client() if idx == 0 else _get_client(key))
+                    if client is None:
+                        raise RuntimeError("нет клиента TTS (пустой ключ)")
+                    async with _open_session(client, connect_timeout=PRECONNECT_TIMEOUT) as (session, model):
+                        log.info(f"[TTS] предконнект: готов за {time.monotonic()-s0:.1f}с ({model})")
+                        if ready.done():
+                            return  # потребителя уже нет — сессия не нужна
+                        ready.set_result(_Preconnected(
+                            session, key, release, asyncio.current_task(), model))
+                        try:
+                            await asyncio.wait_for(release.wait(), ttl)
+                        except asyncio.TimeoutError:
+                            log.info(f"[TTS] предконнект: не востребован "
+                                     f"за {ttl:.0f}с — закрываю")
+                            _clear_if_current(ready)
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    _drop_client(key)
+                    last_err = err
+                    if idx + 1 < len(keys):
+                        log.warning(f"[TTS] предконнект на выделенном ключе не удался ({type(err).__name__}) — откат на общий ключ")
+                        continue
+            if last_err is not None:
+                raise last_err
     except asyncio.CancelledError:
         if not ready.done():
             ready.set_result(None)
@@ -586,88 +663,102 @@ async def _synthesize(text: str, emotion: str = "спокойная", voice: str
     voice — имя предустановленного голоса Live API (None → TTS_VOICE);
     используется tools/voice_test.py для прослушивания кандидатов.
     """
-    key = get_active_key()
-    if not key:
+    keys = _tts_keys_to_try()
+    if not keys:
         return []
+    tone, clean_text = _stage_tone(text)
     async with _sem:
-        t0      = time.monotonic()
-        packets = []
-        try:
-            client = await _get_client()
-            tone, text = _stage_tone(text)
-            async with _open_session(client, voice, tone) as (session, model):
-                await session.send_client_content(
-                    turns=types.Content(role="user", parts=[types.Part(text=_user_text(text, model, tone))]),
-                    turn_complete=True,
-                )
-                async with asyncio.timeout(SESSION_TIMEOUT):
-                    async for response in session.receive():
-                        if response.data:
-                            packets.append(response.data)
-                        if (response.server_content
-                                and response.server_content.turn_complete):
-                            break
-            mark_key_used(key)
-            log.info(f"[TTS] синтез (буфер) за {time.monotonic()-t0:.1f}с | {len(packets)} пакетов")
-            return packets
-        except Exception as e:
-            log.error(f"[TTS] Ошибка синтеза: {e}")
-            _drop_client(key)
-            return []
+        t0 = time.monotonic()
+        for idx, key in enumerate(keys):
+            packets: list[bytes] = []
+            try:
+                client = await (_get_client() if idx == 0 else _get_client(key))
+                if client is None:
+                    continue
+                async with _open_session(client, voice, tone) as (session, model):
+                    await session.send_client_content(
+                        turns=types.Content(role="user", parts=[types.Part(text=_user_text(clean_text, model, tone))]),
+                        turn_complete=True,
+                    )
+                    async with asyncio.timeout(SESSION_TIMEOUT):
+                        async for response in session.receive():
+                            if response.data:
+                                packets.append(response.data)
+                            if (response.server_content
+                                    and response.server_content.turn_complete):
+                                break
+                _mark_tts_key_used(key)
+                log.info(f"[TTS] синтез (буфер) за {time.monotonic()-t0:.1f}с | {len(packets)} пакетов")
+                return packets
+            except Exception as e:
+                _drop_client(key)
+                if idx + 1 < len(keys):
+                    log.warning(f"[TTS] синтез на выделенном ключе не удался ({e}) — откат на общий ключ")
+                    continue
+                log.error(f"[TTS] Ошибка синтеза: {e}")
+                return []
+    return []
 
 
 async def _synthesize_stream(text: str, websocket, device_id: str, t0: float, emotion: str = "спокойная") -> bool:
     """
     Синтезирует чанк и отправляет агенту.
     """
-    key = get_active_key()
-    if not key:
+    keys = _tts_keys_to_try()
+    if not keys:
         return False
 
+    tone, clean_text = _stage_tone(text)
     async with _sem:
-        s0    = time.monotonic()
-        sent  = 0
-        first = True
-        try:
-            client = await _get_client()
-            tone, text = _stage_tone(text)
-            async with _open_session(client, tone=tone) as (session, model):
-                await session.send_client_content(
-                    turns=types.Content(
-                        role="user",
-                        parts=[types.Part(text=_user_text(text, model, tone))]
-                    ),
-                    turn_complete=True,
-                )
-                async with asyncio.timeout(SESSION_TIMEOUT):
-                    async for response in session.receive():
-                        if response.data:
-                            if first:
-                                log.info(f"[TTS] первый звук за {time.monotonic()-t0:.1f}с")
-                                first = False
-                            if voice_turns.is_cancelled():
-                                return sent > 0
-                            try:
-                                await websocket.send(json.dumps(voice_turns.tag({
-                                    "type":        "tts_chunk",
-                                    "device_id":   device_id,
-                                    "audio":       base64.b64encode(response.data).decode(),
-                                    "sample_rate": TTS_SAMPLE_RATE,
-                                })))
-                                sent += 1
-                            except Exception as e:
-                                log.error(f"[TTS] Отправка: {e}")
-                                return sent > 0
-                        if (response.server_content
-                                and response.server_content.turn_complete):
-                            break
-            mark_key_used(key)
-            log.info(f"[TTS] синтез+отправка за {time.monotonic()-s0:.1f}с | {sent} пакетов")
-            return sent > 0
-        except Exception as e:
-            log.error(f"[TTS] Ошибка синтеза: {e!r}")
-            _drop_client(key)
-            return sent > 0
+        s0 = time.monotonic()
+        for idx, key in enumerate(keys):
+            sent = 0
+            first = True
+            try:
+                client = await (_get_client() if idx == 0 else _get_client(key))
+                if client is None:
+                    continue
+                async with _open_session(client, tone=tone) as (session, model):
+                    await session.send_client_content(
+                        turns=types.Content(
+                            role="user",
+                            parts=[types.Part(text=_user_text(clean_text, model, tone))]
+                        ),
+                        turn_complete=True,
+                    )
+                    async with asyncio.timeout(SESSION_TIMEOUT):
+                        async for response in session.receive():
+                            if response.data:
+                                if first:
+                                    log.info(f"[TTS] первый звук за {time.monotonic()-t0:.1f}с")
+                                    first = False
+                                if voice_turns.is_cancelled():
+                                    return sent > 0
+                                try:
+                                    await websocket.send(json.dumps(voice_turns.tag({
+                                        "type":        "tts_chunk",
+                                        "device_id":   device_id,
+                                        "audio":       base64.b64encode(response.data).decode(),
+                                        "sample_rate": TTS_SAMPLE_RATE,
+                                    })))
+                                    sent += 1
+                                except Exception as e:
+                                    log.error(f"[TTS] Отправка: {e}")
+                                    return sent > 0
+                            if (response.server_content
+                                    and response.server_content.turn_complete):
+                                break
+                _mark_tts_key_used(key)
+                log.info(f"[TTS] синтез+отправка за {time.monotonic()-s0:.1f}с | {sent} пакетов")
+                return sent > 0
+            except Exception as e:
+                _drop_client(key)
+                if not sent and idx + 1 < len(keys):
+                    log.warning(f"[TTS] стрим на выделенном ключе не удался ({e!r}) — откат на общий ключ")
+                    continue
+                log.error(f"[TTS] Ошибка синтеза: {e!r}")
+                return sent > 0
+    return False
 
 
 def _make_audio_sender(websocket, device_id: str):
@@ -747,33 +838,40 @@ async def _live_synthesize(text: str, emotion: str, on_packet,
     Возвращает число пакетов. Ошибки глотает (лог + сброс клиента);
     strict=True — после лога пробрасывает (кэшу нельзя брать обрывок).
     label — метка в логах для двухстадийного пути («стадия 1»/«стадия 2»)."""
-    key = get_active_key()
-    if not key:
+    keys = _tts_keys_to_try()
+    if not keys:
         return 0
-    sent = 0
     tag = f"[TTS] {label}: " if label else "[TTS] "
+    mode_tag, clean_mode_text = strip_performance_mode(text)
+    mode = mode_tag if mode_tag != "speech" else (performance_mode or "speech")
+    tone, clean_text = _stage_tone(clean_mode_text)
+    timeout = 60 if mode in ("sing", "rap") else _live_timeout(clean_text)
     async with _sem:
         s0 = time.monotonic()
-        try:
-            client = await _get_client()
-            mode_tag, clean_mode_text = strip_performance_mode(text)
-            mode = mode_tag if mode_tag != "speech" else (performance_mode or "speech")
-            tone, clean_text = _stage_tone(clean_mode_text)
-            timeout = 60 if mode in ("sing", "rap") else _live_timeout(clean_text)
-            async with asyncio.timeout(timeout):
-                async with _open_session(client, tone=tone, performance_mode=mode) as (session, model):
-                    log.info(f"{tag}коннект за {time.monotonic()-s0:.1f}с | таймаут: {timeout}с | mode={mode} tone={tone}")
-                    sent = await _pump_session(session, clean_text, emotion, on_packet,
-                                               model=model, tone=tone, performance_mode=mode)
-            mark_key_used(key)
-            log.info(f"{tag}синтез за {time.monotonic()-s0:.1f}с | {sent} пакетов")
-            return sent
-        except Exception as e:
-            log.error(f"{tag}Ошибка синтеза: {e!r}")
-            _drop_client(key)
-            if strict:
-                raise
-            return sent
+        for idx, key in enumerate(keys):
+            sent = 0
+            try:
+                client = await (_get_client() if idx == 0 else _get_client(key))
+                if client is None:
+                    raise RuntimeError("нет клиента TTS")
+                async with asyncio.timeout(timeout):
+                    async with _open_session(client, tone=tone, performance_mode=mode) as (session, model):
+                        log.info(f"{tag}коннект за {time.monotonic()-s0:.1f}с | таймаут: {timeout}с | mode={mode} tone={tone}")
+                        sent = await _pump_session(session, clean_text, emotion, on_packet,
+                                                   model=model, tone=tone, performance_mode=mode)
+                _mark_tts_key_used(key)
+                log.info(f"{tag}синтез за {time.monotonic()-s0:.1f}с | {sent} пакетов")
+                return sent
+            except Exception as e:
+                _drop_client(key)
+                if not sent and idx + 1 < len(keys):
+                    log.warning(f"{tag}ошибка синтеза на выделенном ключе ({e!r}) — откат на общий ключ")
+                    continue
+                log.error(f"{tag}Ошибка синтеза: {e!r}")
+                if strict:
+                    raise
+                return sent
+    return 0
 
 
 async def _live_synthesize_preferred(text: str, emotion: str, on_packet,
@@ -820,7 +918,7 @@ async def _live_synthesize_preferred(text: str, emotion: str, on_packet,
         async with asyncio.timeout(_live_timeout(text)):
             await _pump_session(p.session, text, emotion, _counted, model=p.model)
         if p.key:
-            mark_key_used(p.key)
+            _mark_tts_key_used(p.key)
         log.info(f"{tag}синтез за {time.monotonic()-s0:.1f}с | {sent} пакетов "
                  f"(без коннекта)")
     except Exception as e:

@@ -58,7 +58,7 @@ _was_active_since_reflection: bool = False
 # в историю на диске реплики 18+ не пишутся (I3), но без этого буфера модель
 # видела бы на каждом ходу лишь реплики ДО режима и «забывала» сказанное
 # секунду назад. Чистится при выходе из режима и при перезапуске.
-DIALOGUE_LIMIT = 40
+DIALOGUE_LIMIT = 14
 _dialogue: dict[str, list[tuple[str, str]]] = {}
 
 # channel -> последний ответ Сакуры в 18+ (для бесшовного «Дальше» / «продолжай»)
@@ -275,11 +275,11 @@ def remember_turn(channel: str | None, user_text: str, reply: str) -> None:
 
 
 def dialogue(channel: str | None) -> list[tuple[str, str]]:
-    """Ход разговора внутри режима — только пока режим активен в канале."""
+    """Ход разговора внутри режима (до DIALOGUE_LIMIT=14 последних реплик)."""
     ch = _normalize_channel(channel)
     if not ch or not is_active(ch):
         return []
-    return list(_dialogue.get(ch, ()))
+    return list(_dialogue.get(ch, ()))[-DIALOGUE_LIMIT:]
 
 
 def mark(text: str, channel: str) -> None:
