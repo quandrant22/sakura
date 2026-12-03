@@ -16,6 +16,7 @@ import {
 import { useChatStore } from '../stores/useChatStore';
 import { useConnectionStore } from '../stores/useConnectionStore';
 import { usePhoneSettingsStore } from '../stores/usePhoneSettingsStore';
+import { resetWatchGestureListening } from '../services/watchBridge';
 import { useVoiceRecorder } from './useVoiceRecorder';
 import { useWakeControlStore } from './useWakeControlStore';
 
@@ -38,14 +39,25 @@ export function useWakeWordRunner() {
   useEffect(() => {
     if (gestureWakeSeq <= handledGestureSeqRef.current) return;
     handledGestureSeqRef.current = gestureWakeSeq;
-    if (linkState !== 'connected' || micBusy) return;
+    if (linkState !== 'connected' || micBusy) {
+      if (!micBusy) {
+        resetWatchGestureListening();
+      }
+      return;
+    }
     if (hapticsEnabled) {
       try {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } catch {}
     }
-    void stopWakeWord().finally(() => {
-      void recordFnRef.current();
+    void stopWakeWord().finally(async () => {
+      try {
+        await recordFnRef.current();
+      } finally {
+        if (!useWakeControlStore.getState().micBusy) {
+          resetWatchGestureListening();
+        }
+      }
     });
   }, [gestureWakeSeq, hapticsEnabled, linkState, micBusy]);
 

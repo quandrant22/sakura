@@ -26,7 +26,6 @@ import org.vosk.Recognizer
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
-import com.google.android.gms.tasks.Tasks
 
 private const val EVENT_WAKE = "onWakeWord"
 private const val EVENT_STATE = "onWakeState"
@@ -101,16 +100,24 @@ class SakuraWakeModule : Module() {
     }
 
     AsyncFunction("sendWatchTelemetry") { json: String ->
-      Tasks.await(SakuraWatchBridge.sendTelemetry(ctx, json))
-      true
+      SakuraWatchBridge.sendTelemetry(ctx, json)
     }
 
     AsyncFunction("sendWatchReply") { text: String ->
-      SakuraWatchBridge.sendReply(ctx, text)
+      SakuraWatchBridge.sendReply(text)
+    }
+
+    Function("isWatchBluetoothConnected") {
+      SakuraLinkServer.isWatchConnected
+    }
+
+    Function("isHeadphonesConnected") {
+      SakuraLinkServer.isHeadphonesConnected(ctx)
     }
 
     Function("startBackgroundService") {
       SakuraClanService.start(ctx)
+      SakuraLinkServer.start(ctx)
       true
     }
 

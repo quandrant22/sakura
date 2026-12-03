@@ -1,16 +1,19 @@
 import * as Battery from 'expo-battery';
-import { AppState, Platform } from 'react-native';
+import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { sakuraClient } from '../api/client';
+import type { UserContextEnvelope } from '../api/types';
 import { useWakeControlStore } from '../hooks/useWakeControlStore';
 import { useConnectionStore } from '../stores/useConnectionStore';
 import { useDevicesStore } from '../stores/useDevicesStore';
-import { usePhoneSettingsStore } from '../stores/usePhoneSettingsStore';
+import { usePhoneSettingsStore, type WatchGestureTarget } from '../stores/usePhoneSettingsStore';
 import {
   addNfcTapListener,
   addWatchRequestListener,
   addWatchTelemetryListener,
   disableSakuraNfcReader,
   enableSakuraNfcReader,
+  isHeadphonesConnected,
+  isWatchBluetoothConnected,
   sendWatchReply,
   sendWatchTelemetry,
   startWatchBackgroundService,
@@ -22,6 +25,7 @@ let started = false;
 let interval: ReturnType<typeof setInterval> | null = null;
 let unsubscribeRequest: { remove: () => void } | null = null;
 let unsubscribeChat: (() => void) | null = null;
+let unsubscribeReply: (() => void) | null = null;
 let unsubscribeTelemetry: { remove: () => void } | null = null;
 let unsubscribeNfc: { remove: () => void } | null = null;
 let unsubscribeAppState: { remove: () => void } | null = null;
@@ -34,6 +38,18 @@ let unsubscribeBatteryState: { remove: () => void } | null = null;
 let coreState = 'idle';
 let lastJson = '';
 let pendingJson = '';
+
+async function ensureBluetoothConnectPermission(): Promise<void> {
+  if (Platform.OS !== 'android' || Number(Platform.Version) < 31) return;
+  try {
+    const perm = PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT;
+    if (!perm) return;
+    const has = await PermissionsAndroid.check(perm);
+    if (!has) {
+      await PermissionsAndroid.request(perm);
+    }
+  } catch {}
+}
 
 function statusText(state: string, vpsOnline: boolean) {
   switch (state) {
@@ -73,6 +89,7 @@ function resolveGestureDesktopTarget(
 
 async function snapshot() {
   const devices = useDevicesStore.getState().devices;
+  const settings = usePhoneSettingsStore.getState();
   const pc = pickPrimaryPc(devices);
   const mostech = devices.find((item) => item.id === 'mostech');
   const laptop = devices.find((item) => item.id === 'laptop');
@@ -82,10 +99,17 @@ async function snapshot() {
   const phoneTelemetry = await getDeviceTelemetry();
   const vpsOnline = link.state === 'connected';
   const vpsPing = vpsOnline ? sakuraClient.getLatencyMs() : null;
+  const headphones = isHeadphonesConnected();
+  const pcPresence = pc?.stats?.presence || (pc?.online ? 'AT_DESK' : 'AWAY');
 
   return {
     a34: 'ON',
     a34Battery: phoneTelemetry.battery ?? phone?.stats?.battery ?? null,
+    headphonesConnected: headphones,
+    watchBtConnected: isWatchBluetoothConnected(),
+    watchGestureEnabled: settings.watch_gesture_enabled,
+    wakeWordEnabled: settings.wake_word_enabled,
+    micRoutingMode: settings.mic_routing_mode,
     state: coreState,
     statusText: statusText(coreState, vpsOnline),
     link: link.state,
@@ -107,10 +131,30 @@ async function snapshot() {
           temp: pc.stats?.temperature ?? null,
           networkRx: pc.stats?.network_rx ?? null,
           networkTx: pc.stats?.network_tx ?? null,
+          presence: pcPresence,
+          idleSeconds: pc.stats?.idle_seconds ?? null,
+          activeWindow: pc.stats?.active_window ?? '',
+          mediaPlaying: Boolean(pc.stats?.media_playing),
         }
-      : { id: 'pc', online: false, cpu: null, ram: null, gpu: null, gpuTemp: null, temp: null },
+      : {
+          id: 'pc',
+          online: false,
+          cpu: null,
+          ram: null,
+          gpu: null,
+          gpuTemp: null,
+          temp: null,
+          presence: 'AWAY',
+          idleSeconds: null,
+          activeWindow: '',
+          mediaPlaying: false,
+        },
     pcCpu: pc?.stats?.cpu ?? null,
     pcTemp: pc?.stats?.temperature ?? null,
+    pcPresence,
+    pcIdleSeconds: pc?.stats?.idle_seconds ?? null,
+    pcActiveWindow: pc?.stats?.active_window ?? '',
+    pcMediaPlaying: Boolean(pc?.stats?.media_playing),
     mostech: mostech
       ? {
           online: mostech.online,
@@ -137,11 +181,13 @@ async function snapshot() {
       ? {
           battery: phoneTelemetry.battery ?? phone.stats?.battery ?? null,
           charging: phoneTelemetry.charging ?? phone.stats?.charging ?? null,
+          headphonesConnected: headphones,
           link: 'online',
         }
       : {
           battery: phoneTelemetry.battery ?? null,
           charging: phoneTelemetry.charging ?? null,
+          headphonesConnected: headphones,
           link: 'online',
         },
     watch: watch
@@ -161,18 +207,8 @@ async function push(force = false) {
     json = JSON.stringify(data);
     if (json === pendingJson || (!force && json === lastJson)) return;
     pendingJson = json;
-    const sent = await sendWatchTelemetry(data);
-    if (!sent) {
-      console.warn('[SakuraWatch] Native telemetry bridge is unavailable');
-      return;
-    }
+    await sendWatchTelemetry(data);
     lastJson = json;
-    console.info('[SakuraWatch] Clan telemetry published', {
-      a34: data.a34,
-      vps: data.vps,
-      pc: data.pc.online ? 'ON' : 'OFF',
-      mostech: data.mostech.online ? 'ON' : 'OFF',
-    });
   } catch (error: unknown) {
     console.error('[SakuraWatch] Failed to publish telemetry', error);
   } finally {
@@ -184,16 +220,29 @@ async function handleGestureWake(request: Record<string, unknown>) {
   const settings = usePhoneSettingsStore.getState();
   if (!settings.watch_gesture_enabled) {
     console.info('[SakuraWatch] Watch gesture_wake ignored (watch_gesture_enabled=false)');
+    coreState = 'idle';
+    void push(true);
     return;
   }
-  const target = settings.watch_gesture_target || 'auto';
+  const requestedMic = typeof request.targetMic === 'string' ? request.targetMic : '';
+  const target: WatchGestureTarget =
+    requestedMic === 'pc' || requestedMic === 'phone' || requestedMic === 'watch' || requestedMic === 'mostech'
+      ? requestedMic
+      : settings.mic_routing_mode || settings.watch_gesture_target || 'auto';
+
   const devices = useDevicesStore.getState().devices;
+  const pc = pickPrimaryPc(devices);
+  const pcAtDesk = Boolean(pc?.online) && (pc?.stats?.presence || 'AT_DESK') === 'AT_DESK';
   const resolvedDesktop =
-    target === 'phone' ? null : resolveGestureDesktopTarget(devices, target);
+    target === 'phone' || target === 'watch'
+      ? null
+      : resolveGestureDesktopTarget(devices, target === 'auto' ? 'pc' : target);
+
   const routeToDesktop =
     target === 'pc' ||
     target === 'mostech' ||
-    (target === 'auto' && resolvedDesktop !== null);
+    (target === 'auto' && resolvedDesktop !== null && pcAtDesk);
+
   const desktopDeviceId =
     target === 'mostech'
       ? 'mostech'
@@ -205,6 +254,7 @@ async function handleGestureWake(request: Record<string, unknown>) {
     source: request.source || 'watch',
     target,
     resolvedDesktop,
+    pcAtDesk,
     routeToDesktop,
     desktopDeviceId,
   });
@@ -222,13 +272,90 @@ async function handleGestureWake(request: Record<string, unknown>) {
       return;
     } catch (error: unknown) {
       console.warn('[SakuraWatch] Failed to route gesture_wake to desktop', error);
-      if (target === 'pc' || target === 'mostech') return;
+      if (target === 'pc' || target === 'mostech') {
+        coreState = 'idle';
+        void push(true);
+        return;
+      }
     }
   }
 
   useWakeControlStore.getState().requestGestureWake();
   coreState = 'listening';
   void push(true);
+}
+
+/** Reset Watch orb/mic status to idle if A34 failed to acquire its local mic. */
+export function resetWatchGestureListening() {
+  if (coreState !== 'listening') return;
+  coreState = 'idle';
+  void push(true);
+}
+
+async function handleContextEnvelopeFromWatch(rawEnvelope: Record<string, unknown>) {
+  const devices = useDevicesStore.getState().devices;
+  const pc = pickPrimaryPc(devices);
+  const phoneTelemetry = await getDeviceTelemetry();
+  const speak = usePhoneSettingsStore.getState().voiceRepliesEnabled;
+
+  const input = (rawEnvelope.input as Record<string, unknown>) || {};
+  const userState = (rawEnvelope.user_state as Record<string, unknown>) || {};
+  const env = (rawEnvelope.environment as Record<string, unknown>) || {};
+
+  const enriched: UserContextEnvelope = {
+    input: {
+      text_or_audio: String(input.text_or_audio ?? ''),
+      is_audio: Boolean(input.is_audio),
+      audio_mime: String(input.audio_mime || 'audio/mp4'),
+      origin_device: 'watch',
+      trigger_type: (input.trigger_type as UserContextEnvelope['input']['trigger_type']) || 'pinch_gesture',
+      preferred_reply_device:
+        (input.preferred_reply_device as UserContextEnvelope['input']['preferred_reply_device']) || 'watch',
+    },
+    user_state: {
+      heart_rate_bpm: (userState.heart_rate_bpm as number | null) ?? null,
+      activity_state: String(userState.activity_state || 'still'),
+      steps_today: (userState.steps_today as number | null) ?? null,
+      local_time: String(userState.local_time || new Date().toISOString()),
+    },
+    environment: {
+      pc_online: Boolean(pc?.online ?? env.pc_online),
+      pc_presence: String(pc?.stats?.presence || env.pc_presence || (pc?.online ? 'AT_DESK' : 'AWAY')),
+      pc_idle_seconds: pc?.stats?.idle_seconds ?? (env.pc_idle_seconds as number | null) ?? null,
+      pc_active_window: pc?.stats?.active_window ?? (env.pc_active_window as string | null) ?? null,
+      pc_media_playing: Boolean(pc?.stats?.media_playing ?? env.pc_media_playing),
+      phone_battery: phoneTelemetry.battery ?? (env.phone_battery as number | null) ?? null,
+      watch_battery: (env.watch_battery as number | null) ?? null,
+      headphones_connected: isHeadphonesConnected(),
+    },
+  };
+
+  coreState = 'thinking';
+  void push(true);
+
+  try {
+    const res = await sakuraClient.sendContextEnvelope(enriched, speak);
+    if (res?.reply) {
+      await sendWatchReply(String(res.reply).slice(0, 600)).catch(() => {});
+    }
+  } catch (err: any) {
+    if (err?.code === 'unsupported') {
+      if (enriched.input.is_audio) {
+        await sakuraClient.sendVoiceAudio(
+          enriched.input.text_or_audio,
+          enriched.input.audio_mime || 'audio/mp4',
+          speak,
+          enriched
+        );
+      } else {
+        await sakuraClient.sendVoiceCommand(enriched.input.text_or_audio, 'voice', speak, enriched);
+      }
+    } else {
+      console.error('[SakuraWatch] Failed to dispatch UserContextEnvelope', err);
+      coreState = 'idle';
+      void push(true);
+    }
+  }
 }
 
 function syncNfcReaderState() {
@@ -249,7 +376,9 @@ export function startWatchBridge() {
   started = true;
 
   if (Platform.OS === 'android') {
-    startWatchBackgroundService();
+    void ensureBluetoothConnectPermission().finally(() => {
+      startWatchBackgroundService();
+    });
   }
 
   useDevicesStore.getState().bindEvents();
@@ -262,12 +391,15 @@ export function startWatchBridge() {
     try {
       const request = JSON.parse(event.json);
       if (request.type === 'sync' || request.kind === 'sync') {
-        console.info('[SakuraWatch] Watch requested telemetry sync');
         void push(true);
         return;
       }
       if (request.type === 'gesture_wake') {
         void handleGestureWake(request);
+        return;
+      }
+      if (request.type === 'context_envelope' && request.context_envelope) {
+        void handleContextEnvelopeFromWatch(request.context_envelope);
         return;
       }
       coreState = 'thinking';
@@ -324,6 +456,13 @@ export function startWatchBridge() {
     if (state.watchNfcReaderEnabled !== previous.watchNfcReaderEnabled) {
       syncNfcReaderState();
     }
+    if (
+      state.watch_gesture_enabled !== previous.watch_gesture_enabled ||
+      state.wake_word_enabled !== previous.wake_word_enabled ||
+      state.mic_routing_mode !== previous.mic_routing_mode
+    ) {
+      void push(true);
+    }
   });
   syncNfcReaderState();
 
@@ -335,6 +474,14 @@ export function startWatchBridge() {
       void sendWatchReply(message.text.slice(0, 600)).catch((error: unknown) => {
         console.error('[SakuraWatch] Failed to send reply', error);
       });
+    }
+  });
+
+  unsubscribeReply = sakuraClient.on('reply', (payload) => {
+    if (typeof payload?.text === 'string' && payload.text.trim()) {
+      coreState = 'speaking';
+      void push();
+      void sendWatchReply(payload.text.slice(0, 600)).catch(() => {});
     }
   });
 
@@ -362,7 +509,7 @@ export function startWatchBridge() {
   unsubscribeBatteryLevel = Battery.addBatteryLevelListener(() => void push());
   unsubscribeBatteryState = Battery.addBatteryStateListener(() => void push());
 
-  interval = setInterval(() => void push(), 25_000);
+  interval = setInterval(() => void push(), 20_000);
   void push(true);
 }
 
@@ -381,6 +528,8 @@ export function stopWatchBridge() {
   unsubscribeSettings = null;
   unsubscribeChat?.();
   unsubscribeChat = null;
+  unsubscribeReply?.();
+  unsubscribeReply = null;
   unsubscribeStatus?.();
   unsubscribeStatus = null;
   unsubscribeConnection?.();

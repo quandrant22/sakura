@@ -15,17 +15,19 @@ import androidx.core.content.ContextCompat
 
 /**
  * Lightweight background foreground service keeping A34's Sakura WebSocket
- * and Wear OS Bluetooth Data Layer bridge alive when the screen is off.
+ * and direct SakuraLink Bluetooth RFCOMM server alive when the screen is off.
  */
 class SakuraClanService : Service() {
   override fun onCreate() {
     super.onCreate()
     ensureChannel()
     ensureForeground()
+    SakuraLinkServer.start(applicationContext)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_STOP) {
+      SakuraLinkServer.stop()
       try {
         stopForeground(STOP_FOREGROUND_REMOVE)
       } catch (_: Exception) {}
@@ -33,7 +35,13 @@ class SakuraClanService : Service() {
       return START_NOT_STICKY
     }
     ensureForeground()
+    SakuraLinkServer.start(applicationContext)
     return START_STICKY
+  }
+
+  override fun onDestroy() {
+    SakuraLinkServer.stop()
+    super.onDestroy()
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -48,7 +56,7 @@ class SakuraClanService : Service() {
           "Связь с кланом и часами",
           NotificationManager.IMPORTANCE_MIN
         ).apply {
-          description = "Поддерживает Bluetooth-мост с Galaxy Watch 4 и связь с сервером в фоне"
+          description = "Поддерживает прямой Bluetooth-канал SakuraLink с Galaxy Watch 4"
           setShowBadge(false)
           enableVibration(false)
           setSound(null, null)
@@ -70,8 +78,8 @@ class SakuraClanService : Service() {
     )
     val notif = NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_sakura_notif)
-      .setContentTitle("Sakura Neural Core")
-      .setContentText("Bluetooth-связь с часами и кланом активна")
+      .setContentTitle("SakuraLink Core")
+      .setContentText("Прямой Bluetooth-канал с часами и кланом активен")
       .setPriority(NotificationCompat.PRIORITY_MIN)
       .setOngoing(true)
       .setSilent(true)
@@ -80,7 +88,13 @@ class SakuraClanService : Service() {
       .build()
 
     try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        startForeground(
+          NOTIFICATION_ID,
+          notif,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        )
+      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         startForeground(
           NOTIFICATION_ID,
           notif,
@@ -90,6 +104,9 @@ class SakuraClanService : Service() {
         startForeground(NOTIFICATION_ID, notif)
       }
     } catch (_: Exception) {
+      try {
+        startForeground(NOTIFICATION_ID, notif)
+      } catch (_: Exception) {}
     }
   }
 

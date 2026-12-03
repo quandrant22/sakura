@@ -62,8 +62,7 @@ $protected = @(
   "com.google.android.gms",
   "com.samsung.android.wear.shealth",
   "com.sec.android.app.shealth",
-  "ru.sakura.mobile",
-  "ru.sakura.mobile.watchface"
+  "ru.sakura.mobile"
 )
 
 function Invoke-WatchAdb([string[]]$Arguments) {

@@ -53,10 +53,10 @@ import {
 import { useProfileStore } from '../../stores/useProfileStore';
 
 const TTS_SPEEDS = [0.9, 1.0, 1.15, 1.3];
-const GESTURE_TARGETS: { id: 'auto' | 'pc' | 'mostech' | 'phone'; label: string }[] = [
-  { id: 'auto', label: 'Авто (ПК→МосТех→Тел)' },
+const MIC_ROUTES: { id: 'auto' | 'watch' | 'pc' | 'phone'; label: string }[] = [
+  { id: 'auto', label: 'Авто (присутствие)' },
+  { id: 'watch', label: 'Часы' },
   { id: 'pc', label: 'Игровой ПК' },
-  { id: 'mostech', label: 'МосТех' },
   { id: 'phone', label: 'Телефон' },
 ];
 
@@ -287,10 +287,10 @@ export default function SettingsScreen() {
 
             {settings.watch_gesture_enabled && (
               <View style={styles.speedRow}>
-                <Text style={styles.toggleLabel}>Цель жеста с часов</Text>
+                <Text style={styles.toggleLabel}>Режим роутинга микрофона</Text>
                 <View style={styles.chipsRow}>
-                  {GESTURE_TARGETS.map((item) => {
-                    const active = settings.watch_gesture_target === item.id;
+                  {MIC_ROUTES.map((item) => {
+                    const active = settings.mic_routing_mode === item.id;
                     return (
                       <Pressable
                         key={item.id}
@@ -300,7 +300,10 @@ export default function SettingsScreen() {
                         ]}
                         onPress={() => {
                           hapticTap();
-                          void settings.update({ watch_gesture_target: item.id });
+                          void settings.update({
+                            mic_routing_mode: item.id,
+                            watch_gesture_target: item.id,
+                          });
                         }}>
                         <Text style={[styles.chipText, active && { color: accent }]}>
                           {item.label}

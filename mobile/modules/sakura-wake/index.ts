@@ -50,6 +50,8 @@ interface SakuraWakeNative {
   stop(): Promise<boolean>;
   sendWatchTelemetry(json: string): Promise<boolean>;
   sendWatchReply(text: string): Promise<boolean>;
+  isWatchBluetoothConnected(): boolean;
+  isHeadphonesConnected(): boolean;
   startBackgroundService(): boolean;
   stopBackgroundService(): boolean;
   enableNfcReader(): boolean;
@@ -162,6 +164,24 @@ export function startWatchBackgroundService(): boolean {
   if (!nativeWake || typeof nativeWake.startBackgroundService !== 'function') return false;
   try {
     return Boolean(nativeWake.startBackgroundService());
+  } catch {
+    return false;
+  }
+}
+
+export function isWatchBluetoothConnected(): boolean {
+  if (!nativeWake || typeof nativeWake.isWatchBluetoothConnected !== 'function') return false;
+  try {
+    return Boolean(nativeWake.isWatchBluetoothConnected());
+  } catch {
+    return false;
+  }
+}
+
+export function isHeadphonesConnected(): boolean {
+  if (!nativeWake || typeof nativeWake.isHeadphonesConnected !== 'function') return false;
+  try {
+    return Boolean(nativeWake.isHeadphonesConnected());
   } catch {
     return false;
   }

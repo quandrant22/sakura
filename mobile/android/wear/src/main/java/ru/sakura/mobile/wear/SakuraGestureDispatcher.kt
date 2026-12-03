@@ -7,16 +7,18 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
-import com.google.android.gms.tasks.Tasks
-import com.google.android.gms.wearable.Wearable
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Shared Bluetooth gesture_wake dispatcher used by both Knock-Knock (SakuraGestureActivity)
- * and Double Pinch (SakuraPinchMediaService).
+ * Shared haptic & UserContextEnvelope / RFCOMM dispatcher for SakuraOS Watch.
  */
 object SakuraGestureDispatcher {
-  fun vibrateShort(context: Context) {
+  private val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+
+  fun vibrateShort(context: Context, durationMs: Long = 35L) {
     try {
       val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         context.getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -24,52 +26,72 @@ object SakuraGestureDispatcher {
         @Suppress("DEPRECATION")
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
       }
-      vibrator?.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE))
+      vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
     } catch (_: Exception) {}
   }
 
-  /**
-   * Sends gesture_wake over Bluetooth to connected A34 node(s).
-   * Returns true if delivered to at least one connected node.
-   */
-  fun sendGestureWakeBlocking(context: Context, source: String): Boolean {
-    return try {
-      val nodes = Tasks.await(Wearable.getNodeClient(context).connectedNodes)
-      val nearby = nodes.filter { it.isNearby }.ifEmpty { nodes }
-      if (nearby.isEmpty()) {
-        Log.w("SakuraWatch", "gesture_wake ($source): no connected BT nodes")
-        return false
-      }
-      val payload = JSONObject()
-        .put("type", "gesture_wake")
-        .put("source", source)
-        .put("timestamp", System.currentTimeMillis())
-        .toString()
-        .toByteArray(Charsets.UTF_8)
-      var delivered = false
-      for (node in nearby) {
-        Tasks.await(
-          Wearable.getMessageClient(context)
-            .sendMessage(node.id, "/sakura/watch/request", payload)
-        )
-        Log.i(
-          "SakuraWatch",
-          "Sent gesture_wake ($source) over BT to node=${node.displayName} (${node.id}) nearby=${node.isNearby}"
-        )
-        delivered = true
-      }
-      delivered
-    } catch (e: Exception) {
-      Log.e("SakuraWatch", "gesture_wake ($source) send failed", e)
-      false
-    }
+  fun buildUserContextEnvelope(
+    telemetry: ClanTelemetry,
+    triggerType: String,
+    preferredReplyDevice: String,
+    textOrAudio: String = "",
+    isAudio: Boolean = false,
+    audioMime: String = "audio/mp4"
+  ): JSONObject {
+    val inputObj = JSONObject()
+      .put("text_or_audio", textOrAudio)
+      .put("is_audio", isAudio)
+      .put("audio_mime", audioMime)
+      .put("origin_device", "watch")
+      .put("trigger_type", triggerType)
+      .put("preferred_reply_device", preferredReplyDevice)
+
+    val userStateObj = JSONObject()
+      .put("heart_rate_bpm", telemetry.heartRate ?: JSONObject.NULL)
+      .put("activity_state", telemetry.activityState())
+      .put("steps_today", telemetry.stepsToday ?: JSONObject.NULL)
+      .put("local_time", isoFormat.format(Date()))
+
+    val envObj = JSONObject()
+      .put("pc_online", telemetry.pcOnline)
+      .put("pc_presence", telemetry.pcPresence)
+      .put("pc_idle_seconds", telemetry.pcIdleSeconds ?: JSONObject.NULL)
+      .put("pc_active_window", telemetry.pcActiveWindow)
+      .put("pc_media_playing", telemetry.pcMediaPlaying)
+      .put("phone_battery", telemetry.phoneBattery ?: JSONObject.NULL)
+      .put("watch_battery", telemetry.watchBattery ?: JSONObject.NULL)
+      .put("headphones_connected", telemetry.headphonesConnected)
+
+    return JSONObject()
+      .put("input", inputObj)
+      .put("user_state", userStateObj)
+      .put("environment", envObj)
   }
 
-  fun launchLocalVoiceFallback(context: Context) {
-    val fallback = Intent(context, MainActivity::class.java).apply {
-      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-      putExtra(MainActivity.EXTRA_AUTO_LISTEN, true)
+  fun dispatchImuDoublePinch(context: Context) {
+    vibrateShort(context, 35L)
+    val broadcast = Intent(SakuraLinkClient.ACTION_DOUBLE_PINCH).setPackage(context.packageName)
+    context.sendBroadcast(broadcast)
+
+    if (!SakuraHomeActivity.isForegroundActive) {
+      val t = SakuraLinkClient.latestTelemetry
+      val routeMode = MicRouteMode.fromPref(
+        context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, Context.MODE_PRIVATE)
+          .getString(SakuraLinkClient.KEY_MIC_ROUTE, MicRouteMode.AUTO.prefValue)
+      )
+      val mic = t.resolveEffectiveMic(routeMode)
+      if (mic == "pc" || mic == "phone") {
+        val env = buildUserContextEnvelope(t, "pinch_gesture", preferredReplyDevice = mic)
+        if (SakuraLinkClient.sendPinchWake("watch_pinch_bg", mic, env)) {
+          Log.i("SakuraWatch", "Background IMU pinch routed directly to $mic via SakuraLink")
+          return
+        }
+      }
+      val wake = Intent(context, SakuraHomeActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        putExtra(SakuraHomeActivity.EXTRA_PINCH_WAKE, true)
+      }
+      context.startActivity(wake)
     }
-    context.startActivity(fallback)
   }
 }

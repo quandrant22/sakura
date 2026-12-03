@@ -74,7 +74,8 @@ def test_service_settings_include_independent_wake_and_gesture_toggles():
     assert "wake_word_enabled" in DEFAULT_SETTINGS
     assert "watch_gesture_enabled" in DEFAULT_SETTINGS
     assert "watch_gesture_target" in DEFAULT_SETTINGS
-    assert {"wake_word_enabled", "watch_gesture_enabled", "watch_gesture_target"} <= SETTINGS_KEYS
+    assert "mic_routing_mode" in DEFAULT_SETTINGS
+    assert {"wake_word_enabled", "watch_gesture_enabled", "watch_gesture_target", "mic_routing_mode"} <= SETTINGS_KEYS
 
     fake_hearing = _FakeHearing()
     fake_agent = SimpleNamespace(hearing=fake_hearing, stt_replacements=[])
@@ -90,23 +91,18 @@ def test_service_settings_include_independent_wake_and_gesture_toggles():
     assert fake_agent.watch_gesture_enabled is True
 
 
-def test_watchface_xml_valid_wff_v1():
-    wf_path = (
-        Path(__file__).resolve().parents[2]
-        / "mobile"
-        / "android"
-        / "watchface"
-        / "src"
-        / "main"
-        / "res"
-        / "raw"
-        / "watchface.xml"
-    )
-    raw = wf_path.read_bytes()
-    assert not raw.startswith(b"\xef\xbb\xbf")
-    root = ET.fromstring(raw.decode("utf-8"))
-    assert root.tag == "WatchFace"
-    assert root.find(".//DigitalClock") is None
-    assert root.find(".//PartAnimatedImage") is not None
-    slots = root.findall("./Scene/ComplicationSlot")
-    assert [s.attrib["slotId"] for s in slots] == ["0", "1", "2", "3"]
+def test_sakura_os_home_launcher_and_no_watchface():
+    android_root = Path(__file__).resolve().parents[2] / "mobile" / "android"
+    settings_gradle = (android_root / "settings.gradle").read_text(encoding="utf-8")
+    assert "':watchface'" not in settings_gradle
+
+    manifest = (android_root / "wear" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "SakuraHomeActivity" in manifest
+    assert "android.intent.category.HOME" in manifest
+    assert "android.intent.action.ASSIST" in manifest
+
+    apdu = (android_root / "wear" / "src" / "main" / "res" / "xml" / "apduservice.xml").read_text(encoding="utf-8")
+    apdu_root = ET.fromstring(apdu)
+    aid_group = apdu_root.find("./aid-group")
+    assert aid_group is not None
+    assert aid_group.attrib.get("{http://schemas.android.com/apk/res/android}category") == "other"

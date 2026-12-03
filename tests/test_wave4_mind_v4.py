@@ -907,4 +907,129 @@ def test_tts_gemini4_live_cascade_fallback_and_dedicated_api_key(monkeypatch):
     assert used_marks == ["tier1-key"]
 
 
+def test_tts_zero_packets_falls_back_to_38_live_and_pins_ws(monkeypatch):
+    from modules import tts_server as tts
+    from adapters import ws as wh
+    from modules import state as st
+
+    monkeypatch.setattr(tts, "_primary_down_until", 0.0)
+    monkeypatch.setattr(tts, "TTS_MODEL", "gemini-4-live")
+    monkeypatch.setattr(tts, "TTS_FALLBACK_MODEL", "gemini-3.8-live")
+    monkeypatch.setenv("TTS_API_KEY", "free-tts-key")
+    monkeypatch.setattr(tts, "get_active_key", lambda: "tier1-key")
+    monkeypatch.setattr(tts, "mark_key_used", lambda k: None)
+    monkeypatch.setattr(tts, "_drop_client", lambda k=None: None)
+
+    opened_models = []
+
+    class _EmptyOrAudioSession:
+        def __init__(self, model):
+            self.model = model
+
+        async def send_client_content(self, **kw):
+            pass
+
+        async def receive(self):
+            if self.model == "gemini-4-live":
+                yield SimpleNamespace(data=b"", server_content=SimpleNamespace(turn_complete=True))
+            else:
+                yield SimpleNamespace(data=b"PCM38", server_content=SimpleNamespace(turn_complete=True))
+
+    class _CM:
+        def __init__(self, model):
+            self.model = model
+
+        async def __aenter__(self):
+            opened_models.append(self.model)
+            return _EmptyOrAudioSession(self.model)
+
+        async def __aexit__(self, *a):
+            return False
+
+    fake_client = SimpleNamespace(aio=SimpleNamespace(live=SimpleNamespace(
+        connect=lambda model, config: _CM(model)
+    )))
+    monkeypatch.setattr(tts, "_get_client", AsyncMock(return_value=fake_client))
+
+    got = []
+
+    async def _collect(pkt):
+        got.append(pkt)
+
+    n = _run(tts._live_synthesize("Проверка звука", "спокойная", _collect))
+    assert n == 1 and got == [b"PCM38"]
+    assert opened_models == ["gemini-4-live", "gemini-3.8-live"]
+
+    # Преконнект с 0 аудио-пакетов также откатывается на обычный синтез
+    monkeypatch.setattr(tts, "_primary_down_until", 0.0)
+    monkeypatch.setattr(tts, "_claim_preconnected", AsyncMock(return_value=tts._Preconnected(
+        _EmptyOrAudioSession("gemini-4-live"), "free-tts-key", asyncio.Event(), None, model="gemini-4-live"
+    )))
+    got_pref = []
+
+    async def _collect_pref(pkt):
+        got_pref.append(pkt)
+
+    n_pref = _run(tts._live_synthesize_preferred("Проверка предконнекта", "спокойная", _collect_pref))
+    assert n_pref == 1 and got_pref == [b"PCM38"]
+
+    # Прямой websocket запроса voice_command имеет приоритет над presence_sync/_get_active_ws
+    ws_pc = MagicMock()
+    ws_pc.send = AsyncMock()
+    ws_watch_phone = MagicMock()
+    ws_watch_phone.send = AsyncMock()
+    monkeypatch.setitem(st.connected_devices, "pc", ws_watch_phone)
+    monkeypatch.setitem(st.connected_devices, "phone", ws_watch_phone)
+    spoken = []
+
+    async def _fake_stream(phrase, websocket, device_id, **kw):
+        spoken.append((phrase, websocket, device_id))
+
+    monkeypatch.setattr(wh, "stream_tts_to_device", _fake_stream)
+    monkeypatch.setattr(wh, "tts_preconnect", AsyncMock(return_value=False))
+    monkeypatch.setattr(wh, "tts_release_preconnect", AsyncMock())
+    monkeypatch.setattr(wh, "tts_ensure_turn_end", AsyncMock())
+    monkeypatch.setattr(wh, "pending_forget_active", lambda: False)
+    monkeypatch.setattr(wh, "match_voice_trigger", lambda t: None)
+    monkeypatch.setattr(wh, "list_cmds", lambda: {"чай": "kettle.boil"})
+
+    ctx = {
+        "ask_gemini": AsyncMock(return_value="Твоя команда: чай."),
+        "ask_gemini_voice": AsyncMock(),
+        "send_safe": AsyncMock(),
+        "_find_vip_by_name": lambda *a, **k: None,
+        "_translate_en": AsyncMock(),
+        "_clean_slate": AsyncMock(),
+        "_execute_plan": AsyncMock(return_value=(False, "")),
+        "_register_command": lambda *a: "id1",
+        "_get_active_ws": lambda: (ws_watch_phone, "phone"),
+        "bot": MagicMock(),
+    }
+    try:
+        _run(wh.handle_voice_command(ws_pc, {"device_id": "pc", "text": "покажи команды"}, ctx))
+    finally:
+        st.connected_devices.pop("pc", None)
+        st.connected_devices.pop("phone", None)
+    assert spoken and spoken[0][1] is ws_pc and spoken[0][2] == "pc"
+
+
+def test_dialog_context_and_intent_block_include_recent_windows(monkeypatch):
+    import time
+    from sakura_core import bridge
+
+    now = time.monotonic()
+    st._recent_windows.clear()
+    st.record_active_window("pc", "YouTube — Lo-Fi Mix", now=now - 30.0)
+    st.record_active_window("pc", "Telegram", now=now - 10.0)
+    st.record_active_window("pc", "VS Code", now=now)
+    monkeypatch.setattr(bridge, "_router", None)
+    ctx = bridge._dialog_context({"active_window": "VS Code"}, "pc", source="pc")
+    wins = [t for t, _ in ctx.get("recent_windows", [])]
+    assert wins[:2] == ["Telegram", "YouTube — Lo-Fi Mix"]
+    block = llm._intent_context_block(ctx)
+    assert "недавние окна ПК:" in block and "Telegram" in block and "YouTube — Lo-Fi Mix" in block
+    assert "тут слишком громко" in llm.INTENT_SYSTEM and "убери это окно" in llm.INTENT_SYSTEM
+
+
+
 

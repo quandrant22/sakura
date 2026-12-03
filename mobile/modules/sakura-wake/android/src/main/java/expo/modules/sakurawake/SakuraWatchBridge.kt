@@ -2,11 +2,6 @@ package expo.modules.sakurawake
 
 import android.content.Context
 import android.util.Log
-import com.google.android.gms.tasks.Task
-import com.google.android.gms.tasks.Tasks
-import com.google.android.gms.wearable.DataItem
-import com.google.android.gms.wearable.PutDataMapRequest
-import com.google.android.gms.wearable.Wearable
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -31,6 +26,10 @@ object SakuraWatchBridge {
   @Volatile
   var telemetryListener: ((String) -> Unit)? = null
 
+  fun getCachedTelemetry(context: Context): String? =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_LAST_TELEMETRY, null)
+
   fun handleIncomingRequest(context: Context, json: String) {
     val listener = requestListener
     if (listener != null) {
@@ -38,15 +37,13 @@ object SakuraWatchBridge {
       return
     }
     pendingRequests.add(json)
-    // Ensure background bridge service is running and reply immediately to sync if cached
     SakuraClanService.start(context)
     try {
       val obj = JSONObject(json)
       if (obj.optString("type") == "sync" || obj.optString("kind") == "sync") {
-        val cached = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-          .getString(KEY_LAST_TELEMETRY, null)
+        val cached = getCachedTelemetry(context)
         if (!cached.isNullOrBlank()) {
-          sendTelemetry(context, cached, pushMessage = true)
+          sendTelemetry(context, cached)
         }
       }
     } catch (_: Exception) {}
@@ -56,11 +53,7 @@ object SakuraWatchBridge {
     telemetryListener?.invoke(json)
   }
 
-  fun sendTelemetry(
-    context: Context,
-    json: String,
-    pushMessage: Boolean = true
-  ): Task<DataItem> {
+  fun sendTelemetry(context: Context, json: String): Boolean {
     val payload = JSONObject(json)
     val serialized = payload.toString()
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -68,53 +61,20 @@ object SakuraWatchBridge {
       .putString(KEY_LAST_TELEMETRY, serialized)
       .apply()
 
-    val request = PutDataMapRequest.create("/sakura/telemetry").apply {
-      dataMap.putString("json", serialized)
-      dataMap.putLong("timestamp", System.currentTimeMillis())
-    }.asPutDataRequest().setUrgent()
-
-    val dataTask = Wearable.getDataClient(context).putDataItem(request)
-      .addOnSuccessListener { item ->
-        Log.i("SakuraWatch", "Published telemetry DataItem path=${item.uri.path}")
-      }
-      .addOnFailureListener { error ->
-        Log.e("SakuraWatch", "Failed to publish telemetry DataItem", error)
-      }
-
-    if (pushMessage) {
-      Wearable.getNodeClient(context).connectedNodes
-        .addOnSuccessListener { nodes ->
-          val nearby = nodes.filter { it.isNearby }.ifEmpty { nodes }
-          val bytes = serialized.toByteArray(Charsets.UTF_8)
-          for (node in nearby) {
-            Wearable.getMessageClient(context)
-              .sendMessage(node.id, "/sakura/telemetry", bytes)
-              .addOnSuccessListener {
-                Log.i(
-                  "SakuraWatch",
-                  "Pushed telemetry BT MessageClient to node=${node.displayName} (${node.id}) nearby=${node.isNearby}"
-                )
-              }
-              .addOnFailureListener { err ->
-                Log.w("SakuraWatch", "Failed BT MessageClient telemetry push to ${node.id}", err)
-              }
-          }
-        }
+    val sent = SakuraLinkServer.sendTelemetryJson(serialized)
+    if (sent) {
+      Log.i("SakuraLink", "Sent clan telemetry snapshot over Bluetooth RFCOMM")
     }
-
-    return dataTask
+    return sent
   }
 
-  fun sendReply(context: Context, text: String): Boolean {
-    val nodes = Tasks.await(Wearable.getNodeClient(context).connectedNodes)
-    val nearby = nodes.filter { it.isNearby }.ifEmpty { nodes }
-    val bytes = text.toByteArray(Charsets.UTF_8)
-    for (node in nearby) {
-      Tasks.await(
-        Wearable.getMessageClient(context).sendMessage(node.id, "/sakura/watch/reply", bytes)
-      )
-      Log.i("SakuraWatch", "Sent reply to watch node=${node.displayName} nearby=${node.isNearby}")
+  fun sendReply(text: String, state: String = "speaking"): Boolean {
+    val sent = SakuraLinkServer.sendReply(text, state)
+    if (sent) {
+      Log.i("SakuraLink", "Sent reply to Watch over Bluetooth RFCOMM (${text.take(60)})")
     }
-    return nearby.isNotEmpty()
+    return sent
   }
+
+  fun sendState(state: String): Boolean = SakuraLinkServer.sendState(state)
 }

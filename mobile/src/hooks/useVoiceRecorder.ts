@@ -143,7 +143,7 @@ export function useVoiceRecorder() {
         return;
       }
       const b64 = uint8ToBase64(new Uint8Array(buf));
-      const res = await sendVoiceAudioBase64(b64, 'audio/mp4');
+      const res = await sendVoiceAudioBase64(b64, 'audio/mp4', 'voice_wake');
       if (!res.transcript) {
         setMicError('Речь не распознана');
       }

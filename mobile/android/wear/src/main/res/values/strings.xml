@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="app_name">Sakura Core</string>
-  <string name="gesture_app_name">Sakura Gesture</string>
+  <string name="app_name">SakuraOS</string>
   <string name="hce_description">Sakura Watch NFC Tap</string>
   <string name="hce_aid_group">Sakura Core AID</string>
 </resources>

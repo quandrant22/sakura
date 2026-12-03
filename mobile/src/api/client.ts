@@ -18,6 +18,7 @@ import {
   SakuraStatus,
   Scenario,
   SystemTelemetry,
+  UserContextEnvelope,
   WidgetsData,
 } from './types';
 
@@ -636,19 +637,22 @@ export class SakuraClient {
   public async sendChatMessage(
     text: string,
     clientMsgId: string,
-    speak = true
+    speak = true,
+    contextEnvelope?: UserContextEnvelope
   ): Promise<{ id?: string | null; client_msg_id?: string | null }> {
     return this.call<{ id?: string | null; client_msg_id?: string | null }>('chat_send', {
       text,
       client_msg_id: clientMsgId,
       speak,
+      ...(contextEnvelope ? { context_envelope: contextEnvelope } : {}),
     });
   }
 
   public async sendVoiceCommand(
     text: string,
     channel: 'text' | 'voice' = 'text',
-    speak = true
+    speak = true,
+    contextEnvelope?: UserContextEnvelope
   ): Promise<void> {
     const payload: Record<string, unknown> = {
       type: 'voice_command',
@@ -656,11 +660,23 @@ export class SakuraClient {
       text,
       channel,
       speak,
+      ...(contextEnvelope ? { context_envelope: contextEnvelope } : {}),
     };
     if (!this.noiseWs && this.config.token) {
       payload.token = this.config.token;
     }
     this.sendRaw(payload);
+  }
+
+  public async sendContextEnvelope(
+    envelope: UserContextEnvelope,
+    speak = true
+  ): Promise<{ transcript?: string; reply?: string; turn_id?: string; actions?: unknown[] }> {
+    return this.call<{ transcript?: string; reply?: string; turn_id?: string; actions?: unknown[] }>(
+      'context_envelope',
+      { envelope, speak },
+      25_000
+    );
   }
 
   public async sendRemoteCommand(
@@ -769,11 +785,17 @@ export class SakuraClient {
   public async sendVoiceAudio(
     audioBase64: string,
     mimeType = 'audio/mp4',
-    speak = true
+    speak = true,
+    contextEnvelope?: UserContextEnvelope
   ): Promise<{ transcript: string; turn_id?: string }> {
     return this.call<{ transcript: string; turn_id?: string }>(
       'voice_audio',
-      { audio: audioBase64, mime_type: mimeType, speak },
+      {
+        audio: audioBase64,
+        mime_type: mimeType,
+        speak,
+        ...(contextEnvelope ? { context_envelope: contextEnvelope } : {}),
+      },
       25_000
     );
   }

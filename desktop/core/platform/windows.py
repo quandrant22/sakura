@@ -55,6 +55,74 @@ def _query_idle() -> float:
     return ms / 1000.0
 
 
+class _XINPUT_GAMEPAD(ctypes.Structure):
+    _fields_ = [
+        ("wButtons", ctypes.c_uint16),
+        ("bLeftTrigger", ctypes.c_uint8),
+        ("bRightTrigger", ctypes.c_uint8),
+        ("sThumbLX", ctypes.c_int16),
+        ("sThumbLY", ctypes.c_int16),
+        ("sThumbRX", ctypes.c_int16),
+        ("sThumbRY", ctypes.c_int16),
+    ]
+
+
+class _XINPUT_STATE(ctypes.Structure):
+    _fields_ = [("dwPacketNumber", ctypes.c_uint32), ("Gamepad", _XINPUT_GAMEPAD)]
+
+
+_xinput_dll = None
+_xinput_loaded = False
+_xinput_packets = [0, 0, 0, 0]
+_xinput_last_active = 0.0
+
+
+def _query_gamepad_idle() -> float:
+    """Track Xbox/XInput controller packet changes so gamepad play counts as AT_DESK."""
+    global _xinput_dll, _xinput_loaded, _xinput_last_active
+    if not _xinput_loaded:
+        _xinput_loaded = True
+        for dll in ("xinput1_4.dll", "xinput9_1_0.dll", "xinput1_3.dll"):
+            try:
+                _xinput_dll = ctypes.WinDLL(dll)
+                break
+            except OSError:
+                continue
+    if _xinput_dll is None:
+        return float(IDLE_UNKNOWN)
+    now = time.monotonic()
+    state = _XINPUT_STATE()
+    changed = False
+    for idx in range(4):
+        try:
+            if _xinput_dll.XInputGetState(idx, ctypes.byref(state)) == 0:
+                if _xinput_packets[idx] != state.dwPacketNumber:
+                    if _xinput_packets[idx] != 0:
+                        changed = True
+                    _xinput_packets[idx] = state.dwPacketNumber
+        except Exception:
+            break
+    if changed:
+        _xinput_last_active = now
+    if _xinput_last_active <= 0.0:
+        return float(IDLE_UNKNOWN)
+    return max(0.0, now - _xinput_last_active)
+
+
+def _query_screen_locked() -> bool:
+    """Return True if the Windows workstation is currently locked."""
+    try:
+        user32 = ctypes.windll.user32
+        DESKTOP_SWITCHDESKTOP = 0x0100
+        hdesk = user32.OpenInputDesktop(0, False, DESKTOP_SWITCHDESKTOP)
+        if not hdesk:
+            return True
+        user32.CloseDesktop(hdesk)
+        return False
+    except Exception:
+        return False
+
+
 # ── Аппаратные ScanCodes через SendInput (для DirectX/Havok игр) ──────
 
 _SCANCODE_VK_MAP: dict[str, int] = {
@@ -167,9 +235,14 @@ class WindowsPlatform(make_stub("windows")):
         if sys.platform != "win32":
             return float(IDLE_UNKNOWN)
         try:
-            return _query_idle()
+            return min(_query_idle(), _query_gamepad_idle())
         except Exception:
             return float(IDLE_UNKNOWN)
+
+    def is_screen_locked(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        return _query_screen_locked()
 
     # ── клавиши ────────────────────────────────────────────────────
     def press_virtual_key(self, vk: int, hold: float = 0.0) -> bool:

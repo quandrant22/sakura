@@ -338,10 +338,67 @@ class Agent:
             "text":          text,
             "active_window": get_active_window(),
             "context":       [],
+            "context_envelope": self._build_context_envelope(
+                text=text,
+                trigger_type="voice_wake" if source == "mic" else "button",
+            ),
         }
         if channel:  # протокол v2: voice | text (по умолчанию сервер считает voice)
             msg["channel"] = channel
         self.send_threadsafe(msg, wake_detected_at=wake_detected_at, timeline=timeline)
+
+    def _pc_presence_snapshot(self) -> tuple[str, int, bool, str, bool]:
+        from desktop.core.platform import get_platform
+        plat = get_platform()
+        try:
+            idle_raw = float(plat.idle_seconds())
+        except Exception:
+            idle_raw = 0.0
+        idle_sec = int(idle_raw) if idle_raw < 10 ** 8 else 999999
+        try:
+            locked = bool(plat.is_screen_locked())
+        except Exception:
+            locked = False
+        pc_presence = "AT_DESK" if (not locked and idle_raw < 45.0) else "AWAY"
+
+        media = getattr(self, "media", None)
+        window = (media.active_window_hint() if media is not None else None) or get_active_window()
+        track = self._current_track
+        builtin = media.current_track() if media is not None else None
+        if builtin:
+            track = builtin
+        status = str((track or {}).get("status") or "").strip().lower()
+        media_playing = bool(self._media_playing() or (track and track.get("title") and status in ("играет", "playing", "")))
+        return pc_presence, idle_sec, locked, window, media_playing
+
+    def _build_context_envelope(self, text: str, trigger_type: str = "voice_wake") -> dict:
+        from datetime import datetime
+        pc_presence, idle_sec, _locked, window, media_playing = self._pc_presence_snapshot()
+        return {
+            "input": {
+                "text_or_audio": text,
+                "is_audio": False,
+                "origin_device": "pc",
+                "trigger_type": trigger_type,
+                "preferred_reply_device": "pc",
+            },
+            "user_state": {
+                "heart_rate_bpm": None,
+                "activity_state": "still",
+                "steps_today": None,
+                "local_time": datetime.now().isoformat(timespec="seconds"),
+            },
+            "environment": {
+                "pc_online": True,
+                "pc_presence": pc_presence,
+                "pc_idle_seconds": idle_sec,
+                "pc_active_window": window,
+                "pc_media_playing": media_playing,
+                "phone_battery": None,
+                "watch_battery": None,
+                "headphones_connected": False,
+            },
+        }
 
     async def _execute_draw_and_reply(self, shapes_cmd: str, reply_phrase: str):
         try:
@@ -475,6 +532,8 @@ class Agent:
         except Exception:
             pass
 
+        pc_presence, idle_sec, locked, _win, media_playing = self._pc_presence_snapshot()
+
         payload = {
             "type":          kind,
             "device_id":     config.DEVICE_ID,
@@ -483,6 +542,11 @@ class Agent:
             "system_info":   sys_info,
             "focus_seconds": focus_seconds,
             "activity_level": round(self._activity_level, 2),
+            "input_idle_s":  idle_sec if idle_sec < 999999 else 0,
+            "pc_idle_seconds": idle_sec,
+            "pc_locked":     locked,
+            "pc_presence":   pc_presence,
+            "pc_media_playing": media_playing,
         }
         if getattr(config, "DEVICE_NAME", ""):
             payload["device_name"] = config.DEVICE_NAME
@@ -513,6 +577,7 @@ class Agent:
 
     async def _heartbeat(self):
         last_window, last_ping = None, 0.0
+        last_presence, last_media_playing = None, None
         last_mood_emit = 0.0
         while True:
             await asyncio.sleep(config.WINDOW_POLL)
@@ -520,6 +585,7 @@ class Agent:
                 continue
 
             window, now = get_active_window(), time.monotonic()
+            pc_presence, _idle_s, _locked, _w, media_playing = self._pc_presence_snapshot()
 
             # Обновляем локальный mood каждые 2 секунды
             if (now - last_mood_emit) >= 2.0:
@@ -557,10 +623,16 @@ class Agent:
                 orb_params = self.local_mood.get_orb_params()
                 self.bus.emit("mood_update", params=orb_params)
 
-            if window != last_window or (now - last_ping) >= config.PING_INTERVAL:
+            if (
+                window != last_window
+                or pc_presence != last_presence
+                or media_playing != last_media_playing
+                or (now - last_ping) >= config.PING_INTERVAL
+            ):
                 try:
                     await self._ws.send(json.dumps(self._payload("ping")))
                     last_window, last_ping = window, now
+                    last_presence, last_media_playing = pc_presence, media_playing
                 except Exception:
                     pass
 

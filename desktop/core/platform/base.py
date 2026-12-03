@@ -72,6 +72,10 @@ class Platform(ABC):
     def idle_seconds(self) -> float:
         """Секунды без ввода; при ошибке — большое число."""
 
+    def is_screen_locked(self) -> bool:
+        """True если рабочий стол заблокирован (Lock Screen)."""
+        return False
+
     # ── окна (п. 2.3) ──────────────────────────────────────────────
     @abstractmethod
     def windows(self) -> list[dict]:

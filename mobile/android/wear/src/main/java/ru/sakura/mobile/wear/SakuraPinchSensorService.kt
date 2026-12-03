@@ -9,7 +9,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -20,11 +19,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import androidx.core.content.ContextCompat
 import kotlin.math.sqrt
 
 enum class PinchWakeMode(val prefValue: String, val badge: String) {
@@ -40,7 +35,7 @@ enum class PinchWakeMode(val prefValue: String, val badge: String) {
 
   companion object {
     fun fromPref(raw: String?): PinchWakeMode =
-      entries.firstOrNull { it.prefValue == raw } ?: ALWAYS
+      entries.firstOrNull { it.prefValue == raw } ?: SCREEN
   }
 }
 
@@ -87,7 +82,6 @@ class DoublePinchDetector(
       return
     }
     if (mag > MAX_PINCH_ACCEL_MS2) {
-      // Heavy knock/table slam — reset
       phase = Phase.IDLE
       return
     }
@@ -153,15 +147,7 @@ class DoublePinchDetector(
   }
 }
 
-/**
- * Background sensor service that detects real finger Double Pinch on Watch 4
- * without hijacking MediaSession / music controls.
- * Modes:
- * - SCREEN: listens only while watch display is ON (~0% standby battery)
- * - ALWAYS: keeps listening even with watch display OFF (ideal for PC gaming)
- */
 class SakuraPinchSensorService : Service(), SensorEventListener {
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var sensorManager: SensorManager? = null
   private var linearAccel: Sensor? = null
   private var gyroscope: Sensor? = null
@@ -172,16 +158,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   private val detector = DoublePinchDetector(
     logger = { msg -> Log.d("SakuraPinch", msg) },
     onDoublePinch = {
-      SakuraGestureDispatcher.vibrateShort(this)
-      scope.launch {
-        val delivered = SakuraGestureDispatcher.sendGestureWakeBlocking(
-          applicationContext,
-          source = "watch_pinch"
-        )
-        if (!delivered) {
-          SakuraGestureDispatcher.launchLocalVoiceFallback(applicationContext)
-        }
-      }
+      SakuraGestureDispatcher.dispatchImuDoublePinch(applicationContext)
     }
   )
 
@@ -206,7 +183,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
       addAction(Intent.ACTION_SCREEN_ON)
       addAction(Intent.ACTION_SCREEN_OFF)
     }
-    registerReceiver(screenReceiver, filter)
+    ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
     screenReceiverRegistered = true
   }
 
@@ -284,7 +261,6 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   }
 
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onDestroy() {
@@ -296,7 +272,6 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
       } catch (_: Exception) {}
       screenReceiverRegistered = false
     }
-    scope.cancel()
     super.onDestroy()
   }
 
@@ -319,7 +294,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
           "Sakura Double Pinch",
           NotificationManager.IMPORTANCE_MIN
         ).apply {
-          description = "Детектор двойного щипка для пробуждения Сакуры"
+          description = "IMU double pinch detector"
           setShowBadge(false)
           setSound(null, null)
           enableVibration(false)
@@ -329,23 +304,16 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   }
 
   private fun startForegroundCompat() {
-    val mode = getMode(this)
-    val openIntent = Intent(this, MainActivity::class.java).apply {
-      putExtra(MainActivity.EXTRA_AUTO_LISTEN, false)
-    }
     val pi = PendingIntent.getActivity(
       this,
       4421,
-      openIntent,
+      Intent(this, SakuraHomeActivity::class.java),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
     val notif = Notification.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_sakura_launcher)
-      .setContentTitle("Sakura Pinch (${mode.name})")
-      .setContentText(
-        if (mode == PinchWakeMode.ALWAYS) "Двойной щипок активен всегда"
-        else "Двойной щипок при активном экране"
-      )
+      .setContentTitle("Sakura Pinch")
+      .setContentText("Double pinch wake ready")
       .setOngoing(true)
       .setShowWhen(false)
       .setContentIntent(pi)
@@ -368,14 +336,12 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     const val ACTION_STOP = "ru.sakura.mobile.wear.PINCH_SENSOR_STOP"
 
     fun getMode(context: Context): PinchWakeMode {
-      val prefs = context.getSharedPreferences(SakuraWearListenerService.PREFS_NAME, MODE_PRIVATE)
-      val raw = prefs.getString(PREF_PINCH_MODE, null)
-      if (raw != null) return PinchWakeMode.fromPref(raw)
-      return PinchWakeMode.ALWAYS
+      val prefs = context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
+      return PinchWakeMode.fromPref(prefs.getString(PREF_PINCH_MODE, null))
     }
 
     fun setMode(context: Context, mode: PinchWakeMode) {
-      context.getSharedPreferences(SakuraWearListenerService.PREFS_NAME, MODE_PRIVATE)
+      context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
         .edit()
         .putString(PREF_PINCH_MODE, mode.prefValue)
         .apply()
@@ -383,15 +349,10 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     }
 
     fun sync(context: Context) {
-      // Stop legacy MediaSession service so music controls are never hijacked
-      try {
-        context.stopService(Intent(context, SakuraPinchMediaService::class.java))
-      } catch (_: Exception) {}
-
       val intent = Intent(context, SakuraPinchSensorService::class.java)
       if (getMode(context) != PinchWakeMode.OFF) {
         try {
-          context.startForegroundService(intent)
+          ContextCompat.startForegroundService(context, intent)
         } catch (_: Exception) {
           try {
             context.startService(intent)
@@ -411,6 +372,7 @@ class SakuraPinchBootReceiver : BroadcastReceiver() {
     when (intent.action) {
       Intent.ACTION_BOOT_COMPLETED,
       Intent.ACTION_MY_PACKAGE_REPLACED -> {
+        SakuraLinkService.start(context.applicationContext)
         SakuraPinchSensorService.sync(context.applicationContext)
       }
     }

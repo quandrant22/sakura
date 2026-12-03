@@ -54,7 +54,9 @@ export const StateHUD: React.FC<StateHUDProps> = ({
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
           <SakuraLogo size={24} />
-          <Text style={styles.brandTitle}>SAKURA</Text>
+          <Text style={styles.brandTitle} numberOfLines={1} allowFontScaling={false}>
+            SAKURA
+          </Text>
           {status?.tone ? (
             <View style={styles.toneChip}>
               <Text style={styles.toneText}>{status.tone}</Text>
@@ -124,10 +126,11 @@ const styles = StyleSheet.create({
   },
   brandTitle: {
     fontFamily: SakuraFonts.display,
+    flexShrink: 0,
     color: SakuraColors.ink,
     fontSize: 14,
     letterSpacing: 1.4,
-    paddingRight: 2,
+    paddingHorizontal: 3,
     includeFontPadding: false,
   },
   toneChip: {

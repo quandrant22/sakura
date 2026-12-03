@@ -478,7 +478,7 @@ async def handle_voice_command(websocket, data, ctx) -> None:
     # стрима/сборки ответа (классификация идёт параллельно, п.2).
     t_recv = time.monotonic()
     device_id = data.get("device_id")
-    ws_dev = st.connected_devices.get(device_id)
+    ws_dev = websocket or st.connected_devices.get(device_id)
     try:
         # Журнал чата: запрос — в журнал; «не записывай»/«запись» — здесь же.
         async def _speak(phrase):
@@ -511,9 +511,17 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
 
     device_id  = data.get("device_id")
     text       = data.get("text", "")
-    context    = data.get("context", [])
+    context    = list(data.get("context", []) or [])
+    if data.get("context_envelope"):
+        try:
+            from sakura_core.context_envelope import format_context_block
+            env_ctx = format_context_block(data.get("context_envelope"))
+            if env_ctx:
+                context.append(env_ctx)
+        except Exception:
+            pass
     ctx_str    = f"\n\nПассивный контекст: {' | '.join(context)}" if context else ""
-    ws_dev     = st.connected_devices.get(device_id)
+    ws_dev     = websocket or st.connected_devices.get(device_id)
     text_lower = text.lower()
     raw_channel = data.get("channel", "voice")
     channel = "text" if raw_channel == "text" else "voice"
@@ -805,11 +813,9 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                     save_history=False, history_limit=VOICE_HISTORY_LIMIT,
                     chain=VOICE_MODEL_CHAIN, search=False,
                 )
-            if _lr:
-                _active_ws, _ad = _get_active_ws()
-                if _active_ws:
-                    await stream_tts_to_device(_lr, _active_ws, _ad or 'laptop', literal=True,
-                                               reply_kind="llm")
+            if _lr and ws_dev:
+                await stream_tts_to_device(_lr, ws_dev, device_id or 'laptop', literal=True,
+                                           reply_kind="llm")
             return
         _teaching = parse_teaching(text)
         if _teaching:
@@ -822,11 +828,9 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                 save_history=False, history_limit=VOICE_HISTORY_LIMIT,
                 chain=VOICE_MODEL_CHAIN, search=False,
             )
-            if _tr:
-                _active_ws, _ad = _get_active_ws()
-                if _active_ws:
-                    await stream_tts_to_device(_tr, _active_ws, _ad or 'laptop', literal=True,
-                                               reply_kind="llm")
+            if _tr and ws_dev:
+                await stream_tts_to_device(_tr, ws_dev, device_id or 'laptop', literal=True,
+                                           reply_kind="llm")
             return
 
         # ── ПОЛЬЗОВАТЕЛЬСКИЕ ЦЕПОЧКИ ────────────────────

@@ -97,7 +97,8 @@ async def _chat_send(websocket, data: dict, ctx: dict) -> None:
     turn_data = {
         "type": "voice_command", "device_id": device_id, "text": text,
         "channel": "text", "active_window": data.get("active_window", ""),
-        "context": [], "_chat_msg_id": msg["id"] if msg else None,
+        "context": [], "context_envelope": data.get("context_envelope"),
+        "_chat_msg_id": msg["id"] if msg else None,
     }
     voice_turns.start(device_id, websocket,
                       lambda: handle_voice_command(websocket, turn_data, ctx),

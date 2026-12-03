@@ -370,7 +370,7 @@ def _dialog_context(data, device_id, *, source: str | None = None) -> dict:
         window = (data or {}).get("active_window") or ""
         if window:
             out["window"] = window
-        from modules.state import device_track, prompt_track
+        from modules.state import device_track, get_recent_windows, prompt_track
         track = device_track(device_id) or prompt_track()
         if track and track.get("title"):
             title_str = f"{track.get('artist', '')} — {track.get('title', '')}".strip(" —")
@@ -378,6 +378,13 @@ def _dialog_context(data, device_id, *, source: str | None = None) -> dict:
             if st_str and st_str.lower() not in ("играет", "playing"):
                 title_str = f"{title_str} ({st_str})"
             out["track"] = title_str
+        win_dev = None if (source == "telegram" or not device_id) else device_id
+        wins = get_recent_windows(win_dev, max_age_s=900)
+        if not wins and win_dev is not None:
+            wins = get_recent_windows(None, max_age_s=900)
+        filtered = [(t, age) for t, age in wins if t and t != window]
+        if filtered:
+            out["recent_windows"] = filtered[:4]
     except Exception as e:
         log.debug(f"[v3] контекст разбора: {type(e).__name__}: {e}")
     try:

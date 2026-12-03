@@ -51,6 +51,37 @@ export interface DeviceStats {
   heart_rate?: number | null;
   steps?: number | null;
   sleep_minutes?: number | null;
+  presence?: 'AT_DESK' | 'AWAY' | string | null;
+  idle_seconds?: number | null;
+  active_window?: string | null;
+  media_playing?: boolean | null;
+}
+
+export interface UserContextEnvelope {
+  input: {
+    text_or_audio: string;
+    is_audio?: boolean;
+    audio_mime?: string;
+    origin_device: 'watch' | 'pc' | 'phone';
+    trigger_type: 'pinch_gesture' | 'voice_wake' | 'button';
+    preferred_reply_device: 'watch' | 'pc' | 'phone';
+  };
+  user_state: {
+    heart_rate_bpm?: number | null;
+    activity_state?: 'still' | 'walking' | 'resting' | string;
+    steps_today?: number | null;
+    local_time: string;
+  };
+  environment: {
+    pc_online: boolean;
+    pc_presence: 'AT_DESK' | 'AWAY' | string;
+    pc_idle_seconds?: number | null;
+    pc_active_window?: string | null;
+    pc_media_playing?: boolean;
+    phone_battery?: number | null;
+    watch_battery?: number | null;
+    headphones_connected?: boolean;
+  };
 }
 
 export interface Device {

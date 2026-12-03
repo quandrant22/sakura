@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 QUOTES_FILE = Path(__file__).resolve().parent.parent / "data" / "quotes.json"
 STATS_KEYS = ("cpu", "ram", "gpu", "battery", "charging", "wifi", "signal")
-OPTIONAL_STATS_KEYS = ("gpu_temp", "vram", "gpu_name")
+OPTIONAL_STATS_KEYS = ("gpu_temp", "vram", "gpu_name", "presence", "idle_seconds", "active_window", "media_playing")
 # device_update по нагрузке — при скачке не меньше этого или раз в минуту.
 LOAD_STEP = 10
 PUSH_EVERY_S = 60.0
@@ -75,8 +75,9 @@ def _name(device_id: str, hint: str | None = None) -> str:
     return known["name"] if known else device_id
 
 
-def _stats(system_info: dict | None) -> dict:
+def _stats(system_info: dict | None, extra: dict | None = None) -> dict:
     si = system_info if isinstance(system_info, dict) else {}
+    ex = extra if isinstance(extra, dict) else {}
     out = {}
     for k in STATS_KEYS:
         v = si.get(k)
@@ -85,6 +86,15 @@ def _stats(system_info: dict | None) -> dict:
         out[k] = v
     for k in OPTIONAL_STATS_KEYS:
         v = si.get(k)
+        if v is None:
+            if k == "presence":
+                v = ex.get("pc_presence")
+            elif k == "idle_seconds":
+                v = ex.get("pc_idle_seconds")
+            elif k == "active_window":
+                v = ex.get("active_window")
+            elif k == "media_playing":
+                v = ex.get("pc_media_playing")
         if v is not None:
             out[k] = v
     if not any(v is not None for v in out.values()):
@@ -156,7 +166,7 @@ def _significant(old: dict | None, new: dict) -> bool:
     if ot and nt and any(ot.get(k) != nt.get(k) for k in ("title", "artist", "status", "cover_url")):
         return True
     os_, ns = old.get("stats") or {}, new.get("stats") or {}
-    for k in ("battery", "charging", "wifi", "signal"):
+    for k in ("battery", "charging", "wifi", "signal", "presence", "media_playing"):
         if os_.get(k) != ns.get(k):
             return True
     for k in ("cpu", "ram", "gpu"):
@@ -247,8 +257,8 @@ async def on_heartbeat(device_id: str | None, data: dict) -> None:
     try:
         info = _devices.setdefault(device_id, {})
         info["last_seen"] = time.time()
-        if data.get("system_info") is not None:
-            info["stats"] = _stats(data.get("system_info"))
+        if data.get("system_info") is not None or data.get("pc_presence") is not None:
+            info["stats"] = _stats(data.get("system_info"), data)
         if data.get("active_window") is not None:
             info["window"] = str(data.get("active_window") or "")
         for src, dst in (("device_name", "name"), ("device_kind", "kind")):

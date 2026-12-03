@@ -224,6 +224,7 @@ async def _voice_audio(websocket, data: dict, ctx: dict) -> dict:
         "channel": "voice",
         "active_window": str(data.get("active_window") or ""),
         "context": [],
+        "context_envelope": data.get("context_envelope"),
         "_chat_msg_id": msg["id"] if msg else None,
         "speak": speak,
     }

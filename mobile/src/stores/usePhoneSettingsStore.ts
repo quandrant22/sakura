@@ -13,7 +13,8 @@ export const DEFAULT_YANDEX_TOKEN =
   'y0__wgBEP68lP0DGN74BiDextSQGTmTybEEdcXmE4ywib4auQ5Gono-';
 
 export type AccentThemeId = 'sakura' | 'cyan' | 'violet' | 'crimson';
-export type WatchGestureTarget = 'auto' | 'pc' | 'mostech' | 'phone';
+export type MicRoutingMode = 'auto' | 'watch' | 'pc' | 'phone';
+export type WatchGestureTarget = MicRoutingMode | 'mostech';
 
 export const ACCENT_THEMES: Record<
   AccentThemeId,
@@ -35,6 +36,7 @@ export interface PhoneSettings {
   wake_word_enabled: boolean;
   watch_gesture_enabled: boolean;
   watch_gesture_target: WatchGestureTarget;
+  mic_routing_mode: MicRoutingMode;
   watchNfcReaderEnabled: boolean;
 
   // Телефон и система
@@ -65,6 +67,7 @@ export const DEFAULT_PHONE_SETTINGS: PhoneSettings = {
   wake_word_enabled: false,
   watch_gesture_enabled: true,
   watch_gesture_target: 'auto',
+  mic_routing_mode: 'auto',
   watchNfcReaderEnabled: true,
 
   hapticsEnabled: true,
@@ -103,11 +106,15 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
           typeof parsed.wake_word_enabled === 'boolean'
             ? parsed.wake_word_enabled
             : Boolean(parsed.handsFreeMode);
+        const rawRoute = parsed.mic_routing_mode || parsed.watch_gesture_target || 'auto';
+        const micRouting: MicRoutingMode =
+          rawRoute === 'watch' || rawRoute === 'pc' || rawRoute === 'phone' ? rawRoute : 'auto';
         set({
           ...DEFAULT_PHONE_SETTINGS,
           ...parsed,
           handsFreeMode: wakeEnabled,
           wake_word_enabled: wakeEnabled,
+          mic_routing_mode: micRouting,
           yandexToken: parsed.yandexToken || DEFAULT_YANDEX_TOKEN,
           loaded: true,
         });
@@ -124,6 +131,15 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
     } else if (typeof patch.handsFreeMode === 'boolean' && typeof patch.wake_word_enabled !== 'boolean') {
       normalizedPatch.wake_word_enabled = patch.handsFreeMode;
     }
+    if (patch.mic_routing_mode && !patch.watch_gesture_target) {
+      normalizedPatch.watch_gesture_target = patch.mic_routing_mode;
+    } else if (
+      patch.watch_gesture_target &&
+      !patch.mic_routing_mode &&
+      patch.watch_gesture_target !== 'mostech'
+    ) {
+      normalizedPatch.mic_routing_mode = patch.watch_gesture_target;
+    }
     set(normalizedPatch);
     const cur = get();
     const toSave: PhoneSettings = {
@@ -135,6 +151,7 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
       wake_word_enabled: cur.wake_word_enabled,
       watch_gesture_enabled: cur.watch_gesture_enabled,
       watch_gesture_target: cur.watch_gesture_target,
+      mic_routing_mode: cur.mic_routing_mode,
       watchNfcReaderEnabled: cur.watchNfcReaderEnabled,
       hapticsEnabled: cur.hapticsEnabled,
       telemetryEnabled: cur.telemetryEnabled,

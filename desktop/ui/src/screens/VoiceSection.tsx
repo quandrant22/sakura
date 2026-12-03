@@ -59,7 +59,7 @@ export function VoiceSection() {
       <div className="grid grid-cols-[220px_1fr] items-center gap-4 border-b border-line py-3">
         <div>
           <div className="text-ink">Активация жестом с часов</div>
-          <div className="text-xs text-ink-dim">Тихо включать микрофон ПК по жесту с Galaxy Watch 4 (в играх и Discord)</div>
+          <div className="text-xs text-ink-dim">Тихо включать микрофон по двойному щипку с Galaxy Watch 4</div>
         </div>
         <label className="flex cursor-pointer items-center gap-2 text-ink">
           <input
@@ -72,6 +72,23 @@ export function VoiceSection() {
             {(s?.watch_gesture_enabled ?? true) ? "Разрешено" : "Отключено"}
           </span>
         </label>
+      </div>
+      <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
+        <div>
+          <div className="text-ink">Роутинг микрофона</div>
+          <div className="text-xs text-ink-dim">Откуда слушать голос при жесте (Авто учитывает AT_DESK / AWAY)</div>
+        </div>
+        <select
+          aria-label="Роутинг микрофона"
+          className={input}
+          value={String(s?.mic_routing_mode ?? "auto")}
+          onChange={(e) => void set("mic_routing_mode", e.target.value)}
+        >
+          <option value="auto">Авто (ПК за столом / Часы вдали)</option>
+          <option value="watch">Всегда микрофон часов</option>
+          <option value="pc">Всегда микрофон ПК</option>
+          <option value="phone">Всегда микрофон телефона</option>
+        </select>
       </div>
       <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
         <div><div className="text-ink">Чувствительность «Сакура»</div><div className="text-xs text-ink-dim">Авто подстраивается под шум</div></div>

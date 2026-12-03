@@ -106,12 +106,17 @@ export default function CoreHubScreen() {
           <Text
             key={fontsLoaded ? 'sakura-orb' : 'sakura-sys'}
             style={styles.brandText}
+            numberOfLines={1}
             allowFontScaling={false}>
             SAKURA
           </Text>
           <View style={styles.dividerV} />
           <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
-          <Text style={styles.stateMicro} numberOfLines={1} allowFontScaling={false}>
+          <Text
+            style={styles.stateMicro}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            allowFontScaling={false}>
             {isConnected ? stateTheme.label : linkState === 'connecting' ? 'Связь…' : 'Оффлайн'}
           </Text>
         </View>
@@ -318,10 +323,10 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   brandChip: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    flexShrink: 1,
     minWidth: 0,
     paddingHorizontal: 10,
     paddingVertical: 7,
@@ -334,17 +339,17 @@ const styles = StyleSheet.create({
   brandText: {
     fontFamily: SakuraFonts.display,
     flexShrink: 0,
-    minWidth: 68,
     fontSize: 11.5,
     lineHeight: 15,
     color: SakuraColors.ink,
-    letterSpacing: 0.4,
-    paddingHorizontal: 2,
+    letterSpacing: 0.45,
+    paddingHorizontal: 3,
     includeFontPadding: false,
   },
   dividerV: {
     width: 1,
     height: 12,
+    flexShrink: 0,
     backgroundColor: SakuraColors.lineStrong,
   },
   statusDot: {
@@ -355,6 +360,7 @@ const styles = StyleSheet.create({
   },
   stateMicro: {
     flexShrink: 1,
+    minWidth: 0,
     fontSize: 10.5,
     color: SakuraColors.inkDim,
     fontWeight: '600',
@@ -362,8 +368,8 @@ const styles = StyleSheet.create({
   pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
+    gap: 4,
+    paddingHorizontal: 9,
     paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,

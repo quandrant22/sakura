@@ -28,6 +28,10 @@ function Invoke-Adb([string[]]$Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "adb $($Arguments -join ' ') failed" }
 }
 
+function Grant-Perm([string]$Serial, [string]$Pkg, [string]$Perm) {
+  & $adb -s $Serial shell pm grant $Pkg $Perm 2>$null | Out-Null
+}
+
 function Get-CertSha256([string]$ApkPath) {
   if (-not $apksigner) { return $null }
   $out = & $apksigner verify --print-certs $ApkPath 2>&1
@@ -82,7 +86,6 @@ function Resolve-ConnectedDevices {
     }
   }
 
-  # Pick one live serial per hardware device: prefer USB (neither mDNS nor IP), then IP:port, then clean mDNS without (N)
   $deduped = $candidates |
     Group-Object HwSerial |
     ForEach-Object {
@@ -138,7 +141,7 @@ if (-not $SkipBuild) {
     try {
       $gradlew = Join-Path $mobile "android\gradlew.bat"
       # Always build standalone release APKs so :app never depends on Metro
-      & $gradlew ":app:assembleRelease" ":wear:assembleRelease" ":watchface:assembleRelease"
+      & $gradlew ":app:assembleRelease" ":wear:assembleRelease"
       if ($LASTEXITCODE -ne 0) { throw "Android release build failed" }
     } finally {
       Pop-Location
@@ -152,19 +155,15 @@ if (-not $SkipBuild) {
 
 $phoneApk = Join-Path $mobile "android\app\build\outputs\apk\release\app-release.apk"
 $watchApk = Join-Path $mobile "android\wear\build\outputs\apk\release\wear-release.apk"
-$watchFaceApk = Join-Path $mobile "android\watchface\build\outputs\apk\release\watchface-release.apk"
 
 if (-not (Test-Path $phoneApk)) { throw "Phone APK not found: $phoneApk" }
 if (-not (Test-Path $watchApk)) { throw "Watch APK not found: $watchApk" }
-if (-not (Test-Path $watchFaceApk)) { throw "Watch-face APK not found: $watchFaceApk" }
 
 $appSig = Get-CertSha256 $phoneApk
 $wearSig = Get-CertSha256 $watchApk
-$wfSig = Get-CertSha256 $watchFaceApk
 Write-Host "Signatures SHA-256:"
-Write-Host "  :app       = $appSig"
-Write-Host "  :wear      = $wearSig"
-Write-Host "  :watchface = $wfSig"
+Write-Host "  :app  = $appSig"
+Write-Host "  :wear = $wearSig"
 if ($appSig -and $wearSig -and $appSig -ne $wearSig) {
   throw "Signing certificate mismatch between :app ($appSig) and :wear ($wearSig)"
 }
@@ -194,13 +193,30 @@ if ($PhoneSerial) {
     }
   }
   Invoke-Adb @("-s", $PhoneSerial, "install", "-r", $phoneApk)
+  Grant-Perm $PhoneSerial "ru.sakura.mobile" "android.permission.BLUETOOTH_CONNECT"
+  Grant-Perm $PhoneSerial "ru.sakura.mobile" "android.permission.BLUETOOTH_SCAN"
+  Grant-Perm $PhoneSerial "ru.sakura.mobile" "android.permission.RECORD_AUDIO"
+  Grant-Perm $PhoneSerial "ru.sakura.mobile" "android.permission.POST_NOTIFICATIONS"
+  & $adb -s $PhoneSerial shell am start -n ru.sakura.mobile/.MainActivity 2>&1 | Out-Null
+  Write-Host "A34 :app installed and launched."
 }
 
 if ($WatchSerial) {
+  Write-Host "Removing legacy ru.sakura.mobile.watchface package (if present)..."
+  & $adb -s $WatchSerial uninstall ru.sakura.mobile.watchface 2>&1 | Out-Null
+
   Invoke-Adb @("-s", $WatchSerial, "install", "-r", $watchApk)
-  Invoke-Adb @("-s", $WatchSerial, "install", "-r", $watchFaceApk)
+  Grant-Perm $WatchSerial "ru.sakura.mobile" "android.permission.BLUETOOTH_CONNECT"
+  Grant-Perm $WatchSerial "ru.sakura.mobile" "android.permission.BLUETOOTH_SCAN"
+  Grant-Perm $WatchSerial "ru.sakura.mobile" "android.permission.RECORD_AUDIO"
+  Grant-Perm $WatchSerial "ru.sakura.mobile" "android.permission.BODY_SENSORS"
+  Grant-Perm $WatchSerial "ru.sakura.mobile" "android.permission.ACTIVITY_RECOGNITION"
+
   Invoke-Adb @("-s", $WatchSerial, "shell", "settings", "put", "system", "accelerometer_rotation", "0")
-  Write-Host "Watch accelerometer_rotation set to 0."
+  & $adb -s $WatchSerial shell cmd role add-role-holder android.app.role.HOME ru.sakura.mobile 2>&1 | Out-Null
+  & $adb -s $WatchSerial shell cmd package set-home-activity ru.sakura.mobile/ru.sakura.mobile.wear.SakuraHomeActivity 2>&1 | Out-Null
+  & $adb -s $WatchSerial shell am start -a android.intent.action.MAIN -c android.intent.category.HOME -n ru.sakura.mobile/ru.sakura.mobile.wear.SakuraHomeActivity 2>&1 | Out-Null
+  Write-Host "SakuraOS (:wear) installed, set as HOME launcher, and accelerometer_rotation=0 applied."
 }
 
 Write-Host "Build and install complete."

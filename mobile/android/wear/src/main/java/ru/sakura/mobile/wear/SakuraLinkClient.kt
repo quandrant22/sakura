@@ -1,0 +1,410 @@
+package ru.sakura.mobile.wear
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArraySet
+
+/**
+ * Direct Bluetooth RFCOMM client ("SakuraLink") between Galaxy Watch 4 and Galaxy A34.
+ * Works 100% without Wi-Fi or Google Play Services Data Layer.
+ */
+object SakuraLinkClient {
+  val SAKURA_LINK_UUID: UUID = UUID.fromString("f8b4c9e0-7a1d-4e2b-9c3f-5a6b7c8d9e0f")
+  const val PREFS_NAME = "sakura_os_prefs"
+  const val KEY_LAST_TELEMETRY = "last_telemetry_json"
+  const val KEY_MIC_ROUTE = "mic_route_mode"
+  const val KEY_STEPS_DAY = "steps_day_key"
+  const val KEY_STEPS_BASELINE = "steps_day_baseline"
+
+  const val ACTION_TELEMETRY = "ru.sakura.mobile.wear.TELEMETRY"
+  const val ACTION_REPLY = "ru.sakura.mobile.wear.REPLY"
+  const val ACTION_STATE = "ru.sakura.mobile.wear.STATE"
+  const val ACTION_LINK = "ru.sakura.mobile.wear.LINK"
+  const val ACTION_DOUBLE_PINCH = "ru.sakura.mobile.wear.DOUBLE_PINCH"
+
+  private const val TAG = "SakuraLink"
+
+  interface Listener {
+    fun onTelemetryUpdated(telemetry: ClanTelemetry, remoteState: String?)
+    fun onReplyReceived(text: String, state: String?)
+    fun onLinkChanged(connected: Boolean)
+  }
+
+  private val listeners = CopyOnWriteArraySet<Listener>()
+  private val writeLock = Any()
+
+  @Volatile
+  private var activeSocket: BluetoothSocket? = null
+
+  @Volatile
+  private var writer: BufferedWriter? = null
+
+  @Volatile
+  var isConnected: Boolean = false
+    private set
+
+  @Volatile
+  var latestTelemetry: ClanTelemetry = ClanTelemetry()
+    private set
+
+  @Volatile
+  var lastRemoteState: String? = null
+    private set
+
+  @Volatile
+  private var reconnectWakeup: (() -> Unit)? = null
+
+  fun addListener(listener: Listener) {
+    listeners.add(listener)
+  }
+
+  fun removeListener(listener: Listener) {
+    listeners.remove(listener)
+  }
+
+  fun setReconnectWakeup(cb: (() -> Unit)?) {
+    reconnectWakeup = cb
+  }
+
+  fun triggerReconnect() {
+    reconnectWakeup?.invoke()
+  }
+
+  fun hydrateFromPrefs(context: Context) {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_LAST_TELEMETRY, null)
+    if (!raw.isNullOrBlank()) {
+      parseAndApplyTelemetry(context, raw, broadcast = false)
+    }
+  }
+
+  fun hasBluetoothPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+        PackageManager.PERMISSION_GRANTED
+    }
+    return true
+  }
+
+  @SuppressLint("MissingPermission")
+  fun connectAndPump(
+    context: Context,
+    shouldKeepRunning: () -> Boolean,
+    onSleepWait: (Long) -> Unit
+  ) {
+    var backoffMs = 1500L
+    while (shouldKeepRunning()) {
+      if (!hasBluetoothPermission(context)) {
+        Log.w(TAG, "Missing BLUETOOTH_CONNECT permission; waiting...")
+        setConnected(context, false)
+        onSleepWait(4000L)
+        continue
+      }
+
+      val mgr = context.getSystemService(BluetoothManager::class.java)
+      val adapter: BluetoothAdapter? = mgr?.adapter
+      if (adapter == null || !adapter.isEnabled) {
+        Log.w(TAG, "Bluetooth adapter unavailable or disabled")
+        setConnected(context, false)
+        onSleepWait(4000L)
+        continue
+      }
+
+      val candidates = pickPhoneCandidates(adapter)
+      if (candidates.isEmpty()) {
+        Log.w(TAG, "No bonded Bluetooth phone found")
+        setConnected(context, false)
+        onSleepWait(5000L)
+        continue
+      }
+
+      var connectedThisPass = false
+      for (device in candidates) {
+        if (!shouldKeepRunning()) break
+        var socket: BluetoothSocket? = null
+        try {
+          try {
+            adapter.cancelDiscovery()
+          } catch (_: Exception) {}
+
+          Log.i(TAG, "Connecting RFCOMM SakuraLink to ${device.name} (${device.address})...")
+          socket = device.createInsecureRfcommSocketToServiceRecord(SAKURA_LINK_UUID)
+          socket.connect()
+
+          synchronized(writeLock) {
+            activeSocket = socket
+            writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+          }
+          connectedThisPass = true
+          backoffMs = 1500L
+          setConnected(context, true)
+          Log.i(TAG, "RFCOMM SakuraLink CONNECTED to ${device.name} (Wi-Fi independent)")
+
+          sendJson(JSONObject().put("type", "sync").put("ts", System.currentTimeMillis()).toString())
+          sendHealthPing()
+
+          val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
+          while (shouldKeepRunning()) {
+            val line = reader.readLine() ?: break
+            if (line.isBlank()) continue
+            handleIncomingLine(context, line)
+          }
+        } catch (e: Exception) {
+          Log.w(TAG, "RFCOMM link error with ${device.name}: ${e.message}")
+        } finally {
+          synchronized(writeLock) {
+            writer = null
+            activeSocket = null
+          }
+          try {
+            socket?.close()
+          } catch (_: Exception) {}
+          setConnected(context, false)
+        }
+      }
+
+      if (shouldKeepRunning()) {
+        if (!connectedThisPass) {
+          backoffMs = (backoffMs * 3L / 2L).coerceAtMost(8000L)
+        }
+        onSleepWait(backoffMs)
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun pickPhoneCandidates(adapter: BluetoothAdapter): List<BluetoothDevice> {
+    val bonded = try {
+      adapter.bondedDevices?.toList().orEmpty()
+    } catch (_: Exception) {
+      emptyList()
+    }
+    if (bonded.isEmpty()) return emptyList()
+    return bonded.sortedBy { dev ->
+      val major = dev.bluetoothClass?.majorDeviceClass
+      val name = (dev.name ?: "").lowercase(Locale.ROOT)
+      when {
+        name.contains("a34") || name.contains("galaxy a") || name.contains("sm-a346") -> 0
+        major == BluetoothClass.Device.Major.PHONE -> 1
+        major == BluetoothClass.Device.Major.COMPUTER -> 2
+        else -> 3
+      }
+    }
+  }
+
+  private fun setConnected(context: Context, connected: Boolean) {
+    val changed = isConnected != connected
+    isConnected = connected
+    latestTelemetry = latestTelemetry.copy(btConnected = connected, phoneOnline = connected || latestTelemetry.phoneOnline)
+    if (changed) {
+      listeners.forEach { it.onLinkChanged(connected) }
+      context.sendBroadcast(
+        Intent(ACTION_LINK).setPackage(context.packageName).putExtra("connected", connected)
+      )
+    }
+  }
+
+  private fun handleIncomingLine(context: Context, line: String) {
+    try {
+      val obj = JSONObject(line)
+      when (obj.optString("type")) {
+        "ping" -> {
+          sendJson(JSONObject().put("type", "pong").put("ts", System.currentTimeMillis()).toString())
+        }
+        "pong" -> Unit
+        "telemetry" -> {
+          val payload = obj.optJSONObject("payload")?.toString() ?: line
+          parseAndApplyTelemetry(context, payload, broadcast = true)
+        }
+        "reply" -> {
+          val text = obj.optString("text", "")
+          val state = obj.optString("state", "speaking").takeIf { it.isNotBlank() }
+          lastRemoteState = state
+          listeners.forEach { it.onReplyReceived(text, state) }
+          context.sendBroadcast(
+            Intent(ACTION_REPLY)
+              .setPackage(context.packageName)
+              .putExtra("reply", text)
+              .putExtra("state", state)
+          )
+        }
+        "state" -> {
+          val state = obj.optString("state", "idle")
+          lastRemoteState = state
+          listeners.forEach { it.onTelemetryUpdated(latestTelemetry, state) }
+          context.sendBroadcast(
+            Intent(ACTION_STATE).setPackage(context.packageName).putExtra("state", state)
+          )
+        }
+        else -> {
+          if (obj.has("pc") || obj.has("vps") || obj.has("a34")) {
+            parseAndApplyTelemetry(context, line, broadcast = true)
+          }
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Malformed RFCOMM line: ${e.message}")
+    }
+  }
+
+  fun updateLocalSensors(
+    watchBattery: Int? = latestTelemetry.watchBattery,
+    heartRate: Int? = latestTelemetry.heartRate,
+    stepsToday: Int? = latestTelemetry.stepsToday,
+    lastStepDetectedAtMs: Long = latestTelemetry.lastStepDetectedAtMs
+  ) {
+    latestTelemetry = latestTelemetry.copy(
+      watchBattery = watchBattery,
+      heartRate = heartRate,
+      stepsToday = stepsToday,
+      lastStepDetectedAtMs = lastStepDetectedAtMs
+    )
+  }
+
+  fun parseAndApplyTelemetry(context: Context, json: String, broadcast: Boolean) {
+    try {
+      val root = JSONObject(json)
+      val pc = root.optJSONObject("pc")
+      val mostech = root.optJSONObject("mostech")
+      val phone = root.optJSONObject("phone")
+      val vps = root.optJSONObject("vpsInfo") ?: root.optJSONObject("vps")
+
+      fun optInt(obj: JSONObject?, key: String): Int? =
+        obj?.opt(key)?.takeIf { it != JSONObject.NULL }?.toString()?.toDoubleOrNull()?.toInt()
+
+      fun optDouble(obj: JSONObject?, key: String): Double? =
+        obj?.opt(key)?.takeIf { it != JSONObject.NULL }?.toString()?.toDoubleOrNull()
+
+      val pcOnline = root.optString("pc", "").equals("ON", ignoreCase = true) ||
+        pc?.optBoolean("online", false) == true
+      val mostechOnline = root.optBoolean("mostechOnline", false) ||
+        mostech?.optBoolean("online", false) == true
+      val vpsOnline = root.optString("vps", "").equals("ON", ignoreCase = true) ||
+        vps?.optBoolean("online", false) == true
+      val phoneOnline = isConnected ||
+        root.optString("a34", "").equals("ON", ignoreCase = true) ||
+        phone?.optString("link", "").equals("online", ignoreCase = true)
+
+      val pcPresence = pc?.optString("presence", "")
+        ?.takeIf { it.isNotBlank() }
+        ?: root.optString("pcPresence", "AWAY").ifBlank { "AWAY" }
+
+      val next = latestTelemetry.copy(
+        pcOnline = pcOnline,
+        pcCpu = optInt(pc, "cpu") ?: optInt(root, "pcCpu"),
+        pcTemp = optDouble(pc, "temp") ?: optDouble(root, "pcTemp"),
+        pcGpu = optInt(pc, "gpu"),
+        pcRam = optInt(pc, "ram"),
+        pcPresence = pcPresence.uppercase(Locale.US),
+        pcIdleSeconds = optInt(pc, "idleSeconds") ?: optInt(root, "pcIdleSeconds"),
+        pcActiveWindow = pc?.optString("activeWindow", "").orEmpty()
+          .ifBlank { root.optString("pcActiveWindow", "") },
+        pcMediaPlaying = pc?.optBoolean("mediaPlaying", false) == true ||
+          root.optBoolean("pcMediaPlaying", false),
+        mostechOnline = mostechOnline,
+        mostechCpu = optInt(mostech, "cpu") ?: optInt(root, "mostechCpu"),
+        phoneOnline = phoneOnline,
+        phoneBattery = optInt(phone, "battery") ?: optInt(root, "a34Battery"),
+        headphonesConnected = phone?.optBoolean("headphonesConnected", false) == true ||
+          root.optBoolean("headphonesConnected", false),
+        vpsOnline = vpsOnline,
+        ping = optInt(vps, "ping") ?: optInt(root, "vpsPing"),
+        watchGestureEnabled = root.optBoolean("watchGestureEnabled", latestTelemetry.watchGestureEnabled),
+        wakeWordEnabled = root.optBoolean("wakeWordEnabled", latestTelemetry.wakeWordEnabled),
+        btConnected = isConnected
+      )
+      latestTelemetry = next
+      val remoteState = root.optString("state", "").takeIf { it.isNotBlank() }
+      lastRemoteState = remoteState
+
+      if (broadcast) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+          .edit()
+          .putString(KEY_LAST_TELEMETRY, json)
+          .apply()
+
+        listeners.forEach { it.onTelemetryUpdated(next, remoteState) }
+        context.sendBroadcast(
+          Intent(ACTION_TELEMETRY).setPackage(context.packageName).putExtra("telemetry", json)
+        )
+      }
+    } catch (e: Exception) {
+      Log.e(TAG, "Failed to parse telemetry JSON", e)
+    }
+  }
+
+  fun sendJson(json: String): Boolean {
+    synchronized(writeLock) {
+      val w = writer ?: return false
+      return try {
+        w.write(json)
+        w.write("\n")
+        w.flush()
+        true
+      } catch (e: Exception) {
+        Log.w(TAG, "RFCOMM write failed: ${e.message}")
+        try {
+          activeSocket?.close()
+        } catch (_: Exception) {}
+        writer = null
+        activeSocket = null
+        false
+      }
+    }
+  }
+
+  fun sendHealthPing(): Boolean {
+    val t = latestTelemetry
+    val payload = JSONObject()
+      .put("type", "watch_health")
+      .put("battery", t.watchBattery ?: JSONObject.NULL)
+      .put("heartRate", t.heartRate ?: JSONObject.NULL)
+      .put("steps", t.stepsToday ?: JSONObject.NULL)
+      .put("activityState", t.activityState(SystemClock.elapsedRealtime()))
+      .put("timestamp", System.currentTimeMillis())
+      .toString()
+    return sendJson(payload)
+  }
+
+  fun sendSyncRequest(): Boolean =
+    sendJson(JSONObject().put("type", "sync").put("ts", System.currentTimeMillis()).toString())
+
+  fun sendPinchWake(source: String, targetMic: String, envelope: JSONObject): Boolean {
+    val payload = JSONObject()
+      .put("type", "gesture_wake")
+      .put("source", source)
+      .put("targetMic", targetMic)
+      .put("context_envelope", envelope)
+      .put("timestamp", System.currentTimeMillis())
+      .toString()
+    return sendJson(payload)
+  }
+
+  fun sendContextEnvelope(envelope: JSONObject): Boolean {
+    val payload = JSONObject()
+      .put("type", "context_envelope")
+      .put("context_envelope", envelope)
+      .put("timestamp", System.currentTimeMillis())
+      .toString()
+    return sendJson(payload)
+  }
+}

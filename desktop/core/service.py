@@ -44,6 +44,7 @@ DEFAULT_SETTINGS = {
     "wake_word_enabled": True,
     "watch_gesture_enabled": True,
     "watch_gesture_target": "auto",
+    "mic_routing_mode": "auto",
 }
 # Ключи настроек, которые интерфейс может менять (остальное — через .env).
 SETTINGS_KEYS = frozenset(DEFAULT_SETTINGS) | {"autostart", "game_processes", "wake_sensitivity",
@@ -54,7 +55,7 @@ SETTINGS_KEYS = frozenset(DEFAULT_SETTINGS) | {"autostart", "game_processes", "w
                                                "game_presence_default", "game_presence", "stage_enabled",
                                                "stage_subtitles_always", "game_not_processes", "game_autoclip",
                                                "game_duck", "wake_word_enabled", "watch_gesture_enabled",
-                                               "watch_gesture_target"}
+                                               "watch_gesture_target", "mic_routing_mode"}
 # Встроенный сценарий «Фокус» на сервере.
 FOCUS_SCENARIO_ID = "focus"
 

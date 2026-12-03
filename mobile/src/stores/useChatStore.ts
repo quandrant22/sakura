@@ -10,6 +10,7 @@ import { sakuraClient } from '../api/client';
 import { Message, SakuraState, SakuraStatus } from '../api/types';
 import { ttsPlayer } from '../services/ttsPlayer';
 import { getActiveTabRoute } from '../utils/activeRoute';
+import { buildPhoneContextEnvelope } from '../utils/contextEnvelope';
 import { useMusicStore } from './useMusicStore';
 import { usePhoneSettingsStore } from './usePhoneSettingsStore';
 
@@ -73,7 +74,8 @@ interface ChatState {
   sendMessage: (text: string, channel?: 'text' | 'voice') => Promise<void>;
   sendVoiceAudioBase64: (
     base64: string,
-    mimeType?: string
+    mimeType?: string,
+    triggerType?: 'pinch_gesture' | 'voice_wake' | 'button'
   ) => Promise<{ transcript: string }>;
   setSakuraState: (state: SakuraState) => void;
   addMessage: (message: Message) => void;
@@ -336,9 +338,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     try {
+      const env = await buildPhoneContextEnvelope({
+        textOrAudio: trimmed,
+        isAudio: false,
+        originDevice: 'phone',
+        triggerType: 'button',
+        preferredReplyDevice: 'phone',
+      });
       if (effectiveChannel === 'text') {
         try {
-          const ack = await sakuraClient.sendChatMessage(trimmed, clientMsgId, speak);
+          const ack = await sakuraClient.sendChatMessage(trimmed, clientMsgId, speak, env);
           if (ack?.id) {
             set((state) => ({
               messages: state.messages.map((m) =>
@@ -353,7 +362,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }
         }
       }
-      await sakuraClient.sendVoiceCommand(trimmed, effectiveChannel, speak);
+      await sakuraClient.sendVoiceCommand(trimmed, effectiveChannel, speak, env);
     } catch (e) {
       console.warn('[useChatStore] Failed to send message:', e);
     } finally {
@@ -361,11 +370,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  sendVoiceAudioBase64: async (base64: string, mimeType = 'audio/mp4') => {
+  sendVoiceAudioBase64: async (
+    base64: string,
+    mimeType = 'audio/mp4',
+    triggerType: 'pinch_gesture' | 'voice_wake' | 'button' = 'button'
+  ) => {
     const speak = usePhoneSettingsStore.getState().voiceRepliesEnabled;
     set({ isSending: true, sakuraState: 'thinking' });
     try {
-      const res = await sakuraClient.sendVoiceAudio(base64, mimeType, speak);
+      const env = await buildPhoneContextEnvelope({
+        textOrAudio: base64,
+        isAudio: true,
+        audioMime: mimeType,
+        originDevice: 'phone',
+        triggerType,
+        preferredReplyDevice: 'phone',
+      });
+      const res = await sakuraClient.sendVoiceAudio(base64, mimeType, speak, env);
       if (!res?.transcript) {
         set({ sakuraState: 'idle', isSending: false });
         return { transcript: '' };
