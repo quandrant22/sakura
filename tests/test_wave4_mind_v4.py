@@ -776,24 +776,49 @@ def test_media_photo_intimate_mode_gemma_and_stealth_delete(monkeypatch):
     assert 556 in im.pop_tg_messages(777)
 
 
-def test_intimate_tpm_diet_drops_memory_graph_rules_and_caps_dialogue_14(monkeypatch):
-    # 1. Окно RAM-диалога 18+ ограничено 14 репликами (7 пар)
-    assert im.DIALOGUE_LIMIT == 14
+def test_master_and_intimate_addressing_rules():
+    master_prompt = personality.get_system_prompt(mode="master")
+    intimate_prompt = personality.get_system_prompt(mode="intimate")
+    from pathlib import Path as _P
+    master_md = _P("persona/master.md").read_text(encoding="utf-8")
+    intimate_md = _P("persona/intimate.md").read_text(encoding="utf-8")
+
+    # В обычном режиме: чёткое требование называть «Мастер» (на «ты») без конфликта с прислугой
+    assert "ОБЯЗАТЕЛЬНО называй пользователя вслух «Мастер» (на «ты»)" in master_prompt
+    assert "ОБЯЗАТЕЛЬНО называй пользователя вслух «Мастер» (на «ты»)" in master_md
+    assert "чопорная викторианская прислуга" not in master_md
+
+    # В 18+ режиме: живой микс «Мастер» / «милый» / «любимый» / «мой хороший»
+    assert "Называй его вслух и «Мастер», и нежными/страстными обращениями" in intimate_prompt
+    assert "Называй его вслух и «Мастер», и нежными/страстными обращениями" in personality.INTIMATE_INVARIANTS
+    assert "Называй его вслух и «Мастер», и нежными/страстными обращениями" in intimate_md
+
+
+def test_intimate_preserves_memory_rules_persona_docs_and_caps_dialogue_16(monkeypatch):
+    # 1. Окно RAM-диалога 18+ ограничено 16 репликами (8 пар)
+    assert im.DIALOGUE_LIMIT == 16
     im.mark("режим 18+", "tg_private")
     for i in range(12):
         im.remember_turn("tg_private", f"u{i}", f"m{i}")
     dlg = im.dialogue("tg_private")
-    assert len(dlg) == 14
-    assert dlg[0] == ("user", "u5") and dlg[-1] == ("model", "m11")
+    assert len(dlg) == 16
+    assert dlg[0] == ("user", "u4") and dlg[-1] == ("model", "m11")
 
-    # 2. _build_system при intimate не вызывает db memory / graph / rules
+    # 2. _build_system при intimate СОХРАНЯЕТ rules, memory, intimate_figure, intimate_kb и INTIMATE_INVARIANTS,
+    #    но вырезает caps/tasks/summary/coding/apps/fortune/ctx_block/graph
     called = []
-    monkeypatch.setattr("memory.db.get_memory_context", lambda q="": called.append("memory") or "MEM")
-    monkeypatch.setattr("modules.graph.get_graph_context", lambda q="": called.append("graph") or "GRAPH")
-    monkeypatch.setattr("modules.rules.get_rules_context", lambda: called.append("rules") or "RULES")
-    out = _run(P._build_system(query="помнишь что я люблю?", channel="tg_private"))
-    assert called == []
-    assert "MEM" not in out and "GRAPH" not in out and "RULES" not in out
+    monkeypatch.setattr("memory.db.get_memory_context", lambda q="": called.append("memory") or "MEM_FACT_18")
+    monkeypatch.setattr("modules.graph.get_graph_context", lambda q="": called.append("graph") or "GRAPH_NO")
+    monkeypatch.setattr("modules.rules.get_rules_context", lambda: called.append("rules") or "USER_RULE_18")
+    monkeypatch.setattr("sakura_core.persona.get", lambda name: f"DOC_{name}")
+
+    out = _run(P._build_system(query="помнишь что я люблю и мои правила?", channel="tg_private"))
+    assert "memory" in called and "rules" in called
+    assert "graph" not in called
+    assert "MEM_FACT_18" in out and "USER_RULE_18" in out
+    assert "DOC_intimate" in out and "DOC_intimate_figure" in out and "DOC_intimate_kb" in out
+    assert "ГРАНИЦЫ" in out
+    assert "GRAPH_NO" not in out and "КОДИНГ:" not in out
 
 
 def test_tts_gemini4_live_cascade_fallback_and_dedicated_api_key(monkeypatch):
