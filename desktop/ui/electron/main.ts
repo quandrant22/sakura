@@ -15,7 +15,8 @@ import {
 } from "./displays.js";
 import { readLayout, writeLayout } from "./layoutFile.js";
 import {
-  clampToArea, minSize, type Preset, presetSize, readBounds, snapToCorner, VIDEO_ASPECT, writeBounds,
+  clampToArea, minSize, ORB_PRESETS, orbPresetPx, type OrbSizePreset, type Preset, presetSize,
+  readBounds, snapToCorner, snapToEdges, VIDEO_ASPECT, writeBounds,
 } from "./miniWindow.js";
 import { pacFor } from "./pac.js";
 
@@ -36,6 +37,7 @@ const appIcon = path.join(here, "..", "..", "assets", "sakura.ico");
 
 let win: BrowserWindow | null = null;
 let miniWin: BrowserWindow | null = null;
+let orbWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
 const trayState = { mic: true, game: false };
@@ -107,6 +109,17 @@ function buildTrayMenu(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "Открыть", click: showWindow },
+      { label: "Плавающий Орб", type: "checkbox", checked: isOrbVisible(), click: () => void toggleOrbWindow() },
+      {
+        label: "Размер Орба",
+        submenu: (["S", "M", "L"] as const).map((sz) => ({
+          label: sz === "S" ? "Маленький (S)" : sz === "M" ? "Средний (M)" : "Большой (L)",
+          type: "radio" as const,
+          checked: orbSizePreset === sz,
+          click: () => setOrbSize(sz),
+        })),
+      },
+      { type: "separator" },
       { label: "Заглушить микрофон", type: "checkbox", checked: !trayState.mic, click: () => send("mic_toggle") },
       { label: "Игровой режим", type: "checkbox", checked: trayState.game, click: () => send("game_mode") },
       ...(coreState === "failed"
@@ -334,6 +347,209 @@ ipcMain.handle("autostart:get", () => app.getLoginItemSettings({ args: loginArgs
 ipcMain.handle("autostart:set", (_e, enabled: boolean) => {
   app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: process.execPath, args: loginArgs });
   return app.getLoginItemSettings({ args: loginArgs }).openAtLogin;
+});
+
+// ── Плавающий прозрачный ПК-Орб (?view=orb) ──────────────────────────
+// Прозрачное безрамочное окно поверх рабочего стола: 3D Neural Swarm Орб,
+// перетаскивание, мягкое прилипание к краям экрана, сохранение позиции и размера,
+// а при появлении HUD-капсулы или меню окно расширяется внутрь экрана, оставляя сам Орб на месте.
+let orbSizePreset: OrbSizePreset = "M";
+let orbAnchor = { x: 0, y: 0, initialized: false };
+let orbExpanded = { on: false, extraW: 0, extraH: 0 };
+let orbDragOrigin: { x: number; y: number } | null = null;
+
+function inferOrbPreset(px: number): OrbSizePreset {
+  if (px <= (ORB_PRESETS.S + ORB_PRESETS.M) / 2) return "S";
+  if (px >= (ORB_PRESETS.M + ORB_PRESETS.L) / 2) return "L";
+  return "M";
+}
+
+function isOrbVisible(): boolean {
+  return Boolean(orbWin && !orbWin.isDestroyed() && orbWin.isVisible());
+}
+
+function orbSideForAnchor(): "left" | "right" {
+  const px = orbPresetPx(orbSizePreset);
+  const d = screen.getDisplayMatching({ x: orbAnchor.x, y: orbAnchor.y, width: px, height: px });
+  const centerX = orbAnchor.x + px / 2;
+  return centerX >= d.workArea.x + d.workArea.width / 2 ? "left" : "right";
+}
+
+function orbStatusPayload() {
+  return { visible: isOrbVisible(), size: orbSizePreset, side: orbSideForAnchor() };
+}
+
+function notifyOrbState(): void {
+  const payload = orbStatusPayload();
+  win?.webContents.send("orb:changed", payload);
+  orbWin?.webContents.send("orb:changed", payload);
+  buildTrayMenu();
+}
+
+function initOrbAnchor(): void {
+  if (orbAnchor.initialized) return;
+  const saved = readBounds(miniBoundsFile, "orb");
+  if (saved) {
+    orbSizePreset = inferOrbPreset(saved.width);
+    const px = orbPresetPx(orbSizePreset);
+    const area = screen.getDisplayMatching(saved).workArea;
+    const clamped = snapToEdges({ x: saved.x, y: saved.y, width: px, height: px }, area, 0, 12);
+    orbAnchor = { x: clamped.x, y: clamped.y, initialized: true };
+    return;
+  }
+  const area = screen.getPrimaryDisplay().workArea;
+  const px = orbPresetPx(orbSizePreset);
+  orbAnchor = {
+    x: area.x + area.width - px - 28,
+    y: area.y + area.height - px - 36,
+    initialized: true,
+  };
+}
+
+function saveOrbBounds(): void {
+  const px = orbPresetPx(orbSizePreset);
+  writeBounds(miniBoundsFile, "orb", { x: orbAnchor.x, y: orbAnchor.y, width: px, height: px });
+}
+
+function applyOrbBounds(): void {
+  if (!orbWin || orbWin.isDestroyed()) return;
+  initOrbAnchor();
+  const px = orbPresetPx(orbSizePreset);
+  const side = orbSideForAnchor();
+  const extraW = orbExpanded.on ? Math.max(0, Math.round(orbExpanded.extraW)) : 0;
+  const extraH = orbExpanded.on ? Math.max(0, Math.round(orbExpanded.extraH)) : 0;
+  const totalW = px + extraW;
+  const totalH = Math.max(px, px + extraH);
+  const x = side === "left" ? orbAnchor.x - extraW : orbAnchor.x;
+  const y = orbAnchor.y - Math.round((totalH - px) / 2);
+  const area = screen.getDisplayMatching({ x: orbAnchor.x, y: orbAnchor.y, width: px, height: px }).workArea;
+  const clampedX = Math.max(area.x, Math.min(x, area.x + area.width - totalW));
+  const clampedY = Math.max(area.y, Math.min(y, area.y + area.height - totalH));
+  orbWin.setBounds({ x: Math.round(clampedX), y: Math.round(clampedY), width: Math.round(totalW), height: Math.round(totalH) });
+}
+
+function ensureOrbWindow(): BrowserWindow {
+  if (orbWin && !orbWin.isDestroyed()) return orbWin;
+  initOrbAnchor();
+  const px = orbPresetPx(orbSizePreset);
+  orbWin = new BrowserWindow({
+    x: orbAnchor.x,
+    y: orbAnchor.y,
+    width: px,
+    height: px,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    show: false,
+    title: "Sakura · Орб",
+    ...(process.platform === "win32" ? { type: "toolbar" } : {}),
+    webPreferences: {
+      preload: path.join(here, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  orbWin.setAlwaysOnTop(true, "floating");
+  orbWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  orbWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  orbWin.webContents.on("will-navigate", (e, url) => {
+    if (!devUrl || !url.startsWith(devUrl)) e.preventDefault();
+  });
+  orbWin.on("closed", () => {
+    orbWin = null;
+    notifyOrbState();
+  });
+  void loadPage(orbWin, "?view=orb");
+  return orbWin;
+}
+
+function showOrbWindow(): boolean {
+  const w = ensureOrbWindow();
+  orbExpanded = { on: false, extraW: 0, extraH: 0 };
+  applyOrbBounds();
+  if (!w.isVisible()) w.showInactive();
+  w.setAlwaysOnTop(true, "floating");
+  notifyOrbState();
+  return true;
+}
+
+function hideOrbWindow(): boolean {
+  if (orbWin && !orbWin.isDestroyed() && orbWin.isVisible()) {
+    orbWin.hide();
+  }
+  notifyOrbState();
+  return false;
+}
+
+function toggleOrbWindow(): boolean {
+  return isOrbVisible() ? hideOrbWindow() : showOrbWindow();
+}
+
+function setOrbSize(preset: OrbSizePreset): { visible: boolean; size: OrbSizePreset; side: "left" | "right" } {
+  if (!(preset in ORB_PRESETS)) return orbStatusPayload();
+  const oldPx = orbPresetPx(orbSizePreset);
+  orbSizePreset = preset;
+  const newPx = orbPresetPx(preset);
+  if (orbAnchor.initialized) {
+    // Сохраняем визуальный центр Орба при смене S/M/L
+    orbAnchor.x += Math.round((oldPx - newPx) / 2);
+    orbAnchor.y += Math.round((oldPx - newPx) / 2);
+    const area = screen.getDisplayMatching({ x: orbAnchor.x, y: orbAnchor.y, width: newPx, height: newPx }).workArea;
+    const snapped = snapToEdges({ x: orbAnchor.x, y: orbAnchor.y, width: newPx, height: newPx }, area, 0, 12);
+    orbAnchor.x = snapped.x;
+    orbAnchor.y = snapped.y;
+  }
+  applyOrbBounds();
+  saveOrbBounds();
+  notifyOrbState();
+  return orbStatusPayload();
+}
+
+ipcMain.handle("orb:toggle", () => toggleOrbWindow());
+ipcMain.handle("orb:show", () => showOrbWindow());
+ipcMain.handle("orb:hide", () => hideOrbWindow());
+ipcMain.handle("orb:set-size", (_e, preset: unknown) =>
+  setOrbSize(preset === "S" || preset === "M" || preset === "L" ? preset : "M"),
+);
+ipcMain.handle("orb:focus-main", () => { showWindow(); });
+ipcMain.handle("orb:state", () => orbStatusPayload());
+ipcMain.handle("orb:set-expanded", (_e, expanded: unknown, extraW: unknown, extraH: unknown) => {
+  orbExpanded = {
+    on: Boolean(expanded),
+    extraW: typeof extraW === "number" && Number.isFinite(extraW) ? Math.min(360, Math.max(0, extraW)) : 0,
+    extraH: typeof extraH === "number" && Number.isFinite(extraH) ? Math.min(260, Math.max(0, extraH)) : 0,
+  };
+  applyOrbBounds();
+  return orbSideForAnchor();
+});
+ipcMain.on("orb:drag-start", () => {
+  initOrbAnchor();
+  orbDragOrigin = { x: orbAnchor.x, y: orbAnchor.y };
+});
+ipcMain.on("orb:drag-move", (_e, dx: unknown, dy: unknown) => {
+  if (!orbDragOrigin || typeof dx !== "number" || typeof dy !== "number") return;
+  orbAnchor.x = Math.round(orbDragOrigin.x + dx);
+  orbAnchor.y = Math.round(orbDragOrigin.y + dy);
+  applyOrbBounds();
+});
+ipcMain.handle("orb:drag-end", () => {
+  orbDragOrigin = null;
+  initOrbAnchor();
+  const px = orbPresetPx(orbSizePreset);
+  const area = screen.getDisplayMatching({ x: orbAnchor.x, y: orbAnchor.y, width: px, height: px }).workArea;
+  const snapped = snapToEdges({ x: orbAnchor.x, y: orbAnchor.y, width: px, height: px }, area, 28, 14);
+  orbAnchor.x = snapped.x;
+  orbAnchor.y = snapped.y;
+  applyOrbBounds();
+  saveOrbBounds();
+  notifyOrbState();
+  return orbSideForAnchor();
 });
 
 // ── Мониторы и сцена (оверлей поверх игр и экрана) ─────────────────────
@@ -640,6 +856,9 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
     watchDisplays();
     createStage();
     await loadPage(win);
+    if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS) {
+      showOrbWindow();
+    }
   });
   app.on("before-quit", () => {
     quitting = true;

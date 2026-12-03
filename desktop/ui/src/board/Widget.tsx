@@ -1,10 +1,7 @@
-// Рамка виджета: заголовок — ручка перетаскивания; меню «⋮» и правый клик (Настройки, Дублировать,
-// Закрепить, Свернуть до заголовка, В отдельное окно, Сбросить виджет, Убрать); в режиме правки — «×»
-// и клавиатура: Alt+стрелки — сдвиг, Alt+Shift+стрелки — размер.
+// Рамка виджета Liquid Obsidian Glass: заголовок-ручка, меню «⋮» и ПКМ, тонкий верхний 1px блик.
 import { ChevronDown, ChevronUp, GripVertical, MoreVertical, Pin, X } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
-/** Классы для react-grid-layout: за что тянуть и что не начинает перетаскивание. */
 export const DRAG_HANDLE = "widget-handle";
 export const NO_DRAG = "widget-nodrag";
 
@@ -23,7 +20,6 @@ interface Props {
   title: string;
   icon?: ReactNode;
   editing: boolean;
-  /** Замок всей доски или закреплённый виджет — не тянется. */
   fixed: boolean;
   pinned: boolean;
   collapsed: boolean;
@@ -37,11 +33,11 @@ const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRigh
 function Menu({ title, pinned, collapsed, actions, onClose }: {
   title: string; pinned: boolean; collapsed: boolean; actions: WidgetActions; onClose(): void;
 }) {
-  const item = "w-full rounded-btn px-3 py-1.5 text-left text-xs text-ink hover:bg-panel disabled:opacity-40";
+  const item = "w-full rounded-xl px-3 py-1.5 text-left text-xs text-ink/90 transition-colors hover:bg-white/[0.08] hover:text-ink disabled:opacity-40";
   const run = (fn?: () => void) => () => { fn?.(); onClose(); };
   return (
     <div role="menu" aria-label={`Меню виджета «${title}»`} onMouseLeave={onClose}
-         className={NO_DRAG + " absolute right-2 top-10 z-30 w-52 rounded-btn border border-line bg-panel2 p-1 shadow-soft"}>
+         className={NO_DRAG + " stage-in liquid-glass absolute right-2 top-11 z-30 w-52 rounded-2xl p-1.5 shadow-soft"}>
       <button type="button" role="menuitem" className={item} disabled={!actions.settings} onClick={run(actions.settings)}>Настройки</button>
       <button type="button" role="menuitem" className={item} disabled={!actions.duplicate} onClick={run(actions.duplicate)}>Дублировать</button>
       <button type="button" role="menuitem" className={item} onClick={run(actions.toggleLock)}>{pinned ? "Открепить" : "Закрепить"}</button>
@@ -49,7 +45,8 @@ function Menu({ title, pinned, collapsed, actions, onClose }: {
         {collapsed ? "Развернуть" : "Свернуть до заголовка"}</button>
       <button type="button" role="menuitem" className={item} disabled={!actions.popout} onClick={run(actions.popout)}>В отдельное окно</button>
       <button type="button" role="menuitem" className={item} onClick={run(actions.reset)}>Сбросить виджет</button>
-      <button type="button" role="menuitem" className={item + " text-accent"} onClick={run(actions.remove)}>Убрать</button>
+      <div className="my-1 h-px bg-white/[0.07]" />
+      <button type="button" role="menuitem" className={item + " !text-coral-alert hover:!bg-coral-alert/15"} onClick={run(actions.remove)}>Убрать</button>
     </div>
   );
 }
@@ -65,17 +62,17 @@ export function Widget({ title, icon, editing, fixed, pinned, collapsed, bare, a
   };
   const remove = (
     <button type="button" onClick={actions.remove} aria-label={`Убрать виджет «${title}»`} title="Убрать с доски"
-            className={NO_DRAG + " grid h-7 w-7 shrink-0 place-items-center rounded-btn text-ink-dim hover:bg-panel2 hover:text-accent"}>
-      <X size={16} />
+            className={NO_DRAG + " grid h-7 w-7 shrink-0 place-items-center rounded-xl text-ink-dim transition-colors hover:bg-coral-alert/15 hover:text-coral-alert"}>
+      <X size={15} />
     </button>
   );
   const menuBtn = (
     <button type="button" onClick={() => setMenu(!menu)} aria-label={`Меню виджета «${title}»`} aria-haspopup="menu"
-            className={NO_DRAG + " grid h-7 w-7 shrink-0 place-items-center rounded-btn text-ink-dim hover:bg-panel2 hover:text-ink"}>
+            className={NO_DRAG + " grid h-7 w-7 shrink-0 place-items-center rounded-xl text-ink-dim transition-colors hover:bg-white/[0.08] hover:text-ink"}>
       <MoreVertical size={15} />
     </button>
   );
-  const ring = editing ? "ring-1 ring-accent/50 " : "";
+  const ring = editing ? "ring-1 ring-accent/60 shadow-[0_0_24px_rgba(255,100,164,0.22)] " : "";
   const common = {
     "aria-label": title,
     tabIndex: editing ? 0 : -1,
@@ -85,9 +82,9 @@ export function Widget({ title, icon, editing, fixed, pinned, collapsed, bare, a
 
   if (bare && !collapsed) {
     return (
-      <section {...common} className={"relative flex h-full overflow-hidden rounded-card border border-white/[0.08] bg-gradient-to-b from-panel2/80 via-panel/90 to-panel/95 backdrop-blur-xl shadow-soft shadow-black/50 transition-all duration-300 hover:border-white/[0.15] outline-none focus-visible:ring-2 focus-visible:ring-accent " + ring}>
+      <section {...common} className={"liquid-glass liquid-glass-hover relative flex h-full overflow-hidden rounded-card outline-none focus-visible:ring-2 focus-visible:ring-accent " + ring}>
         {!fixed && (
-          <div className={handle + "grid w-5 shrink-0 place-items-center text-ink-dim/60 hover:text-ink"} title="Перетащить">
+          <div className={handle + "grid w-5 shrink-0 place-items-center text-ink-dim/55 transition-colors hover:text-ink"} title="Перетащить">
             <GripVertical size={14} />
           </div>
         )}
@@ -98,21 +95,24 @@ export function Widget({ title, icon, editing, fixed, pinned, collapsed, bare, a
     );
   }
   return (
-    <section {...common} className={"relative flex h-full flex-col overflow-hidden rounded-card border border-white/[0.08] bg-gradient-to-b from-panel2/80 via-panel/90 to-panel/95 backdrop-blur-xl shadow-soft shadow-black/50 transition-all duration-300 hover:border-white/[0.15] before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-[1px] before:bg-gradient-to-r before:from-transparent before:via-white/[0.16] before:to-transparent outline-none focus-visible:ring-2 focus-visible:ring-accent " + ring}>
-      <header className={handle + "flex h-11 shrink-0 select-none items-center gap-2.5 px-4 border-b border-white/[0.04] bg-white/[0.015]"} onDoubleClick={actions.toggleCollapse}>
-        {icon && <span className="grid h-6 w-6 place-items-center rounded-lg bg-accent/10 text-accent shadow-[0_0_8px_rgba(255,106,227,0.25)]">{icon}</span>}
-        <h2 className="min-w-0 truncate text-xs font-semibold tracking-wider uppercase text-ink/90">{title}</h2>
-        {pinned && <Pin size={12} className="shrink-0 text-ink-dim" aria-label="закреплён" />}
-        <div className={NO_DRAG + " ml-auto flex items-center gap-1"}>
+    <section {...common} className={"liquid-glass liquid-glass-hover relative flex h-full flex-col overflow-hidden rounded-card outline-none focus-visible:ring-2 focus-visible:ring-accent " + ring}>
+      <header className={handle + "flex h-11 shrink-0 select-none items-center gap-2.5 border-b border-white/[0.05] bg-white/[0.015] px-4"} onDoubleClick={actions.toggleCollapse}>
+        {icon && (
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent-light shadow-[0_0_12px_rgba(255,100,164,0.30)]">
+            {icon}
+          </span>
+        )}
+        <h2 className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/90">{title}</h2>
+        {pinned && <Pin size={12} className="shrink-0 text-accent-light/80" aria-label="закреплён" />}
+        <div className={NO_DRAG + " ml-auto flex items-center gap-0.5"}>
           <button type="button" onClick={actions.toggleCollapse} aria-label={collapsed ? "Развернуть" : "Свернуть"}
-                  className="grid h-7 w-7 place-items-center rounded-btn text-ink-dim hover:bg-panel2 hover:text-ink">
+                  className="grid h-7 w-7 place-items-center rounded-xl text-ink-dim transition-colors hover:bg-white/[0.08] hover:text-ink">
             {collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
           </button>
           {menuBtn}
           {editing && remove}
         </div>
       </header>
-      {/* Содержимое не обрезается: прокрутка внутри виджета. */}
       {!collapsed && <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>}
       {menu && <Menu title={title} pinned={pinned} collapsed={collapsed} actions={actions} onClose={() => setMenu(false)} />}
     </section>

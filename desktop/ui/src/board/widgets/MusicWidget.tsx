@@ -1,6 +1,6 @@
-// Виджет «Музыка»: нижняя панель 100 px. Источник — приложение Яндекс.Музыки (пульт через SMTC,
-// по умолчанию) или медиатека Сакуры (встроенный плеер). Если виджет растянуть по высоте, под
-// панелью медиатеки открывается сама медиатека. Источник и стиль — в меню «…».
+// Виджет «Музыка» в стиле Liquid Obsidian & Neural Sakura:
+// мягкое динамическое свечение под обложкой, круглая кнопка Play с сакуровой аурой,
+// тонкий светящийся прогресс-бар и встроенная медиатека / Яндекс.Музыка.
 import { FileText, Heart, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, ThumbsDown, Volume2, VolumeX } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
@@ -12,11 +12,9 @@ import { fmtTime } from "../../media/types";
 import { prevAction } from "./music/barLogic";
 import { YandexBar } from "./music/YandexBar";
 
-const iconBase = "grid h-8 w-8 place-items-center rounded-full transition-colors disabled:opacity-40";
+const iconBase = "grid h-8 w-8 place-items-center rounded-full transition-all duration-200 hover:bg-white/[0.06] disabled:opacity-35";
 const iconBtn = `${iconBase} text-ink-dim hover:text-ink`;
-// Включённая кнопка — отдельный набор классов: добавленный к iconBtn цвет проигрывает text-ink-dim в CSS.
-const iconOn = `${iconBase} text-accent`;
-/** С какой высоты виджета показывать медиатеку под панелью. */
+const iconOn = `${iconBase} text-accent-light drop-shadow-[0_0_8px_rgba(255,100,164,0.6)]`;
 const LIBRARY_FROM_PX = 220;
 
 function useHeight<T extends HTMLElement>() {
@@ -32,15 +30,16 @@ function useHeight<T extends HTMLElement>() {
   return [ref, h] as const;
 }
 
-/** Меню «…»: источник и стиль панели. */
 function BarMenu({ onClose }: { onClose(): void }) {
   const source = usePrefs((p) => p.musicSource);
   const style = usePrefs((p) => p.musicBarStyle);
   const set = usePrefs((p) => p.set);
-  const opt = (on: boolean) => "rounded-full px-2.5 py-1 text-xs " + (on ? "bg-accent-grad text-white" : "text-ink-dim hover:text-ink");
+  const opt = (on: boolean) =>
+    "rounded-full px-2.5 py-1 text-xs transition-all " +
+    (on ? "bg-accent-grad text-white shadow-[0_0_12px_rgba(255,100,164,0.4)]" : "text-ink-dim hover:bg-white/[0.06] hover:text-ink");
   return (
     <div role="menu" aria-label="Меню панели музыки" onMouseLeave={onClose}
-         className="absolute right-2 top-1 z-10 flex flex-col gap-1 rounded-btn border border-line bg-panel2 p-2 shadow-soft">
+         className="stage-in liquid-glass absolute right-2 top-2 z-20 flex flex-col gap-1.5 rounded-2xl p-2.5 shadow-soft">
       <div className="flex items-center gap-1">
         <span className="w-16 text-[11px] text-ink-dim">Источник</span>
         {(Object.keys(MUSIC_SOURCES) as MusicSource[]).map((k) => (
@@ -59,7 +58,7 @@ function BarMenu({ onClose }: { onClose(): void }) {
   );
 }
 
-/** Медиатека Сакуры — встроенный плеер. */
+/** Медиатека Сакуры / встроенная Яндекс.Музыка — премиальный плеер. */
 function LocalBar({ onMenu }: { onMenu?(): void }) {
   const queue = useMusic((s) => s.queue);
   const status = useMusic((s) => s.status);
@@ -74,15 +73,47 @@ function LocalBar({ onMenu }: { onMenu?(): void }) {
   const none = !t;
   const isYandex = t?.source === "yandex";
   const liked = useMusic((s) => (t ? s.likedIds.has(t.id) : false));
+  const coverSrc = t?.cover ?? (t ? cover : null);
+  const pct = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
 
   return (
-    <div className="flex h-[100px] shrink-0 items-center gap-3 py-[18px] pl-[18px] pr-4" aria-label="Мини-плеер">
-      <Cover src={t?.cover ?? (t ? cover : null)} className="h-16 w-16 !rounded-[10px]" />
-      <div className="w-32 min-w-0">
-        <div className="truncate text-sm text-ink">{t?.title ?? "Ничего не играет"}</div>
+    <div className="relative flex h-[100px] shrink-0 items-center gap-3 overflow-hidden py-[18px] pl-[18px] pr-4" aria-label="Мини-плеер">
+      {/* Мягкое динамическое свечение под обложкой текущего трека */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute -left-8 top-1/2 h-36 w-56 -translate-y-1/2 rounded-full blur-3xl transition-opacity duration-700"
+        style={{
+          background: status === "playing"
+            ? "radial-gradient(circle, rgba(255,100,164,0.34), rgba(197,132,255,0.18) 55%, transparent 75%)"
+            : "radial-gradient(circle, rgba(197,132,255,0.14), transparent 72%)",
+        }}
+      />
+      <div className="relative shrink-0">
+        {coverSrc && (
+          <img
+            src={coverSrc}
+            alt=""
+            aria-hidden
+            className="pointer-events-none absolute inset-0 h-16 w-16 scale-125 rounded-2xl opacity-45 blur-xl"
+          />
+        )}
+        <Cover src={coverSrc} className="relative h-16 w-16 !rounded-xl border border-white/[0.10] shadow-[0_8px_20px_rgba(0,0,0,0.45)]" />
+      </div>
+      <div className="relative w-36 min-w-0">
+        <div className="flex items-center gap-1.5">
+          <div className="truncate text-sm font-semibold text-ink">{t?.title ?? "Ничего не играет"}</div>
+          {status === "playing" && (
+            <span className="inline-flex h-3 items-end gap-[2px] shrink-0" aria-hidden>
+              <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
+              <span className="eq-bar h-full w-[2px] rounded-full bg-cyan-neural" style={{ animationDelay: "180ms" }} />
+              <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "360ms" }} />
+            </span>
+          )}
+        </div>
         <div className="truncate text-xs text-ink-dim">{t ? error ?? (t.artist || "—") : "Выберите трек"}</div>
       </div>
-      <div className="flex items-center gap-1">
+
+      <div className="relative flex items-center gap-1">
         {isYandex && (
           <>
             <button type="button" aria-label={liked ? "Убрать лайк" : "Лайк"} title={liked ? "Убрать лайк" : "Мне нравится"} aria-pressed={liked}
@@ -95,36 +126,47 @@ function LocalBar({ onMenu }: { onMenu?(): void }) {
           </>
         )}
         <button type="button" aria-label="Перемешать" title="Перемешать" aria-pressed={queue.shuffle} onClick={a.toggleShuffle}
-                className={queue.shuffle ? iconOn : iconBtn}><Shuffle size={16} /></button>
+                className={queue.shuffle ? iconOn : iconBtn}><Shuffle size={15} /></button>
         <button type="button" aria-label="Предыдущий" disabled={none}
                 title="Клик — в начало трека (после 3 с) или предыдущий; двойной клик — предыдущий трек"
                 onClick={(e) => void (prevAction(e.detail, position) === "restart" ? a.seek(0) : e.detail >= 2 ? a.prevTrack() : a.prev())}
                 className={iconBtn}><SkipBack size={18} /></button>
         <button type="button" aria-label={status === "playing" ? "Пауза" : "Играть"} disabled={none} onClick={() => void a.toggle()}
-                className="grid h-10 w-10 place-items-center rounded-full bg-accent-grad text-white shadow-glow disabled:opacity-40">
-          {status === "playing" ? <Pause size={18} /> : <Play size={18} />}
+                className="grid h-11 w-11 place-items-center rounded-full bg-accent-grad text-white shadow-[0_0_24px_rgba(255,100,164,0.55),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-200 hover:scale-105 hover:brightness-110 active:scale-95 disabled:opacity-35 disabled:shadow-none">
+          {status === "playing" ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="translate-x-[1px]" />}
         </button>
         <button type="button" aria-label="Следующий" disabled={none} onClick={() => void a.next()} className={iconBtn}><SkipForward size={18} /></button>
         <button type="button" aria-pressed={queue.repeat !== "off"} onClick={a.cycleRepeat}
                 aria-label={queue.repeat === "one" ? "Повтор: один трек" : queue.repeat === "all" ? "Повтор: вся очередь" : "Повтор выключен"}
                 title={queue.repeat === "one" ? "Повтор: один трек" : queue.repeat === "all" ? "Повтор: вся очередь" : "Повтор выключен"}
                 className={queue.repeat !== "off" ? iconOn : iconBtn}>
-          {queue.repeat === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
+          {queue.repeat === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
         </button>
         {isYandex && (
           <button type="button" aria-label="Текст песни" title="Текст песни" onClick={() => void a.showLyrics()} className={iconBtn}>
-            <FileText size={16} />
+            <FileText size={15} />
           </button>
         )}
       </div>
-      <div className="flex min-w-[90px] flex-1 items-center gap-1.5 text-[11px] text-ink-dim">
-        <span className="w-8 text-right tabular-nums">{fmtTime(position)}</span>
-        <input type="range" aria-label="Позиция" min={0} max={duration || 0} step={0.5} disabled={none}
-               value={Math.min(position, duration || 0)}
-               onChange={(e) => a.seek(Number(e.target.value))} className="h-1 w-0 min-w-0 flex-1 accent-accent" />
-        <span className="w-8 tabular-nums">{fmtTime(duration)}</span>
+
+      <div className="relative flex min-w-[90px] flex-1 items-center gap-2 text-[11px] font-mono text-ink-dim">
+        <span className="w-9 text-right tabular-nums">{fmtTime(position)}</span>
+        <div className="relative flex flex-1 items-center">
+          <div className="pointer-events-none h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-purple-neural via-accent to-accent-light shadow-[0_0_10px_rgba(255,100,164,0.7)]"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+          <input type="range" aria-label="Позиция" min={0} max={duration || 0} step={0.5} disabled={none}
+                 value={Math.min(position, duration || 0)}
+                 onChange={(e) => a.seek(Number(e.target.value))}
+                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />
+        </div>
+        <span className="w-9 tabular-nums">{fmtTime(duration)}</span>
       </div>
-      <div className="flex w-28 shrink-0 items-center gap-1">
+
+      <div className="relative flex w-28 shrink-0 items-center gap-1">
         <button type="button" aria-label={muted ? "Включить звук" : "Выключить звук"} onClick={a.toggleMute} className={iconBtn}>
           {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
         </button>
@@ -138,7 +180,6 @@ function LocalBar({ onMenu }: { onMenu?(): void }) {
 
 export function MusicWidget() {
   const pref = usePrefs((p) => p.musicSource);
-  // Встроенная Яндекс.Музыка играет в самой Сакуре: пульт внешнего приложения ей не нужен.
   const embedded = useMediaMeta((m) => !!m.settings?.music_yandex);
   const source = embedded ? "sakura" : pref;
   const [ref, height] = useHeight<HTMLDivElement>();
@@ -153,7 +194,7 @@ export function MusicWidget() {
         <>
           <LocalBar onMenu={embedded ? undefined : toggle} />
           {height >= LIBRARY_FROM_PX && (
-            <div className="flex min-h-0 flex-1 border-t border-line p-3 pl-0">
+            <div className="flex min-h-0 flex-1 border-t border-white/[0.06] p-3 pl-0">
               <MusicView />
             </div>
           )}

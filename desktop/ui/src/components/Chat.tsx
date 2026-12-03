@@ -1,4 +1,6 @@
-// Чат справа на всю высоту. Markdown не интерпретируется — текст как есть.
+// Правая панель чата Liquid Obsidian Glass:
+// стеклянная колонка с мягким затуханием краёв скролла, выразительные бабблы Мастера и Сакуры,
+// парящая стеклянная капсула поля ввода с неоновым фокусом и чипами быстрых фраз.
 import { CheckCheck, Clock3, Download, Mic, MicOff, PanelRightClose, PanelRightOpen, Search, Send, Trash2, Volume2, Zap } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
@@ -39,19 +41,23 @@ export function kindChip(m: Message): { text: string; tone: "accent" | "dim" | "
 function Chip({ m }: { m: Message }) {
   const c = kindChip(m);
   if (!c) return null;
-  const tone = c.tone === "error" ? "border-accent text-accent" : c.tone === "accent" ? "bg-accent-soft text-accent border-transparent"
-    : "border-line text-ink-dim";
-  return <span className={"rounded-full border px-1.5 py-px text-[10px] " + tone}>{c.text}</span>;
+  const tone =
+    c.tone === "error"
+      ? "border-coral-alert/50 bg-coral-alert/15 text-coral-alert"
+      : c.tone === "accent"
+        ? "border-accent/35 bg-accent/15 text-accent-light"
+        : "border-white/[0.10] bg-white/[0.04] text-ink-dim";
+  return <span className={"rounded-full border px-2 py-px text-[10px] font-medium " + tone}>{c.text}</span>;
 }
 
 /** Результат команды — приглушённой строкой «действие», без пузыря. */
 function ActionLine({ m }: { m: Message }) {
   return (
-    <div className={"flex items-center gap-2 pl-9 text-xs " + (m.kind === "error" ? "text-accent" : "text-ink-dim")} role="note">
-      <Zap size={12} className="shrink-0" />
+    <div className={"flex items-center gap-2 pl-9 text-xs " + (m.kind === "error" ? "text-coral-alert" : "text-ink-dim")} role="note">
+      <Zap size={12} className="shrink-0 text-cyan-neural" />
       <span className="min-w-0 flex-1 truncate" title={m.text}>{m.text}</span>
       <Chip m={m} />
-      <span className="text-[11px]">{timeHM(m.ts)}</span>
+      <span className="font-mono text-[10px] tabular-nums">{timeHM(m.ts)}</span>
     </div>
   );
 }
@@ -75,47 +81,51 @@ function Bubble({ m, onDelete }: { m: Message; onDelete?(id: string): void }) {
   if (m.role === "system" && (m.kind === "command" || m.kind === "error")) return <ActionLine m={m} />;
   if (m.role === "user") {
     return (
-      <div className="group flex justify-end">
-        <div className="max-w-[85%] rounded-card rounded-br-md bg-panel2 px-4 py-2.5 text-sm text-ink">
-          <p className="whitespace-pre-wrap break-words">{m.text}</p>
-          <div className="mt-1 flex items-center justify-end gap-1 text-[11px] text-ink-dim">
-            {label && <span className={m.source === "e2e" ? "text-accent" : ""} aria-label={`источник: ${label}`}>{label} ·</span>}
-            {timeHM(m.ts)}
-            {m.pending ? <Clock3 size={12} aria-label="отправляется" /> : <CheckCheck size={14} className="text-accent" aria-label="доставлено" />}
+      <div className="group stage-in flex justify-end">
+        <div className="max-w-[85%] rounded-2xl rounded-br-sm border border-accent/35 bg-gradient-to-br from-accent/[0.22] via-purple-neural/[0.18] to-panel2/85 px-4 py-2.5 text-sm text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_8px_24px_rgba(0,0,0,0.32)] backdrop-blur-md">
+          <p className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</p>
+          <div className="mt-1.5 flex items-center justify-end gap-1.5 text-[10px] tabular-nums text-ink-dim">
+            {label && <span className={m.source === "e2e" ? "text-accent-light" : ""} aria-label={`источник: ${label}`}>{label} ·</span>}
+            <span className="font-mono">{timeHM(m.ts)}</span>
+            {m.pending ? <Clock3 size={11} aria-label="отправляется" /> : <CheckCheck size={13} className="text-accent-light" aria-label="доставлено" />}
             <DeleteControl m={m} onDelete={onDelete} />
           </div>
         </div>
       </div>
     );
   }
-  // Служебные сообщения («Телефон подключился») — тихой плашкой по центру, не репликой Сакуры.
   if (m.role === "system") {
     return (
       <div className="group stage-in flex justify-center" aria-label="Системное сообщение">
-        <div className="max-w-[90%] rounded-full bg-white/[0.04] px-3 py-1 text-center text-[11px] text-ink-dim">
-          <span className="text-ink/80">{m.text}</span> · {timeHM(m.ts)}
+        <div className="max-w-[90%] rounded-full border border-white/[0.07] bg-white/[0.04] px-3.5 py-1 text-center text-[11px] text-ink-dim backdrop-blur-md">
+          <span className="text-ink/85">{m.text}</span> · <span className="font-mono tabular-nums">{timeHM(m.ts)}</span>
           <DeleteControl m={m} onDelete={onDelete} />
         </div>
       </div>
     );
   }
   return (
-    <div className="group stage-in flex items-end gap-2">
-      <SakuraLogo size={26} className="mb-1 shrink-0" />
-      <div className="max-w-[85%] rounded-card rounded-bl-md border border-white/[0.06] bg-gradient-to-br from-accent/[0.07] to-transparent px-4 py-2.5 text-sm text-ink">
-        <div className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold text-accent">
+    <div className="group stage-in flex items-end gap-2.5">
+      <span className="mb-1 grid h-7 w-7 shrink-0 place-items-center rounded-xl border border-accent/25 bg-accent/10 shadow-[0_0_12px_rgba(255,100,164,0.22)]">
+        <SakuraLogo size={20} />
+      </span>
+      <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-white/[0.08] border-l-2 border-l-accent/80 bg-gradient-to-br from-panel2/80 via-panel/85 to-panel/90 px-4 py-2.5 text-sm text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_10px_28px_rgba(0,0,0,0.34)] backdrop-blur-md">
+        <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-accent-light">
           Sakura <Chip m={m} />
         </div>
         {m.kind === "voice_only" ? (
           <p className="flex items-center gap-1.5 italic text-ink-dim"><Volume2 size={14} /> {m.text}</p>
         ) : (
-          <p className="whitespace-pre-wrap break-words">
+          <p className="whitespace-pre-wrap break-words leading-relaxed text-ink/95">
             {m.text}
-            {m.streaming ? <span className="ml-0.5 inline-block animate-pulse text-accent">▍</span> : null}
+            {m.streaming ? <span className="ml-0.5 inline-block animate-pulse text-accent-light">▍</span> : null}
           </p>
         )}
-        <div className="mt-1 text-right text-[11px] text-ink-dim">{label && `${label} · `}{timeHM(m.ts)}
-          <DeleteControl m={m} onDelete={onDelete} /></div>
+        <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] tabular-nums text-ink-dim">
+          {label && `${label} · `}
+          <span className="font-mono">{timeHM(m.ts)}</span>
+          <DeleteControl m={m} onDelete={onDelete} />
+        </div>
       </div>
     </div>
   );
@@ -174,38 +184,43 @@ export function Chat({ onCollapse }: { onCollapse(): void }) {
   };
 
   return (
-    <section aria-label="Чат" className="flex h-full min-w-0 flex-col rounded-card bg-panel">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-5">
-        <h2 className="text-sm font-semibold text-ink">Чат</h2>
-        {coreState !== "idle" && <span className="text-xs text-accent">{STATE_LABEL[coreState]}</span>}
+    <section aria-label="Чат" className="liquid-glass flex h-full min-w-0 flex-col overflow-hidden rounded-card">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.05] bg-white/[0.015] px-5">
+        <h2 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink/90">Чат</h2>
+        {coreState !== "idle" && (
+          <span className="rounded-full border border-accent/35 bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent-light">
+            {STATE_LABEL[coreState]}
+          </span>
+        )}
         <button type="button" onClick={() => { setSearchOpen(!searchOpen); setFound(null); }} aria-label="Поиск по переписке"
-                title="Поиск по переписке" className="ml-auto grid h-8 w-8 place-items-center rounded-btn text-ink-dim hover:bg-panel2 hover:text-ink">
+                title="Поиск по переписке" className="ml-auto grid h-8 w-8 place-items-center rounded-xl text-ink-dim transition-colors hover:bg-white/[0.08] hover:text-ink">
           <Search size={15} />
         </button>
         <button type="button" onClick={() => void exportChat()} aria-label="Экспорт переписки" title="Сохранить переписку в файл"
-                className="grid h-8 w-8 place-items-center rounded-btn text-ink-dim hover:bg-panel2 hover:text-ink">
+                className="grid h-8 w-8 place-items-center rounded-xl text-ink-dim transition-colors hover:bg-white/[0.08] hover:text-ink">
           <Download size={15} />
         </button>
         <button type="button" onClick={onCollapse} aria-label="Свернуть чат" title="Свернуть чат"
-                className="grid h-8 w-8 place-items-center rounded-btn text-ink-dim hover:bg-panel2 hover:text-ink">
+                className="grid h-8 w-8 place-items-center rounded-xl text-ink-dim transition-colors hover:bg-white/[0.08] hover:text-ink">
           <PanelRightClose size={16} />
         </button>
       </header>
 
       {searchOpen && (
-        <form onSubmit={(e) => void runSearch(e)} className="mx-4 mb-1 flex gap-2">
+        <form onSubmit={(e) => void runSearch(e)} className="mx-4 mt-2.5 flex gap-2">
           <input value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Искать в переписке" placeholder="Искать в переписке…"
-                 autoFocus className="min-w-0 flex-1 rounded-lg border border-line bg-panel2 px-2.5 py-1 text-xs text-ink outline-none focus:border-accent" />
-          <button type="submit" className="rounded-full border border-line px-3 text-xs text-ink-dim hover:text-ink">Найти</button>
+                 autoFocus className="liquid-input min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-ink outline-none placeholder:text-ink-dim" />
+          <button type="submit" className="liquid-pill rounded-xl px-3.5 text-xs font-medium text-ink hover:border-accent/45 hover:text-accent-light">Найти</button>
         </form>
       )}
-      {note && <div role="status" className="mx-4 mb-1 text-xs text-ink-dim">{note}</div>}
+      {note && <div role="status" className="mx-4 mt-2 text-xs text-accent-light">{note}</div>}
       {noHistory && (
-        <div className="mx-4 mb-1 rounded-btn bg-panel2 px-3 py-1.5 text-xs text-ink-dim">
+        <div className="liquid-subcard mx-4 mt-2 rounded-xl px-3 py-1.5 text-xs text-ink-dim">
           История переписки: сервер не поддерживает — видны сообщения с момента запуска
         </div>
       )}
-      <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-2" aria-live="polite">
+
+      <div ref={listRef} className="chat-scroll-fade flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4" aria-live="polite">
         {found ? (
           <div aria-label="Результаты поиска" className="flex flex-col gap-3">
             <div className="text-xs text-ink-dim">Найдено: {found.length}</div>
@@ -214,7 +229,8 @@ export function Chat({ onCollapse }: { onCollapse(): void }) {
         ) : (
         <Loadable status={chat.status} error={chat.error} onRetry={() => void loadHistory()} lines={5}>
           {chatMore && !noHistory && (
-            <button type="button" onClick={() => void older()} className="self-center rounded-full border border-line px-3 py-1 text-xs text-ink-dim hover:text-ink">
+            <button type="button" onClick={() => void older()}
+                    className="liquid-pill self-center rounded-full px-3.5 py-1 text-xs text-ink-dim transition-colors hover:border-accent/40 hover:text-ink">
               Загрузить раньше
             </button>
           )}
@@ -228,43 +244,69 @@ export function Chat({ onCollapse }: { onCollapse(): void }) {
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2 px-4 pt-3">
+      {/* Чипы быстрых фраз */}
+      <div className="flex flex-wrap gap-1.5 px-4 pt-1">
         {prompts.map((p) => (
-          <button key={p} type="button" onClick={() => void sendText(p)}
-                  className="rounded-full border border-line px-3 py-1.5 text-xs text-ink-dim transition-colors hover:border-accent hover:text-ink">
+          <button
+            key={p}
+            type="button"
+            onClick={() => void sendText(p)}
+            className="rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-xs text-ink-dim backdrop-blur-md transition-all duration-200 hover:border-accent/45 hover:bg-accent/10 hover:text-ink hover:shadow-[0_0_14px_rgba(255,100,164,0.20)] active:scale-95"
+          >
             {p}
           </button>
         ))}
       </div>
 
-      <form onSubmit={submit} className="m-4 flex items-center gap-2 rounded-card border border-line bg-panel2 p-1.5">
-        <button type="button" onClick={() => void (mic ? listenNow() : toggleMic())}
-                aria-label={mic ? "Говорить" : "Включить микрофон"} title={mic ? "Говорить сейчас" : "Микрофон выключен — включить"}
-                className={"grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors " +
-                  (coreState === "listening" ? "bg-accent-grad text-white shadow-glow" : "text-ink-dim hover:text-ink")}>
-          {mic ? <Mic size={18} /> : <MicOff size={18} className="text-accent" />}
+      {/* Парящая стеклянная капсула ввода */}
+      <form
+        onSubmit={submit}
+        className="liquid-input m-4 flex items-center gap-2 rounded-2xl p-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.40)]"
+      >
+        <button
+          type="button"
+          onClick={() => void (mic ? listenNow() : toggleMic())}
+          aria-label={mic ? "Говорить" : "Включить микрофон"}
+          title={mic ? "Говорить сейчас" : "Микрофон выключен — включить"}
+          className={
+            "grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-all duration-200 active:scale-95 " +
+            (coreState === "listening"
+              ? "bg-accent-grad text-white shadow-[0_0_18px_rgba(255,100,164,0.65)]"
+              : "text-ink-dim hover:bg-white/[0.07] hover:text-ink")
+          }
+        >
+          {mic ? <Mic size={17} /> : <MicOff size={17} className="text-coral-alert" />}
         </button>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Написать сообщение…"
-               aria-label="Сообщение" className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-dim" />
-        <button type="submit" aria-label="Отправить" disabled={!text.trim()}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent-grad text-white shadow-glow transition-opacity disabled:opacity-40">
-          <Send size={16} />
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Написать сообщение…"
+          aria-label="Сообщение"
+          className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-dim/75 focus-visible:shadow-none"
+        />
+        <button
+          type="submit"
+          aria-label="Отправить"
+          disabled={!text.trim()}
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-grad text-white shadow-[0_0_18px_rgba(255,100,164,0.48)] transition-all duration-200 hover:brightness-110 active:scale-95 disabled:opacity-35 disabled:shadow-none"
+        >
+          <Send size={15} />
         </button>
       </form>
     </section>
   );
 }
 
-/** Свёрнутый чат — узкая полоса с кнопкой «развернуть». */
+/** Свёрнутый чат — узкая стеклянная полоса с кнопкой «развернуть». */
 export function ChatStrip({ onExpand }: { onExpand(): void }) {
   const unread = useApp((s) => s.coreState !== "idle");
   return (
-    <section aria-label="Чат свёрнут" className="flex h-full flex-col items-center rounded-card bg-panel py-4">
+    <section aria-label="Чат свёрнут" className="liquid-glass flex h-full flex-col items-center rounded-card py-4">
       <button type="button" onClick={onExpand} aria-label="Развернуть чат" title="Развернуть чат"
-              className="grid h-9 w-9 place-items-center rounded-btn text-ink-dim hover:bg-panel2 hover:text-ink">
+              className="grid h-9 w-9 place-items-center rounded-xl text-ink-dim transition-colors hover:bg-white/[0.08] hover:text-ink">
         <PanelRightOpen size={18} />
       </button>
-      {unread && <span className="mt-3 h-2 w-2 rounded-full bg-accent" aria-hidden="true" />}
+      {unread && <span className="mt-3 h-2 w-2 rounded-full bg-accent shadow-[0_0_10px_#FF64A4]" aria-hidden="true" />}
     </section>
   );
 }

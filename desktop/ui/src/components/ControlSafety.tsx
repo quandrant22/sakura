@@ -63,14 +63,14 @@ export function ConfirmDialog() {
   const c = confirms[0];
   if (!c) return null;
   return (
-    <div role="dialog" aria-label="Разрешить действие?" className="fixed inset-0 z-50 grid place-items-center bg-black/50">
-      <div className="w-[420px] rounded-card bg-panel p-5 shadow-soft">
-        <div className="mb-2 flex items-center gap-2 text-sm font-medium text-ink"><ShieldAlert size={16} className="text-warn" /> Разрешить?</div>
-        <div className="mb-4 break-words text-sm text-ink">{c.label}</div>
+    <div role="dialog" aria-label="Разрешить действие?" className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-sm">
+      <div className="stage-in liquid-glass w-[420px] rounded-card p-5 shadow-soft">
+        <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-ink"><ShieldAlert size={16} className="text-warn" /> Разрешить?</div>
+        <div className="mb-4 break-words text-sm text-ink/95">{c.label}</div>
         <div className="mb-4 text-xs text-ink-dim">Без ответа за минуту действие будет отменено.</div>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={() => void answer(c.id, false)} className="rounded-full border border-line px-4 py-1.5 text-sm text-ink-dim hover:text-ink">Нет</button>
-          <button type="button" onClick={() => void answer(c.id, true)} className="rounded-full bg-warn/80 px-4 py-1.5 text-sm text-black">Да, выполнить</button>
+          <button type="button" onClick={() => void answer(c.id, false)} className="liquid-pill rounded-xl px-4 py-1.5 text-sm text-ink-dim hover:text-ink">Нет</button>
+          <button type="button" onClick={() => void answer(c.id, true)} className="rounded-xl bg-warn/90 px-4 py-1.5 text-sm font-semibold text-black shadow-[0_0_16px_rgba(255,184,77,0.4)]">Да, выполнить</button>
         </div>
       </div>
     </div>
@@ -111,12 +111,12 @@ export function ActionCenter() {
   return (
     <div ref={ref} className="no-drag relative">
       <button type="button" aria-label="Центр действий" title="Центр действий" onClick={() => setOpen(!open)}
-              className="relative grid h-[45px] w-[45px] place-items-center rounded-btn bg-panel text-ink-dim hover:bg-panel2 hover:text-ink">
-        <Bell size={18} />
-        {badge > 0 && <span className="absolute right-2 top-2 grid h-4 min-w-4 place-items-center rounded-full bg-warn px-1 text-[10px] text-black">{badge}</span>}
+              className="liquid-pill relative grid h-[42px] w-[42px] place-items-center rounded-2xl text-ink-dim transition-all duration-200 hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-ink active:scale-95">
+        <Bell size={17} />
+        {badge > 0 && <span className="absolute right-1.5 top-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 font-mono text-[10px] font-semibold tabular-nums text-white shadow-[0_0_8px_#FF64A4]">{badge}</span>}
       </button>
       {open && (
-        <div role="dialog" aria-label="Центр действий" className="absolute right-0 top-[52px] z-40 w-[360px] rounded-card bg-panel p-4 text-xs shadow-soft">
+        <div role="dialog" aria-label="Центр действий" className="stage-in liquid-glass absolute right-0 top-[50px] z-40 w-[360px] rounded-card p-4 text-xs shadow-soft">
           {confirms.length > 0 && (
             <section className="mb-3">
               <div className="mb-1 font-medium text-warn">Ждёт подтверждения</div>

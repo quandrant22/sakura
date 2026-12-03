@@ -103,6 +103,20 @@ export interface SakuraBridge {
     setProxy(proxy: string): Promise<void>;
     chooseFolder(): Promise<string | null>;
   };
+  /** Плавающий прозрачный 3D ПК-Орб поверх рабочего стола (?view=orb). */
+  orb: {
+    toggle(): Promise<boolean>;
+    show(): Promise<boolean>;
+    hide(): Promise<boolean>;
+    setSize(preset: "S" | "M" | "L"): Promise<{ visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }>;
+    focusMain(): Promise<void>;
+    getState(): Promise<{ visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }>;
+    setExpanded(expanded: boolean, extraWidth?: number, extraHeight?: number): Promise<"left" | "right">;
+    dragStart(): void;
+    dragMove(dx: number, dy: number): void;
+    dragEnd(): Promise<"left" | "right">;
+    onState(cb: (s: { visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }) => void): () => void;
+  };
 }
 
 declare global {
@@ -148,6 +162,19 @@ const fallback: SakuraBridge = {
     setEnabled: async (v) => v, want: async () => {}, display: async () => null, onDisplay: () => () => {},
   },
   media: { openMini: async () => {}, closeMini: async () => {}, miniPreset: async () => {}, onMiniClosed: () => () => {}, setProxy: async () => {}, chooseFolder: async () => null },
+  orb: {
+    toggle: async () => false,
+    show: async () => false,
+    hide: async () => false,
+    setSize: async (size) => ({ visible: false, size, side: "left" }),
+    focusMain: async () => {},
+    getState: async () => ({ visible: false, size: "M", side: "left" }),
+    setExpanded: async () => "left",
+    dragStart: () => {},
+    dragMove: () => {},
+    dragEnd: async () => "left",
+    onState: () => () => {},
+  },
 };
 
 export const bridge = (): SakuraBridge => window.sakura ?? fallback;

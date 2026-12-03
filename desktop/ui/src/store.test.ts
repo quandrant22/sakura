@@ -194,6 +194,30 @@ describe("store", () => {
     expect(store.getState().preview.data?.scenario.conditions[0]).toEqual({ type: "phrase", value: "Создай сценарий сна" });
   });
 
+  test("дедупликация template local-* и серверного пуша chat_message в пределах 10 с", () => {
+    const c = new ScriptClient();
+    const store = createAppStore(c);
+    store.getState().init();
+    // 1) Сначала пришёл local-* (kind="template", turn_id="t1"), следом серверный пуш (без kind, turn_id="v7") — заменяется.
+    c.emit({
+      type: "chat_message",
+      message: { id: "local-1000-1", ts: 100, role: "assistant", text: "В Москве +15, ясно.", channel: "text", device: "pc", kind: "template", turn_id: "t1" },
+    });
+    c.emit({
+      type: "chat_message",
+      message: { id: "42", ts: 102, role: "assistant", text: "В Москве +15, ясно.", channel: "text", device: "pc", turn_id: "v7" },
+    });
+    expect(store.getState().chat.data).toHaveLength(1);
+    expect(store.getState().chat.data[0]?.id).toBe("42");
+    expect(store.getState().chat.data[0]?.kind).toBeUndefined();
+    // 2) Обратный порядок: серверный пуш пришёл раньше, следом local-* в пределах 10 с — игнорируется.
+    c.emit({
+      type: "chat_message",
+      message: { id: "local-1000-2", ts: 104, role: "assistant", text: "В Москве +15, ясно.", channel: "text", device: "pc", kind: "template", turn_id: "t1" },
+    });
+    expect(store.getState().chat.data).toHaveLength(1);
+  });
+
   test("быстрые действия и игровой режим вызывают ядро", async () => {
     const c = new ScriptClient();
     const store = createAppStore(c);

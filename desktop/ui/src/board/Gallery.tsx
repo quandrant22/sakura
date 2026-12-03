@@ -33,20 +33,20 @@ export function Gallery({ onClose, onAdd, onDragType }: {
 
   return (
     <aside aria-label="Галерея виджетов"
-           className="absolute inset-y-0 right-0 z-30 flex w-[300px] flex-col rounded-card border border-line bg-panel2 shadow-soft">
-      <header className="flex items-center gap-2 px-4 pb-2 pt-3">
-        <h2 className="text-sm font-semibold text-ink">Виджеты</h2>
-        <button type="button" onClick={onClose} aria-label="Закрыть галерею" className="ml-auto text-ink-dim hover:text-ink"><X size={16} /></button>
+           className="stage-in liquid-glass absolute inset-y-0 right-0 z-30 flex w-[310px] flex-col overflow-hidden rounded-card shadow-soft">
+      <header className="flex items-center gap-2 border-b border-white/[0.06] bg-white/[0.015] px-4 py-3">
+        <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-ink">Виджеты</h2>
+        <button type="button" onClick={onClose} aria-label="Закрыть галерею" className="ml-auto rounded-lg p-1 text-ink-dim hover:bg-white/[0.07] hover:text-ink"><X size={15} /></button>
       </header>
-      <label className="mx-4 flex items-center gap-2 rounded-btn border border-line bg-panel px-2.5 py-1.5">
+      <label className="liquid-input mx-4 mt-3 flex items-center gap-2 rounded-xl px-3 py-1.5">
         <Search size={14} className="text-ink-dim" />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск" aria-label="Поиск виджета"
-               className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-dim" />
+               className="min-w-0 flex-1 bg-transparent text-xs text-ink outline-none placeholder:text-ink-dim focus-visible:shadow-none" />
       </label>
-      <div className="flex flex-wrap gap-1 px-4 py-2" role="radiogroup" aria-label="Фильтр">
+      <div className="flex flex-wrap gap-1 px-4 py-2.5" role="radiogroup" aria-label="Фильтр">
         {(Object.keys(FILTERS) as (Category | "all")[]).map((f) => (
           <button key={f} type="button" role="radio" aria-checked={filter === f} onClick={() => setFilter(f)}
-                  className={"rounded-full px-2.5 py-1 text-xs " + (filter === f ? "bg-accent-grad text-white" : "text-ink-dim hover:text-ink")}>
+                  className={"rounded-full px-2.5 py-1 text-xs font-medium transition-all " + (filter === f ? "bg-accent-grad text-white shadow-[0_0_12px_rgba(255,100,164,0.35)]" : "text-ink-dim hover:bg-white/[0.06] hover:text-ink")}>
             {FILTERS[f]}</button>
         ))}
       </div>
@@ -62,18 +62,18 @@ export function Gallery({ onClose, onAdd, onDragType }: {
                   onDragType({ type: t, size: "M" });
                 }}
                 onDragEnd={() => onDragType(null)}
-                className={"rounded-btn border border-line bg-panel p-3 " + (allowed ? "cursor-grab" : "opacity-60")}>
+                className={"liquid-subcard rounded-2xl p-3 transition-all " + (allowed ? "cursor-grab hover:border-accent/40" : "opacity-55")}>
               <div className="flex items-center gap-2">
-                <span className="text-accent">{VIEWS[t].icon}</span>
-                <span className="text-sm font-medium text-ink">{m.title}</span>
-                <Preview {...m.sizes.M} />
+                <span className="grid h-6 w-6 place-items-center rounded-lg bg-accent/15 text-accent-light">{VIEWS[t].icon}</span>
+                <span className="text-xs font-semibold text-ink">{m.title}</span>
+                <div className="ml-auto"><Preview {...m.sizes.M} /></div>
               </div>
-              <p className="mt-1 text-xs text-ink-dim">{m.description}{m.singleton ? " · один на страницу" : ""}</p>
-              <div className="mt-2 flex items-center gap-1">
+              <p className="mt-1.5 text-[11px] leading-relaxed text-ink-dim">{m.description}{m.singleton ? " · один на страницу" : ""}</p>
+              <div className="mt-2.5 flex items-center gap-1.5">
                 {allowed ? (["S", "M", "L"] as Size[]).map((s) => (
                   <button key={s} type="button" onClick={() => onAdd(t, s)} aria-label={`Добавить «${m.title}» ${s}`}
-                          className="rounded-btn border border-line px-2 py-0.5 text-xs text-ink-dim hover:border-accent hover:text-ink">{s}</button>
-                )) : <span className="text-xs text-ink-dim">уже на странице</span>}
+                          className="rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-0.5 text-[11px] font-medium text-ink-dim transition-all hover:border-accent/55 hover:bg-accent/15 hover:text-ink">{s}</button>
+                )) : <span className="text-[11px] text-ink-dim">уже на странице</span>}
               </div>
             </li>
           );

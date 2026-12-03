@@ -29,7 +29,7 @@ interface Pair {
   actValue: string;
 }
 
-const field = "min-w-0 rounded-lg border border-line bg-panel2 px-2 py-1.5 text-xs text-ink outline-none focus:border-accent";
+const field = "liquid-input min-w-0 rounded-xl px-2.5 py-1.5 text-xs text-ink outline-none";
 
 function PairRow({ pair, onChange, disabled = false }: { pair: Pair; onChange?(p: Pair): void; disabled?: boolean }) {
   const set = (patch: Partial<Pair>) => onChange?.({ ...pair, ...patch });
@@ -70,7 +70,7 @@ export function ScenarioBuilder() {
 
   return (
     <Card title="Создание сценария" icon={<Workflow size={18} />}>
-      <div className="space-y-3 overflow-y-auto px-4 pb-4">
+      <div className="space-y-3 overflow-y-auto p-4">
         <input aria-label="Название сценария" value={name} onChange={(e) => setName(e.target.value)}
                placeholder="Например: Режим сна" className={field + " w-full py-2 text-sm"} />
         {pairs.map((p, i) => (
@@ -95,7 +95,7 @@ export function ScenarioBuilder() {
           {preview.status === "unsupported" && <Unsupported />}
           {preview.status === "error" && <ErrorState text={preview.error ?? "Ошибка"} onRetry={() => void previewScenario(phrase)} />}
           {preview.status === "ready" && preview.data && (
-            <div className="mt-2 rounded-card border border-line bg-panel2 p-3 text-xs" aria-label="Предпросмотр сценария">
+            <div className="liquid-subcard mt-2 rounded-2xl p-3.5 text-xs" aria-label="Предпросмотр сценария">
               <div className="mb-1 font-semibold text-ink">{preview.data.scenario.name}</div>
               {preview.data.scenario.conditions.map((c, i) => (
                 <div key={`c${i}`} className="text-ink-dim">Если {labelOf(CONDITION_TYPES, c.type).toLowerCase()}: <span className="text-ink">{c.value}</span></div>

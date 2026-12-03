@@ -3,17 +3,47 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { SakuraCore } from "./SakuraCore";
 
-// Ручной rAF: кадры выдаются тестом, счётчик показывает, крутится ли цикл.
+// Ручной rAF и минимальный 2D-контекст для проверки частоты кадров и пауз в jsdom.
 let queue: FrameRequestCallback[] = [];
 let now = 0;
 let hidden = false;
 let reduced = false;
+let clearCalls = 0;
+
+function makeMockCtx(): CanvasRenderingContext2D {
+  const grad = { addColorStop() {} };
+  return {
+    globalCompositeOperation: "source-over",
+    globalAlpha: 1,
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: "high",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    setTransform() {},
+    clearRect() { clearCalls += 1; },
+    createRadialGradient: () => grad,
+    createLinearGradient: () => grad,
+    beginPath() {},
+    closePath() {},
+    arc() {},
+    moveTo() {},
+    lineTo() {},
+    bezierCurveTo() {},
+    fill() {},
+    stroke() {},
+    save() {},
+    restore() {},
+    drawImage() {},
+  } as unknown as CanvasRenderingContext2D;
+}
 
 beforeEach(() => {
-  queue = []; now = 0; hidden = false; reduced = false;
+  queue = []; now = 0; hidden = false; reduced = false; clearCalls = 0;
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { queue.push(cb); return queue.length; });
   vi.stubGlobal("cancelAnimationFrame", () => { queue = []; });
   vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => makeMockCtx());
   Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
   window.matchMedia = ((q: string) => ({
     matches: reduced && q.includes("reduce"), addEventListener() {}, removeEventListener() {},
@@ -29,23 +59,23 @@ function frames(n: number, stepMs: number) {
   }
 }
 
-const satX = (c: HTMLElement) => c.querySelectorAll("g circle")[1]!.getAttribute("cx");
-
-test("атрибуты меняются без перерисовки React", () => {
-  const { container } = render(<SakuraCore state="thinking" level={() => 0} />);
-  const before = satX(container);
-  act(() => frames(30, 16.7));
-  expect(satX(container)).not.toBe(before);
+test("3D Neural Orb рисует кадры на Canvas без перерисовки React", () => {
+  const { container } = render(<SakuraCore state="thinking" level={() => 0.4} size={220} />);
+  const canvas = container.querySelector("canvas");
+  expect(canvas).toBeTruthy();
+  expect(canvas?.getAttribute("aria-label")).toBe("Ядро: thinking");
+  const before = clearCalls;
+  act(() => frames(20, 16.7));
+  expect(clearCalls).toBeGreaterThan(before);
 });
 
 test("idle — 30 fps: при rAF 60 кадр рисуется через раз", () => {
-  const { container } = render(<SakuraCore state="idle" level={() => 0} />);
-  const sat = container.querySelectorAll("g circle")[1]!;
-  const set = vi.spyOn(sat, "setAttribute");
+  render(<SakuraCore state="idle" level={() => 0} />);
+  clearCalls = 0;
   act(() => frames(60, 1000 / 60));
-  // 60 кадров rAF за секунду → около 30 отрисовок по 3 атрибута.
-  expect(set.mock.calls.length / 3).toBeGreaterThanOrEqual(28);
-  expect(set.mock.calls.length / 3).toBeLessThanOrEqual(32);
+  // На каждый кадр 1 clearRect основного холста + 2 в bloom = 3 вызова → ~30 кадров * 3 = ~90.
+  expect(clearCalls / 3).toBeGreaterThanOrEqual(28);
+  expect(clearCalls / 3).toBeLessThanOrEqual(32);
 });
 
 test("скрытое окно — цикл полностью остановлен, при показе возобновляется", () => {
@@ -63,4 +93,5 @@ test("reduced motion — статичный кадр без цикла", () => {
   reduced = true;
   render(<SakuraCore state="thinking" level={() => 1} />);
   expect(queue.length).toBe(0);
+  expect(clearCalls).toBeGreaterThan(0);
 });

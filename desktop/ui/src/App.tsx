@@ -21,6 +21,7 @@ function TalkHotkey() {
 }
 import { Memory } from "./screens/Memory";
 import { Profile } from "./screens/Profile";
+import { STATE_STYLE } from "./core-gfx/stateStyle";
 import { CoreCard, MenuCard, type Section, SECTION_ORDER } from "./components/LeftColumn";
 import { TitleBar } from "./components/TitleBar";
 import { CATALOG, gamesPage, getPage, patchWidget, setActivePage, type WidgetType } from "./layout/boardModel";
@@ -233,28 +234,52 @@ function Shell() {
     return () => window.removeEventListener("keydown", key);
   });
 
+  const coreState = useApp((s) => s.coreState);
+  const online = useApp((s) => s.link === "open" && s.server.online);
+  const visualState = online ? coreState : "offline";
+  const amb = STATE_STYLE[visualState];
+
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-bg">
-      <TitleBar center={section === "home" && loaded ? <BoardBar galleryOpen={gallery} onGallery={() => setGallery(!gallery)} /> : undefined} />
-      <CoreFailedBanner />
-      <OfflineBanner />
-      <ControlBanner />
-      <BrowserTaskBanner />
-      <ConfirmDialog />
-      <TalkHotkey />
-      <div className="flex min-h-0 flex-1 gap-gap px-edge pb-edge pt-gap">
-        <aside className="flex w-[300px] shrink-0 flex-col gap-gap">
-          <CoreCard />
-          <MenuCard section={section} onSection={go} />
-        </aside>
-        {/* Раскладка грузится по device_id — до этого чат и доска не монтируются, чтобы не прыгала ширина. */}
-        {loaded ? <Workspace section={section} galleryOpen={gallery} onCloseGallery={() => setGallery(false)} />
-          : <div className="flex-1" aria-busy="true" />}
+    <div className="relative flex h-full flex-col overflow-hidden bg-bg">
+      {/* Глобальная атмосфера Liquid Obsidian: динамическое ambient-свечение по состоянию Орба + матовый микро-шум */}
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden>
+        <div
+          className="absolute -left-[12%] -top-[18%] h-[680px] w-[680px] rounded-full blur-[110px] transition-[background] duration-1000"
+          style={{ background: `radial-gradient(circle, ${amb.ambientA} 0%, transparent 70%)` }}
+        />
+        <div
+          className="absolute -bottom-[22%] left-[28%] h-[620px] w-[760px] rounded-full blur-[120px] transition-[background] duration-1000"
+          style={{ background: `radial-gradient(circle, ${amb.ambientB} 0%, transparent 72%)` }}
+        />
+        <div
+          className="absolute -right-[14%] top-[8%] h-[560px] w-[560px] rounded-full blur-[115px] transition-[background] duration-1000"
+          style={{ background: `radial-gradient(circle, ${amb.ambientA} 0%, transparent 72%)`, opacity: 0.72 }}
+        />
+        <div className="obsidian-noise absolute inset-0" />
       </div>
-      <ScreenInkOverlay />
-      <GameSenseHUD />
-      <Toast />
-      <PowerToast />
+
+      <div className="relative z-10 flex h-full flex-col overflow-hidden">
+        <TitleBar center={section === "home" && loaded ? <BoardBar galleryOpen={gallery} onGallery={() => setGallery(!gallery)} /> : undefined} />
+        <CoreFailedBanner />
+        <OfflineBanner />
+        <ControlBanner />
+        <BrowserTaskBanner />
+        <ConfirmDialog />
+        <TalkHotkey />
+        <div className="flex min-h-0 flex-1 gap-gap px-edge pb-edge pt-3">
+          <aside className="flex w-[300px] shrink-0 flex-col gap-gap">
+            <CoreCard />
+            <MenuCard section={section} onSection={go} />
+          </aside>
+          {/* Раскладка грузится по device_id — до этого чат и доска не монтируются, чтобы не прыгала ширина. */}
+          {loaded ? <Workspace section={section} galleryOpen={gallery} onCloseGallery={() => setGallery(false)} />
+            : <div className="flex-1" aria-busy="true" />}
+        </div>
+        <ScreenInkOverlay />
+        <GameSenseHUD />
+        <Toast />
+        <PowerToast />
+      </div>
     </div>
   );
 }

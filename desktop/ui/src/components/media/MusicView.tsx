@@ -35,16 +35,24 @@ function TrackRow({ index, style, tracks, currentId, onPlay, onNext }: RowCompon
   const active = t.id === currentId;
   return (
     <div style={style} onDoubleClick={() => onPlay(index)} role="row" aria-selected={active}
-         className={"group grid grid-cols-[36px_1fr_1fr_1fr_56px_32px] items-center gap-3 rounded-card px-3 text-sm " +
-           (active ? "bg-accent-soft text-accent" : "text-ink hover:bg-white/5")}>
+         className={"group grid grid-cols-[36px_1fr_1fr_1fr_56px_32px] items-center gap-3 rounded-xl px-3 text-sm transition-colors " +
+           (active ? "border border-accent/25 bg-accent/[0.12] text-accent-light shadow-[0_0_14px_rgba(255,100,164,0.14)]" : "text-ink hover:bg-white/[0.05]")}>
       <button type="button" aria-label={`Играть ${t.title}`} onClick={() => onPlay(index)}
-              className="text-xs tabular-nums text-ink-dim group-hover:text-accent">{t.track_no ?? index + 1}</button>
-      <span className="truncate">{t.title}</span>
+              className="flex items-center justify-center text-xs font-mono tabular-nums text-ink-dim group-hover:text-accent-light">
+        {active ? (
+          <span className="inline-flex h-3 items-end gap-[2px]" aria-hidden>
+            <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
+            <span className="eq-bar h-full w-[2px] rounded-full bg-cyan-neural" style={{ animationDelay: "180ms" }} />
+            <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "360ms" }} />
+          </span>
+        ) : (t.track_no ?? index + 1)}
+      </button>
+      <span className="truncate font-medium">{t.title}</span>
       <span className="truncate text-ink-dim">{t.artist}</span>
       <span className="truncate text-ink-dim">{t.album}</span>
-      <span className="text-right text-xs tabular-nums text-ink-dim">{fmtTime(t.duration)}</span>
+      <span className="text-right font-mono text-xs tabular-nums text-ink-dim">{fmtTime(t.duration)}</span>
       <button type="button" aria-label="Играть следующим" title="Играть следующим" onClick={() => onNext(t)}
-              className="opacity-0 transition-opacity group-hover:opacity-100"><ListPlus size={15} /></button>
+              className="opacity-0 transition-opacity hover:text-accent-light group-hover:opacity-100"><ListPlus size={15} /></button>
     </div>
   );
 }
@@ -98,32 +106,32 @@ export function MusicView({ initialView = "tracks", initialQuery = "", initialYa
 
   return (
     <div className="flex min-h-0 flex-1 gap-4">
-      <section className="flex min-h-0 flex-1 flex-col rounded-panel border border-line bg-panel shadow-soft">
-        <header className="flex flex-wrap items-center gap-2 px-4 pt-4">
+      <section className="liquid-glass flex min-h-0 flex-1 flex-col rounded-panel">
+        <header className="flex flex-wrap items-center gap-2 border-b border-white/[0.05] px-4 py-3">
           {!yandexOnly && VIEWS.map((v) => (
             <button key={v.id} type="button" onClick={() => { setView(v.id); setFilter(null); }}
                     aria-current={view === v.id && !filter ? "page" : undefined}
-                    className={"rounded-card px-3 py-1.5 text-sm " + (view === v.id && !filter ? "bg-accent-soft text-accent" : "text-ink-dim hover:text-ink")}>
+                    className={"rounded-xl px-3 py-1.5 text-xs font-medium transition-all " + (view === v.id && !filter ? "border border-accent/35 bg-accent/15 text-accent-light shadow-[0_0_12px_rgba(255,100,164,0.2)]" : "text-ink-dim hover:bg-white/[0.05] hover:text-ink")}>
               {v.label}
             </button>
           ))}
           {settings?.music_yandex && (
             <button type="button" onClick={() => { setView("yandex"); setFilter(null); }}
-                    className={"flex items-center gap-1.5 rounded-card px-3 py-1.5 text-sm " + (view === "yandex" ? "bg-accent-soft text-accent" : "text-ink-dim hover:text-ink")}>
+                    className={"flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-all " + (view === "yandex" ? "border border-accent/35 bg-accent/15 text-accent-light" : "text-ink-dim hover:text-ink")}>
               Яндекс.Музыка
-              <span className="rounded-full border border-amber-300/40 px-1.5 text-[10px] text-amber-200/80">{settings.yandex_note ?? "неофициальный доступ"}</span>
+              <span className="rounded-full border border-white/[0.12] bg-white/[0.04] px-2 py-px text-[10px] text-ink-dim">{settings.yandex_note ?? "неофициальный доступ"}</span>
             </button>
           )}
           <div className="ml-auto flex items-center gap-2">
-            <label className="flex items-center gap-2 rounded-card border border-line bg-panel2 px-2.5 py-1.5">
+            <label className="liquid-input flex items-center gap-2 rounded-xl px-3 py-1.5">
               <Search size={14} className="text-ink-dim" />
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск" aria-label="Поиск музыки"
-                     className="w-44 bg-transparent text-sm text-ink outline-none placeholder:text-ink-dim" />
+                     className="w-44 bg-transparent text-xs text-ink outline-none placeholder:text-ink-dim focus-visible:shadow-none" />
             </label>
             {!yandexOnly && (
               <button type="button" title="Пересканировать папки" aria-label="Пересканировать папки"
                       onClick={() => void client.call("media_scan")}
-                      className="grid h-8 w-8 place-items-center rounded-card border border-line text-ink-dim hover:text-accent">
+                      className="liquid-pill grid h-8 w-8 place-items-center rounded-xl text-ink-dim hover:border-accent/40 hover:text-accent-light">
                 <RefreshCw size={14} className={scan?.state === "running" ? "animate-spin" : ""} />
               </button>
             )}
@@ -200,16 +208,18 @@ function QueuePanel() {
   const remove = useMusic((s) => s.remove);
   const [drag, setDrag] = useState<number | null>(null);
   return (
-    <section className="flex w-[clamp(220px,20vw,300px)] shrink-0 flex-col rounded-panel border border-line bg-panel shadow-soft" aria-label="Очередь">
-      <header className="px-4 pb-2 pt-4 text-sm font-semibold text-ink">Очередь <span className="font-normal text-ink-dim">{queue.items.length || ""}</span></header>
+    <section className="liquid-glass flex w-[clamp(220px,20vw,300px)] shrink-0 flex-col rounded-panel" aria-label="Очередь">
+      <header className="border-b border-white/[0.05] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-ink">
+        Очередь <span className="ml-1 font-mono font-normal tabular-nums text-ink-dim">{queue.items.length || ""}</span>
+      </header>
       {queue.items.length === 0 ? (
         <EmptyState text="Очередь пуста — выберите трек" />
       ) : (
-        <ol className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        <ol className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
           {queue.items.map((t, i) => (
             <li key={`${t.id}-${i}`} draggable onDragStart={() => setDrag(i)} onDragOver={(e) => e.preventDefault()}
                 onDrop={() => { if (drag !== null) move(drag, i); setDrag(null); }}
-                className={"group flex items-center gap-2 rounded-card px-2 py-1.5 text-sm " + (i === queue.index ? "bg-accent-soft text-accent" : "text-ink hover:bg-white/5")}>
+                className={"group flex items-center gap-2 rounded-xl px-2 py-1.5 text-sm transition-colors " + (i === queue.index ? "border border-accent/30 bg-accent/[0.12] text-accent-light" : "border border-transparent text-ink hover:bg-white/[0.05]")}>
               <GripVertical size={14} className="shrink-0 cursor-grab text-ink-dim" aria-hidden="true" />
               <button type="button" onClick={() => void playAt(i)}
                       className="min-w-0 flex-1 text-left" aria-label={`${t.title} — ${t.artist}`}>

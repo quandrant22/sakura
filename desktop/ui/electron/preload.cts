@@ -104,6 +104,26 @@ const api = {
     setProxy: (proxy: string): Promise<void> => ipcRenderer.invoke("media:proxy", proxy),
     chooseFolder: (): Promise<string | null> => ipcRenderer.invoke("media:choose-folder"),
   },
+  orb: {
+    toggle: (): Promise<boolean> => ipcRenderer.invoke("orb:toggle"),
+    show: (): Promise<boolean> => ipcRenderer.invoke("orb:show"),
+    hide: (): Promise<boolean> => ipcRenderer.invoke("orb:hide"),
+    setSize: (preset: "S" | "M" | "L"): Promise<{ visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }> =>
+      ipcRenderer.invoke("orb:set-size", preset),
+    focusMain: (): Promise<void> => ipcRenderer.invoke("orb:focus-main"),
+    getState: (): Promise<{ visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }> =>
+      ipcRenderer.invoke("orb:state"),
+    setExpanded: (expanded: boolean, extraWidth?: number, extraHeight?: number): Promise<"left" | "right"> =>
+      ipcRenderer.invoke("orb:set-expanded", expanded, extraWidth, extraHeight),
+    dragStart: (): void => ipcRenderer.send("orb:drag-start"),
+    dragMove: (dx: number, dy: number): void => ipcRenderer.send("orb:drag-move", dx, dy),
+    dragEnd: (): Promise<"left" | "right"> => ipcRenderer.invoke("orb:drag-end"),
+    onState: (cb: (s: { visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }) => void): (() => void) => {
+      const h = (_e: unknown, s: { visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }) => cb(s);
+      ipcRenderer.on("orb:changed", h);
+      return () => ipcRenderer.removeListener("orb:changed", h);
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld("sakura", api);

@@ -1,6 +1,6 @@
-// Панель Яндекс.Музыки (режим remote): пульт приложения через ядро (SMTC, громкость сессии).
-// Похожа на родной плеер: обложка 64×64, название, «…», кнопки с большой жёлтой «играть»,
-// справа «Текст», настройки и громкость; фон — по цвету обложки; прогресс — по нижней кромке.
+// Панель Яндекс.Музыки (режим remote): пульт приложения через ядро (SMTC, громкость сессии),
+// оформленный в единой системе Liquid Obsidian & Neural Sakura с динамическим свечением обложки,
+// сакуровой аурой кнопки Play, живым эквалайзером и тонким светящимся прогресс-баром.
 import {
   ExternalLink, Heart, HeartCrack, ListMusic, MoreHorizontal, Pause, Play, Repeat, Repeat1, Search, Settings2, Shuffle,
   SkipBack, SkipForward, Volume2, VolumeX, X,
@@ -31,7 +31,6 @@ function useWidth<T extends HTMLElement>() {
   return [ref, w] as const;
 }
 
-/** Снимок пульта раз в 2 с (не в скрытом окне) + позиция каждые 250 мс между снимками. */
 function useRemote() {
   const client = useMediaClient();
   const [st, setSt] = useState<RemoteState | null>(null);
@@ -47,7 +46,6 @@ function useRemote() {
     }
   }, [client]);
 
-  // Мгновенный трек: события наблюдателя SMTC (music_state) — сразу, обложка (music_cover) — следом.
   useEffect(() => client.onEvent((ev) => {
     const e = ev as { type: string; state?: RemoteState & { seq: number }; seq?: number; cover?: string };
     if (e.type === "music_state" && e.state) {
@@ -103,11 +101,19 @@ function useCoverColor(src: string | null | undefined) {
 function IconBtn(p: { label: string; title?: string; onClick?(e: MouseEvent): void; disabled?: boolean; active?: boolean;
                       dim?: boolean; children: ReactNode }) {
   return (
-    <button type="button" aria-label={p.label} title={p.title ?? p.label} aria-pressed={p.active} disabled={p.disabled}
-            onClick={p.onClick}
-            className={"grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-35 " +
-              (p.dim ? "opacity-35 " : "") +
-              (p.active ? "text-ym-yellow" : "text-ink-dim hover:text-ink")}>
+    <button
+      type="button"
+      aria-label={p.label}
+      title={p.title ?? p.label}
+      aria-pressed={p.active}
+      disabled={p.disabled}
+      onClick={p.onClick}
+      className={
+        "grid h-8 w-8 shrink-0 place-items-center rounded-full transition-all duration-200 hover:bg-white/[0.07] disabled:opacity-35 " +
+        (p.dim ? "opacity-35 " : "") +
+        (p.active ? "text-accent-light drop-shadow-[0_0_8px_rgba(255,100,164,0.65)]" : "text-ink-dim hover:text-ink")
+      }
+    >
       {p.children}
     </button>
   );
@@ -123,7 +129,7 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
   const [queue, setQueue] = useState<QueueRow[] | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [drag, setDrag] = useState<number | null>(null); // доля 0..1 во время перетаскивания
+  const [drag, setDrag] = useState<number | null>(null);
   const bg = useCoverColor(st?.cover);
   const show = visibleControls(width);
   const dur = st?.duration_s ?? 0;
@@ -134,14 +140,12 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
       setHint(hintFor(r));
       if (r?.lyrics) setLyrics(r.lyrics);
       if (r?.queue) setQueue(r.queue);
-      // Звук приложения ещё не появился (трек не играет) — один повтор через 2 с.
       if (r && !r.ok && r.retry_ms && !retried) setTimeout(() => void control(op, value, true), r.retry_ms);
     } catch (e) {
       setHint({ text: String((e as Error).message || e), warn: true });
     }
     void refresh();
   };
-  /** Перезапуск Яндекс.Музыки с ключом доступности (кнопки окна: перемешать, повтор). */
   const restartWithButtons = async () => {
     setHint({ text: "Перезапускаю Яндекс.Музыку с поддержкой кнопок…", warn: false });
     try {
@@ -152,12 +156,11 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
     }
     void refresh();
   };
-  /** Кнопка без токена не выключена: по клику — полная подсказка с «Как это сделать». */
   const needToken = (op: string) => (st?.can_like ? void control(op)
     : setHint({ text: st?.like_hint ?? "", warn: true, help: "token" }));
 
   const bubble = hint && (
-    <div role="status" className={"absolute left-[94px] right-3 top-1.5 z-10 flex items-start gap-2 rounded-btn bg-panel2/95 px-3 py-1.5 text-xs leading-snug shadow-soft " +
+    <div role="status" className={"liquid-glass absolute left-[94px] right-3 top-1.5 z-20 flex items-start gap-2 rounded-xl px-3 py-1.5 text-xs leading-snug shadow-soft " +
                                    (hint.warn ? "text-warn" : "text-ink")}>
       <span className="min-w-0 flex-1 whitespace-normal break-words">{hint.text}</span>
       {hint.help === "a11y" && (
@@ -180,7 +183,7 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
     <>
       {help && (
         <div role="dialog" aria-label="Как подключить Яндекс.Музыку"
-             className="absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto rounded-btn bg-panel2 p-3 text-xs leading-relaxed text-ink shadow-soft">
+             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto rounded-xl p-3 text-xs leading-relaxed text-ink shadow-soft">
           <div className="mb-1 flex items-center justify-between font-medium">Доступ к Яндекс.Музыке
             <button type="button" aria-label="Закрыть" onClick={() => setHelp(false)}><X size={14} /></button></div>
           <ol className="list-decimal pl-4">{TOKEN_STEPS.map((t) => <li key={t}>{t}</li>)}</ol>
@@ -188,29 +191,36 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
       )}
       {lyrics && (
         <div role="dialog" aria-label="Текст песни"
-             className="absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto whitespace-pre-wrap rounded-btn bg-panel2 p-3 text-xs leading-relaxed text-ink shadow-soft">
+             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto whitespace-pre-wrap rounded-xl p-3 text-xs leading-relaxed text-ink shadow-soft">
           <button type="button" aria-label="Закрыть текст" onClick={() => setLyrics(null)} className="float-right"><X size={14} /></button>
           {lyrics}
         </div>
       )}
       {queue && (
         <div role="dialog" aria-label="Очередь"
-             className="absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto rounded-btn bg-panel2 p-3 text-xs text-ink shadow-soft">
+             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto rounded-xl p-3 text-xs text-ink shadow-soft">
           <button type="button" aria-label="Закрыть очередь" onClick={() => setQueue(null)} className="float-right"><X size={14} /></button>
-          <ol>{queue.map((q, i) => (
-            <li key={i} aria-current={q.current || undefined} className={"truncate py-0.5 " + (q.current ? "text-ym-yellow" : "")}>
-              {q.title} <span className="text-ink-dim">— {q.artist}</span>
+          <ol className="space-y-0.5">{queue.map((q, i) => (
+            <li key={i} aria-current={q.current || undefined} className={"flex items-center gap-2 truncate rounded-lg px-2 py-1 " + (q.current ? "bg-accent/15 text-accent-light font-medium" : "")}>
+              {q.current && (
+                <span className="inline-flex h-2.5 items-end gap-[2px] shrink-0" aria-hidden>
+                  <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
+                  <span className="eq-bar h-full w-[2px] rounded-full bg-cyan-neural" style={{ animationDelay: "160ms" }} />
+                  <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "320ms" }} />
+                </span>
+              )}
+              <span className="truncate">{q.title} <span className="text-ink-dim">— {q.artist}</span></span>
             </li>))}</ol>
         </div>
       )}
       {searchOpen && (
         <div role="dialog" aria-label="Включить трек"
-             className="absolute inset-x-3 bottom-2 top-2 z-20 flex flex-col justify-center rounded-btn bg-panel2 p-3 text-xs shadow-soft">
+             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 flex flex-col justify-center rounded-xl p-3 text-xs shadow-soft">
           <div className="mb-2 flex items-center justify-between font-medium text-ink">
             <span>Включить трек в Яндекс.Музыке</span>
             <button type="button" aria-label="Закрыть поиск" onClick={() => setSearchOpen(false)}><X size={14} /></button>
           </div>
-          <form className="flex items-center gap-1.5" onSubmit={(e) => {
+          <form className="flex items-center gap-2" onSubmit={(e) => {
             e.preventDefault();
             if (searchQuery.trim()) {
               void control("play_track", searchQuery.trim());
@@ -224,12 +234,12 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Название трека или артист (например: Кино Группа крови)…"
-              className="min-w-0 flex-1 rounded-btn border border-line bg-panel px-2.5 py-1.5 text-xs text-ink outline-none placeholder:text-ink-dim focus:border-accent"
+              className="liquid-input min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-ink outline-none placeholder:text-ink-dim"
             />
             <button
               type="submit"
               disabled={!searchQuery.trim()}
-              className="rounded-btn bg-ym-yellow px-3 py-1.5 font-medium text-ym-on disabled:opacity-40"
+              className="rounded-xl bg-accent-grad px-3.5 py-1.5 font-medium text-white shadow-[0_0_16px_rgba(255,100,164,0.4)] disabled:opacity-40"
             >
               Включить
             </button>
@@ -239,15 +249,14 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
     </>
   );
 
-  // Прогресс по нижней кромке: клик и перетаскивание — перемотка (запрос — при отпускании).
   const fraction = (e: PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     return r.width > 0 ? Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) : 0;
   };
 
   const yandex = style === "yandex";
-  const background = yandex
-    ? (bg ? `linear-gradient(90deg, ${bg}, rgb(var(--ym-bar)) 70%)` : "rgb(var(--ym-bar))")
+  const background = yandex && bg
+    ? `linear-gradient(95deg, color-mix(in srgb, ${bg} 34%, transparent) 0%, rgba(18, 13, 28, 0.55) 55%, rgba(12, 9, 20, 0.35) 100%)`
     : undefined;
 
   if (!st || st.status !== "ok") {
@@ -255,20 +264,19 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
       : st.status === "starting" ? "Запускается…"
       : st.status === "not_running" ? "Яндекс.Музыка не запущена" : "Ничего не играет";
     return (
-      <div ref={ref} className={"flex h-full items-center gap-4 px-4 " + (yandex ? "" : "bg-panel")}
-           style={{ background }} aria-label="Яндекс.Музыка">
-        <div className="grid h-16 w-16 shrink-0 place-items-center rounded-[10px] bg-panel2 text-ink-dim"><ListMusic size={24} /></div>
+      <div ref={ref} className="relative flex h-full items-center gap-4 px-4" style={{ background }} aria-label="Яндекс.Музыка">
+        <div className="liquid-subcard grid h-16 w-16 shrink-0 place-items-center rounded-xl text-ink-dim"><ListMusic size={24} /></div>
         <div className="min-w-0 flex-1 text-sm text-ink-dim">{text}</div>
         {bubble}
         {popups}
         {st && st.status !== "no_smtc" && st.status !== "starting" && (
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" onClick={() => setSearchOpen(true)}
-                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-panel2 px-3 py-1.5 text-xs text-ink hover:text-accent">
+                    className="liquid-pill flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs text-ink transition-all hover:border-accent/50 hover:text-accent-light">
               <Search size={13} /> Включить трек
             </button>
             <button type="button" onClick={() => void control("open_app")}
-                    className="flex shrink-0 items-center gap-1.5 rounded-full bg-ym-yellow px-3 py-1.5 text-xs font-medium text-ym-on">
+                    className="flex shrink-0 items-center gap-1.5 rounded-full bg-accent-grad px-3.5 py-1.5 text-xs font-medium text-white shadow-[0_0_16px_rgba(255,100,164,0.4)] hover:brightness-110">
               <ExternalLink size={13} /> Открыть Яндекс.Музыку
             </button>
           </div>
@@ -280,37 +288,70 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
 
   const pct = drag != null ? drag * 100 : dur > 0 ? Math.min(100, (position / dur) * 100) : 0;
   return (
-    <div ref={ref} className={"relative flex h-full items-center gap-3 overflow-hidden pl-[18px] pr-3 " + (yandex ? "" : "bg-panel")}
+    <div ref={ref} className="relative flex h-full items-center gap-3 overflow-hidden pl-[18px] pr-3"
          style={{ background }} aria-label="Яндекс.Музыка">
-      {st.cover ? <img src={st.cover} alt="" className="h-16 w-16 shrink-0 rounded-[10px] object-cover" />
-        : <div className="h-16 w-16 shrink-0 rounded-[10px] bg-panel2" />}
-      <div className="min-w-0 w-36 shrink">
-        <div className="truncate text-sm font-medium text-ink" title={st.title}>{st.title}</div>
+      {/* Динамическое цветовое свечение под обложкой */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute -left-8 top-1/2 h-36 w-52 -translate-y-1/2 rounded-full blur-3xl transition-all duration-700"
+        style={{
+          background: bg
+            ? `radial-gradient(circle, ${bg}, transparent 72%)`
+            : "radial-gradient(circle, rgba(255,100,164,0.28), transparent 72%)",
+          opacity: st.playing ? 0.52 : 0.25,
+        }}
+      />
+
+      <div className="relative shrink-0">
+        {st.cover ? (
+          <>
+            <img src={st.cover} alt="" aria-hidden className="pointer-events-none absolute inset-0 h-16 w-16 scale-125 rounded-2xl opacity-45 blur-xl" />
+            <img src={st.cover} alt="" className="relative h-16 w-16 shrink-0 rounded-xl border border-white/[0.12] object-cover shadow-[0_8px_22px_rgba(0,0,0,0.5)]" />
+          </>
+        ) : (
+          <div className="liquid-subcard h-16 w-16 shrink-0 rounded-xl" />
+        )}
+      </div>
+
+      <div className="relative min-w-0 w-40 shrink">
+        <div className="flex items-center gap-1.5">
+          <div className="truncate text-sm font-semibold text-ink" title={st.title}>{st.title}</div>
+          {st.playing && (
+            <span className="inline-flex h-3 shrink-0 items-end gap-[2px]" aria-hidden>
+              <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
+              <span className="eq-bar h-full w-[2px] rounded-full bg-cyan-neural" style={{ animationDelay: "180ms" }} />
+              <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "360ms" }} />
+            </span>
+          )}
+        </div>
         <div className="truncate text-xs text-ink-dim" title={st.artist}>{st.artist || "—"}</div>
       </div>
       {bubble}
       {popups}
       {onMenu && <IconBtn label="Меню панели" onClick={onMenu}><MoreHorizontal size={18} /></IconBtn>}
 
-      <div className="mx-auto flex items-center gap-1">
+      <div className="relative mx-auto flex items-center gap-1">
         {show.rating && (
           <IconBtn label="Не нравится" title={st.can_like ? "Не нравится" : `Не нравится. ${st.like_hint}`}
                    dim={!st.can_like} onClick={() => needToken("dislike")}><HeartCrack size={17} /></IconBtn>
         )}
         {show.modes && (
-          <IconBtn label="Перемешать" active={!!st.shuffle} onClick={() => void control("shuffle")}><Shuffle size={17} /></IconBtn>
+          <IconBtn label="Перемешать" active={!!st.shuffle} onClick={() => void control("shuffle")}><Shuffle size={16} /></IconBtn>
         )}
         <IconBtn label="Предыдущий" title="Клик — в начало трека (после 3 с) или предыдущий; двойной клик — предыдущий трек"
-                 onClick={(e) => void control(prevAction(e.detail, position))}><SkipBack size={19} /></IconBtn>
-        <button type="button" aria-label={st.playing ? "Пауза" : "Играть"} onClick={() => void control("play_pause")}
-                className={"grid h-11 w-11 shrink-0 place-items-center rounded-full " +
-                  (yandex ? "bg-ym-yellow text-ym-on" : "bg-accent-grad text-white shadow-glow")}>
-          {st.playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
+                 onClick={(e) => void control(prevAction(e.detail, position))}><SkipBack size={18} /></IconBtn>
+        <button
+          type="button"
+          aria-label={st.playing ? "Пауза" : "Играть"}
+          onClick={() => void control("play_pause")}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent-grad text-white shadow-[0_0_24px_rgba(255,100,164,0.58),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-200 hover:scale-105 hover:brightness-110 active:scale-95"
+        >
+          {st.playing ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" className="translate-x-[1px]" />}
         </button>
-        <IconBtn label="Следующий" onClick={() => void control("next")}><SkipForward size={19} /></IconBtn>
+        <IconBtn label="Следующий" onClick={() => void control("next")}><SkipForward size={18} /></IconBtn>
         {show.modes && (
           <IconBtn label="Повтор" active={!!st.repeat && st.repeat !== "none"} onClick={() => void control("repeat")}>
-            {st.repeat === "track" ? <Repeat1 size={17} /> : <Repeat size={17} />}
+            {st.repeat === "track" ? <Repeat1 size={16} /> : <Repeat size={16} />}
           </IconBtn>
         )}
         {show.rating && (
@@ -322,12 +363,12 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="relative flex shrink-0 items-center gap-1">
         <IconBtn label="Включить трек" onClick={() => setSearchOpen(true)}><Search size={16} /></IconBtn>
         {show.extras && (
           <>
             <button type="button" title={st.can_lyrics ? "Текст песни" : `Текст. ${st.like_hint}`}
-                    className={"rounded-full px-2 py-1 text-xs text-ink-dim hover:text-ink " + (st.can_lyrics ? "" : "opacity-35")}
+                    className={"rounded-full px-2.5 py-1 text-xs text-ink-dim transition-colors hover:bg-white/[0.06] hover:text-ink " + (st.can_lyrics ? "" : "opacity-35")}
                     onClick={() => needToken("lyrics")}>Текст</button>
             <IconBtn label="Настройки панели" onClick={onMenu}><Settings2 size={16} /></IconBtn>
           </>
@@ -338,15 +379,16 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
         )}
         <IconBtn label={st.volume === 0 ? "Включить звук" : "Выключить звук"} onClick={() => void control("mute")}
                  disabled={st.volume == null}>
-          {st.volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+          {st.volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
         </IconBtn>
         {show.volume && st.volume != null && (
           <input type="range" aria-label="Громкость Яндекс.Музыки" min={0} max={100} step={1} value={st.volume}
-                 onChange={(e) => void control("volume", Number(e.target.value))} className="h-1 w-24 accent-ym-yellow" />
+                 onChange={(e) => void control("volume", Number(e.target.value))} className="h-1 w-24 accent-accent" />
         )}
       </div>
 
-      <div className="absolute inset-x-0 bottom-0 h-[6px] cursor-pointer" role="slider" aria-label="Позиция"
+      {/* Тонкий светящийся прогресс-бар по нижней кромке */}
+      <div className="absolute inset-x-0 bottom-0 h-[7px] cursor-pointer" role="slider" aria-label="Позиция"
            aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={Math.round(position)}
            aria-valuetext={`${fmt(position)} из ${fmt(dur)}`}
            onPointerDown={(e) => { e.currentTarget.setPointerCapture?.(e.pointerId); setDrag(fraction(e)); }}
@@ -356,8 +398,11 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
              if (drag != null && dur) void control("seek", fraction(e) * dur);
              setDrag(null);
            }}>
-        <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/10" />
-        <div className={"absolute bottom-0 left-0 h-[3px] " + (yandex ? "bg-ym-yellow" : "bg-accent")} style={{ width: `${pct}%` }} />
+        <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/[0.08]" />
+        <div
+          className="absolute bottom-0 left-0 h-[3px] rounded-r-full bg-gradient-to-r from-purple-neural via-accent to-accent-light shadow-[0_0_12px_rgba(255,100,164,0.8)]"
+          style={{ width: `${pct}%` }}
+        />
       </div>
     </div>
   );

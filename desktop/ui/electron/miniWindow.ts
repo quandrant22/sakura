@@ -9,9 +9,35 @@ export const VIDEO_ASPECT = 16 / 9;
 export const MIN_WIDTH = 240;
 export const PRESETS = { S: 320, M: 480, L: 640 } as const;
 export type Preset = keyof typeof PRESETS;
-/** Ближе этого к углу рабочей области — окно прилипает к углу. */
+/** Размеры плавающего 3D ПК-Орба (?view=orb). */
+export const ORB_PRESETS = { S: 136, M: 176, L: 224 } as const;
+export type OrbSizePreset = keyof typeof ORB_PRESETS;
+/** Ближе этого к углу или краю рабочей области — окно прилипает. */
 export const SNAP_PX = 24;
 export const SNAP_MARGIN = 12;
+
+export function orbPresetPx(preset: OrbSizePreset): number {
+  return ORB_PRESETS[preset] ?? ORB_PRESETS.M;
+}
+
+/** Мягкое прилипание плавающего Орба к ближайшим краям рабочей области. */
+export function snapToEdges(b: Rect, area: Rect, snap = SNAP_PX, margin = SNAP_MARGIN): Rect {
+  let x = b.x;
+  let y = b.y;
+  const left = b.x - area.x;
+  const right = area.x + area.width - (b.x + b.width);
+  const top = b.y - area.y;
+  const bottom = area.y + area.height - (b.y + b.height);
+  if (left <= snap) x = area.x + margin;
+  else if (right <= snap) x = area.x + area.width - b.width - margin;
+  if (top <= snap) y = area.y + margin;
+  else if (bottom <= snap) y = area.y + area.height - b.height - margin;
+  return {
+    ...b,
+    x: Math.max(area.x, Math.min(x, area.x + area.width - b.width)),
+    y: Math.max(area.y, Math.min(y, area.y + area.height - b.height)),
+  };
+}
 
 export function presetSize(preset: Preset, aspect = VIDEO_ASPECT): { width: number; height: number } {
   const width = PRESETS[preset];

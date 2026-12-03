@@ -85,6 +85,8 @@ export interface AppState {
   toggleMic(): Promise<void>;
   /** «Говорить сейчас» без слова «Сакура» (короткий клик по ядру). */
   listenNow(): Promise<void>;
+  /** Мгновенно остановить озвучку Сакуры (barge-in по клику на Орб). */
+  stopSpeaking(): Promise<void>;
   /** Уровень микрофона/озвучки 0..1 — для ядра-графики; читается каждый кадр, без перерисовки React. */
   getLevel(): number;
   /** Уровень системного звука (музыки) 0..1 — для эквалайзера. */
@@ -95,10 +97,18 @@ export interface AppState {
 
 const empty = <T,>(data: T): Slice<T> => ({ data, status: "idle" });
 
-/** Повтор той же реплики Сакуры (turn_id, kind, text) — не дублируем. */
+const ASSISTANT_DEDUP_WINDOW_S = 10;
+
+/** Повтор той же реплики Сакуры: точное совпадение (turn_id, kind, text)
+ *  или дубль ассистента с тем же текстом в пределах 10 с, если одно из сообщений локальное (local-*). */
 export function isSameReply(a: Message, b: Message): boolean {
-  return a.role !== "user" && a.role === b.role && !!a.turn_id && a.turn_id === b.turn_id &&
-    (a.kind ?? "") === (b.kind ?? "") && a.text === b.text;
+  if (a.role === "user" || a.role !== b.role) return false;
+  if (a.text.trim() !== b.text.trim()) return false;
+  if (!!a.turn_id && a.turn_id === b.turn_id && (a.kind ?? "") === (b.kind ?? "")) return true;
+  if (a.role === "assistant" && (a.id.startsWith("local-") || b.id.startsWith("local-"))) {
+    return Math.abs((a.ts || 0) - (b.ts || 0)) <= ASSISTANT_DEDUP_WINDOW_S;
+  }
+  return false;
 }
 
 /** Ответ встаёт после последнего сообщения своего хода (поздний ответ на старый ход
@@ -276,6 +286,22 @@ export function createAppStore(client: CoreClient) {
         case "chat_message": {
           const m = (ev as { message: Message }).message;
           const msgs = s.chat.data;
+          // Если сервер прислал авторитетное сообщение ассистента с тем же текстом в пределах 10 с
+          // после локального (local-*, например template/t1 vs server/v1), заменяем локальное вместо дубля.
+          const localDupIdx = m.role === "assistant" && !m.id.startsWith("local-")
+            ? msgs.findIndex(
+                (x) =>
+                  x.role === "assistant" &&
+                  x.id.startsWith("local-") &&
+                  x.text.trim() === m.text.trim() &&
+                  Math.abs((x.ts || 0) - (m.ts || 0)) <= ASSISTANT_DEDUP_WINDOW_S,
+              )
+            : -1;
+          if (localDupIdx >= 0) {
+            const next = msgs.map((x, i) => (i === localDupIdx ? { ...m, streaming: false } : x));
+            set({ chat: { ...s.chat, data: next, status: s.chat.status === "idle" ? "ready" : s.chat.status } });
+            break;
+          }
           if (msgs.some((x) => x.id === m.id || isSameReply(x, m))) break;
           // Заменяем потоковый черновик финальным сообщением из журнала или убираем дубль.
           const streamIdx = m.role === "assistant"
@@ -515,6 +541,14 @@ export function createAppStore(client: CoreClient) {
       async listenNow() {
         try {
           await client.call("listen_now");
+        } catch (e) {
+          set({ toast: { text: errorText(e), level: "error" } });
+        }
+      },
+
+      async stopSpeaking() {
+        try {
+          await client.call("stop_speaking");
         } catch (e) {
           set({ toast: { text: errorText(e), level: "error" } });
         }

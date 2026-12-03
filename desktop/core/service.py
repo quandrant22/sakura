@@ -160,11 +160,17 @@ class CoreService:
 
     # ── шина → API ─────────────────────────────────────────────────
     def _chat_emit(self, event: dict):
-        # Сервер v2 сам шлёт chat_message с репликами — их не дублируем; строки команд
-        # и заглушка «звук без текста» — только от клиента, их показываем всегда.
+        # Сервер v2 сам шлёт chat_message с репликами — их не дублируем; строки команд,
+        # локальные ink-ответы и заглушка «звук без текста» — только от клиента, их показываем всегда.
+        # Локальные template-сообщения (офлайн-команды) пропускаем только без серверного turn_id и офлайн.
         msg = event.get("message") or {}
-        if self.link.proto == 2 and msg.get("kind") not in ("command", "voice_only", "ink", "template") and msg.get("role") != "system":
-            return
+        kind = msg.get("kind")
+        if self.link.proto == 2 and msg.get("role") != "system":
+            if kind == "template":
+                if self.link.online or getattr(self, "_sakura_has_server_turn", False):
+                    return
+            elif kind not in ("command", "voice_only", "ink"):
+                return
         self._emit(event)
 
     @staticmethod
@@ -190,8 +196,12 @@ class CoreService:
             self._emit({"type": "transcript", "text": data.get("text", ""), "final": True, "source": source})
             self.chat.user(data.get("text", ""), source)
         elif event == "sakura_text":
-            self.chat.reply(data.get("text", ""), kind=data.get("kind"), turn_id=data.get("turn_id"),
-                            ts=data.get("ts"))
+            self._sakura_has_server_turn = bool(data.get("turn_id"))
+            try:
+                self.chat.reply(data.get("text", ""), kind=data.get("kind"), turn_id=data.get("turn_id"),
+                                ts=data.get("ts"))
+            finally:
+                self._sakura_has_server_turn = False
         elif event == "sakura_text_delta":
             self._emit({"type": "reply_chunk", "text": data.get("text", ""),
                         "turn_id": data.get("turn_id")})

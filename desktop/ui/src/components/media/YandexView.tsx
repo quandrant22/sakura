@@ -17,34 +17,49 @@ interface Found { tracks: Track[]; albums: Album[]; artists: Artist[]; playlists
 type Open = { kind: "liked" | "playlists" } | { kind: "album" | "artist" | "playlist"; id: string; title: string };
 type Data = { tracks?: Track[]; playlists?: Playlist[]; found?: Found };
 
-const chip = "flex items-center gap-1.5 rounded-card border border-line px-3 py-1.5 text-sm text-ink hover:border-accent hover:text-accent";
-const rowBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-dim opacity-0 transition-opacity hover:text-accent focus:opacity-100 group-hover:opacity-100";
+const chip = "liquid-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink transition-all hover:border-accent/50 hover:text-accent-light hover:shadow-[0_0_14px_rgba(255,100,164,0.22)]";
+const rowBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-dim opacity-0 transition-opacity hover:bg-white/[0.07] hover:text-accent-light focus:opacity-100 group-hover:opacity-100";
 
 function TrackList({ tracks }: { tracks: Track[] }) {
   const playTracks = useMusic((s) => s.playTracks);
   const enqueue = useMusic((s) => s.enqueue);
   const currentId = useMusic((s) => s.current()?.id);
+  const status = useMusic((s) => s.status);
   return (
-    <ul>
-      {tracks.map((t, i) => (
-        <li key={`${t.id}-${i}`} className={"group flex items-center gap-2 rounded-card px-2 text-sm " +
-          (t.id === currentId ? "bg-accent-soft text-accent" : "text-ink hover:bg-white/5")}>
-          <button type="button" onClick={() => void playTracks(tracks, i)} aria-label={`Играть ${t.title}`}
-                  className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left">
-            {t.cover ? <img src={t.cover} alt="" loading="lazy" className="h-8 w-8 shrink-0 rounded" />
-              : <span className="h-8 w-8 shrink-0 rounded bg-white/5" />}
-            <span className="min-w-0 flex-1">
-              <span className="block truncate">{t.title}</span>
-              <span className="block truncate text-xs text-ink-dim">{t.artist}</span>
-            </span>
-            <span className="text-xs tabular-nums text-ink-dim">{fmtTime(t.duration)}</span>
-          </button>
-          <button type="button" className={rowBtn} title="Играть следующим" aria-label={`Играть следующим: ${t.title}`}
-                  onClick={() => void enqueue([t], true)}><ListPlus size={15} /></button>
-          <button type="button" className={rowBtn} title="В конец очереди" aria-label={`В конец очереди: ${t.title}`}
-                  onClick={() => void enqueue([t])}><ListEnd size={15} /></button>
-        </li>
-      ))}
+    <ul className="space-y-1">
+      {tracks.map((t, i) => {
+        const active = t.id === currentId;
+        return (
+          <li key={`${t.id}-${i}`} className={"group flex items-center gap-2 rounded-xl px-2.5 text-sm transition-all " +
+            (active ? "border border-accent/30 bg-accent/[0.12] text-accent-light shadow-[0_0_16px_rgba(255,100,164,0.16)]" : "border border-transparent text-ink hover:bg-white/[0.05]")}>
+            <button type="button" onClick={() => void playTracks(tracks, i)} aria-label={`Играть ${t.title}`}
+                    className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left">
+              <span className="relative h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
+                {t.cover ? <img src={t.cover} alt="" loading="lazy" className="h-full w-full object-cover" />
+                  : <span className="block h-full w-full bg-white/[0.05]" />}
+                {active && status === "playing" && (
+                  <span className="absolute inset-0 flex items-center justify-center bg-black/50" aria-hidden>
+                    <span className="inline-flex h-3 items-end gap-[2px]">
+                      <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
+                      <span className="eq-bar h-full w-[2px] rounded-full bg-cyan-neural" style={{ animationDelay: "180ms" }} />
+                      <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "360ms" }} />
+                    </span>
+                  </span>
+                )}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{t.title}</span>
+                <span className="block truncate text-xs text-ink-dim">{t.artist}</span>
+              </span>
+              <span className="font-mono text-xs tabular-nums text-ink-dim">{fmtTime(t.duration)}</span>
+            </button>
+            <button type="button" className={rowBtn} title="Играть следующим" aria-label={`Играть следующим: ${t.title}`}
+                    onClick={() => void enqueue([t], true)}><ListPlus size={15} /></button>
+            <button type="button" className={rowBtn} title="В конец очереди" aria-label={`В конец очереди: ${t.title}`}
+                    onClick={() => void enqueue([t])}><ListEnd size={15} /></button>
+          </li>
+        );
+      })}
     </ul>
   );
 }

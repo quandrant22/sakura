@@ -250,7 +250,14 @@ def test_no_local_chat_when_server_proto2():
     svc._emit = sent.append
     svc.link.proto = 2
     svc.bus.emit("sakura_text", text="x")
+    # Серверный template-ответ (как Погода через v3_fast_path) с turn_id тоже не дублируется на proto 2.
+    svc.bus.emit("sakura_text", text="Сейчас +18, ясно.", kind="template", turn_id="v42")
     assert sent == []
+    # А чисто локальный offline template (без серверного turn_id и когда сервер офлайн) — проходит.
+    svc.bus.emit("user_text", text="сделай потише")
+    svc.bus.emit("sakura_text", text="Офлайн: готово.", kind="template")
+    chats = [e["message"] for e in sent if e["type"] == "chat_message"]
+    assert len(chats) == 1 and chats[0]["kind"] == "template"
 
 
 @pytest.mark.parametrize("bad", [{"message": None}, {"message": {}}])

@@ -24,14 +24,17 @@ import {
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3 last:border-0">
-      <div><div className="text-sm text-ink">{label}</div>{hint && <div className="mt-0.5 text-xs text-ink-dim">{hint}</div>}</div>
+    <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-white/[0.06] py-3.5 last:border-0">
+      <div>
+        <div className="text-sm font-medium text-ink">{label}</div>
+        {hint && <div className="mt-0.5 text-xs text-ink-dim">{hint}</div>}
+      </div>
       <div className="min-w-0">{children}</div>
     </div>
   );
 }
 
-const input = "rounded-lg border border-line bg-panel2 px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent";
+const input = "liquid-input rounded-xl px-3 py-1.5 text-sm text-ink outline-none";
 
 function Folders({ value, onChange, label }: { value: string[]; onChange(v: string[]): void; label: string }) {
   const [draft, setDraft] = useState("");
@@ -84,8 +87,8 @@ function MediaSection() {
       <Row label="Медиатека" hint={scan?.state === "running" ? `Сканирую: ${scan.done ?? 0} из ${scan.total ?? "?"}` :
                                    scan?.state === "done" ? `Готово: +${scan.added ?? 0}, −${scan.removed ?? 0}` : undefined}>
         <div className="flex gap-2">
-          <button type="button" onClick={() => void client.call("media_scan")} className="rounded-lg bg-accent-grad px-3 py-1.5 text-xs text-white">Пересканировать</button>
-          <button type="button" onClick={() => void client.call("media_clear_covers")} className="flex items-center gap-1 rounded-lg border border-line px-3 py-1.5 text-xs text-ink-dim hover:text-ink">
+          <button type="button" onClick={() => void client.call("media_scan")} className="rounded-xl bg-accent-grad px-3.5 py-1.5 text-xs font-medium text-white shadow-[0_0_14px_rgba(255,100,164,0.35)] hover:brightness-110">Пересканировать</button>
+          <button type="button" onClick={() => void client.call("media_clear_covers")} className="liquid-pill flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs text-ink-dim hover:border-accent/45 hover:text-ink">
             <Trash2 size={13} /> Очистить кэш обложек</button>
         </div>
       </Row>
@@ -122,8 +125,8 @@ function MediaSection() {
           <input type="checkbox" checked={s.music_yandex} onChange={(e) => void set("music_yandex", e.target.checked)} className="accent-accent" />
           Включить</label>
       </Row>
-      <div aria-label="Доступ к Яндекс.Музыке" className="mt-2 rounded-btn bg-panel2 px-4 py-3 text-xs leading-relaxed text-ink-dim">
-        <div className="mb-1 text-sm text-ink">Доступ к Яндекс.Музыке (лайки, дизлайки, текст песни)</div>
+      <div aria-label="Доступ к Яндекс.Музыке" className="liquid-subcard mt-2 rounded-2xl px-4 py-3 text-xs leading-relaxed text-ink-dim">
+        <div className="mb-1 text-sm font-medium text-ink">Доступ к Яндекс.Музыке (лайки, дизлайки, текст песни)</div>
         <ol className="list-decimal pl-4">{TOKEN_STEPS.map((t) => <li key={t}>{t}</li>)}</ol>
       </div>
       {msg && <div role="alert" className="py-2 text-sm text-accent">{msg}</div>}

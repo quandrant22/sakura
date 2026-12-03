@@ -332,7 +332,7 @@ export function CompanionWidget({}: WidgetProps) {
                 onChange={(e) => updateVol("voice_volume", Number(e.target.value))}
                 className="h-1.5 w-24 cursor-pointer accent-accent"
               />
-              <span className="w-8 text-right font-mono text-[11px] font-semibold text-accent">
+              <span className="w-8 text-right font-mono text-[11px] font-semibold tabular-nums text-accent-light">
                 {voiceVol}%
               </span>
             </div>
@@ -365,8 +365,8 @@ export function CompanionWidget({}: WidgetProps) {
                 className="h-1.5 w-24 cursor-pointer accent-accent"
               />
               <span
-                className={`w-8 text-right font-mono text-[11px] font-semibold ${
-                  callActive ? "text-accent" : "text-ink-dim"
+                className={`w-8 text-right font-mono text-[11px] font-semibold tabular-nums ${
+                  callActive ? "text-accent-light" : "text-ink-dim"
                 }`}
               >
                 {cableVol}%
