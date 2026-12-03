@@ -476,12 +476,31 @@ def pick_key(api_key: Optional[str] = None) -> str:
     return keys[0]
 
 
+def _sampling_params(is_intimate: bool, is_complex: bool) -> tuple[float, float]:
+    """(temperature, top_p) по режиму: 18+ (0.72/0.88), сложный (0.35/0.85), чат (0.65/0.90)."""
+    if is_intimate:
+        return (
+            float(getattr(config, "INTIMATE_TEMPERATURE", 0.72)),
+            float(getattr(config, "INTIMATE_TOP_P", 0.88)),
+        )
+    if is_complex:
+        return (
+            float(getattr(config, "SMART_TEMPERATURE", 0.35)),
+            float(getattr(config, "SMART_TOP_P", 0.85)),
+        )
+    return (
+        float(getattr(config, "CHAT_TEMPERATURE", 0.65)),
+        float(getattr(config, "CHAT_TOP_P", 0.90)),
+    )
+
+
 def _build_generate_config(
     model_name: str,
     *,
     system: str = "",
     max_tokens: int = 512,
-    temperature: float = 0.85,
+    temperature: float = 0.65,
+    top_p: Optional[float] = None,
     safety: bool = True,
     thinking: bool = True,
     thinking_level: Optional[str] = None,
@@ -498,6 +517,8 @@ def _build_generate_config(
         max_output_tokens=max_tokens,
         temperature=temperature,
     )
+    if top_p is not None:
+        cfg_kwargs["top_p"] = top_p
     if safety:
         cfg_kwargs["safety_settings"] = _safety_settings(audience)
     if thinking:
@@ -572,7 +593,8 @@ def _mark_key_rl_safe(api_key: str) -> None:
 
 
 async def generate(contents, *, system: str = "", model: Optional[str] = None,
-                   max_tokens: Optional[int] = None, temperature: float = 0.85,
+                   max_tokens: Optional[int] = None, temperature: Optional[float] = None,
+                   top_p: Optional[float] = None,
                    timeout: float = DEFAULT_TIMEOUT_S,
                    api_key: Optional[str] = None,
                    safety: bool = True, thinking: bool = True,
@@ -585,6 +607,7 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                    _meta_out: Optional[dict] = None) -> str:
     """Generate with bounded retries, native client.aio transport and a single time budget."""
     eff_max_tokens = getattr(config, "CHAT_MAX_TOKENS", 2048) if max_tokens is None else max_tokens
+    eff_temperature = getattr(config, "CHAT_TEMPERATURE", 0.65) if temperature is None else temperature
     models = _models_to_try(model, chain, contents)
     chain_path = _chain_path(chain, contents)
     started = time.monotonic()
@@ -619,7 +642,7 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                 client = get_client(current_key)
                 cfg = _build_generate_config(
                     model_name, system=system, max_tokens=eff_max_tokens,
-                    temperature=temperature, safety=safety, thinking=thinking,
+                    temperature=eff_temperature, top_p=top_p, safety=safety, thinking=thinking,
                     thinking_level=thinking_level, tools=tools, tool_config=tool_config,
                     response_mime_type=response_mime_type,
                     response_schema=response_schema, audience=audience,
@@ -708,7 +731,8 @@ _ORIG_GENERATE = generate
 
 
 async def stream_tokens(contents, *, system: str = "", model: Optional[str] = None,
-                        max_tokens: int = 200, temperature: float = 0.85,
+                        max_tokens: int = 200, temperature: Optional[float] = None,
+                        top_p: Optional[float] = None,
                         timeout: float = DEFAULT_TIMEOUT_S,
                         api_key: Optional[str] = None,
                         safety: bool = True, thinking: bool = True,
@@ -716,11 +740,12 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                         chain=None, audience: str = "master") -> AsyncIterator[str]:
     """Stream incrementally via native client.aio, cancelling cleanly without zombie threads."""
     _SENTINEL = object()
+    eff_temperature = getattr(config, "CHAT_TEMPERATURE", 0.65) if temperature is None else temperature
 
     async def _one_stream(client, model_name: str, deadline: float):
         cfg = _build_generate_config(
             model_name, system=system, max_tokens=max_tokens,
-            temperature=temperature, safety=safety, thinking=thinking,
+            temperature=eff_temperature, top_p=top_p, safety=safety, thinking=thinking,
             thinking_level=thinking_level, audience=audience,
         )
         aio_models = getattr(getattr(client, "aio", None), "models", None)
@@ -1972,12 +1997,15 @@ async def ask_gemini(
             use_thinking = False
             think_lvl = "minimal"
             tools_for_turn = None
+            req_temp, req_top_p = _sampling_params(True, False)
         else:
             request_chain = chain or _chain_for_request(history_limit, save_history)
             max_tok = config.CHAT_MAX_TOKENS
             use_thinking = True
-            think_lvl = "high" if is_complex_or_knowledge_query(user_message) else "minimal"
+            is_complex = is_complex_or_knowledge_query(user_message)
+            think_lvl = "high" if is_complex else "minimal"
             tools_for_turn = _mind_tools() if (save_history or search is not False) else None
+            req_temp, req_top_p = _sampling_params(False, is_complex)
 
         loop_contents = list(contents)
         response = ""
@@ -1990,6 +2018,8 @@ async def ask_gemini(
                 system=full_system,
                 model=MAIN_MODEL,
                 max_tokens=max_tok,
+                temperature=req_temp,
+                top_p=req_top_p,
                 thinking=use_thinking,
                 thinking_level=think_lvl,
                 tools=step_tools,
@@ -2231,6 +2261,7 @@ async def ask_gemini_voice(
     voice_chain = config.VOICE_MODEL_CHAIN
     if _im_voice:
         voice_chain = tuple(voice_chain) if _INTIMATE_FALLBACK_MODEL in voice_chain else tuple(voice_chain) + (_INTIMATE_FALLBACK_MODEL,)
+    _v_temp, _v_top_p = _sampling_params(_im_voice, _voice_complex)
 
     async def _voice_call(model_name: str, call_timeout: float) -> tuple[str, str]:
         if websocket:
@@ -2244,7 +2275,8 @@ async def ask_gemini_voice(
                 device_id=device_id,
                 model=model_name,
                 max_tokens=max_tok,
-                temperature=0.85,
+                temperature=_v_temp,
+                top_p=_v_top_p,
                 api_key=key,
                 emotion=get_current_emotion(),
                 timeout=call_timeout,
@@ -2256,7 +2288,7 @@ async def ask_gemini_voice(
             return await stream_llm_to_tts(contents, **stream_kw)
         gen_kw = _call_generate_compat(
             generate, contents, system=full_system, model=model_name,
-            max_tokens=max_tok, temperature=0.85,
+            max_tokens=max_tok, temperature=_v_temp, top_p=_v_top_p,
             timeout=call_timeout, chain=voice_chain,
             thinking=not _im_voice,
             thinking_level=_voice_think,

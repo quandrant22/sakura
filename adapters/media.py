@@ -142,7 +142,9 @@ async def _process_visual_media(
     from sakura_core.llm import (
         _INTIMATE_MODEL_CHAIN,
         _call_generate_compat,
+        _sampling_params,
         generate as _llm_generate,
+        is_complex_or_knowledge_query,
     )
 
     try:
@@ -187,6 +189,8 @@ async def _process_visual_media(
 
     key = get_active_key()
     system_prompt = _call_get_system_prompt(get_system_prompt, is_intimate)
+    is_complex = (not is_intimate) and is_complex_or_knowledge_query(prompt_text)
+    req_temp, req_top_p = _sampling_params(is_intimate, is_complex)
     meta: dict = {}
     contents = [types.Content(parts=[
         types.Part(inline_data=types.Blob(mime_type=mime_type, data=media_b64)),
@@ -199,7 +203,8 @@ async def _process_visual_media(
         model=model_name,
         chain=chain,
         max_tokens=max_tokens,
-        temperature=temperature,
+        temperature=req_temp,
+        top_p=req_top_p,
         thinking=use_thinking,
         _meta_out=meta,
     )

@@ -357,10 +357,34 @@ def test_intimate_mode_chain_prompt_blocks_and_no_search(monkeypatch):
     assert not search_called
     assert seen_gen[0]["chain"][0] == "gemma-4-31b-it"
     assert seen_gen[0]["max_tokens"] == config.INTIMATE_MAX_TOKENS
+    assert seen_gen[0]["temperature"] == config.INTIMATE_TEMPERATURE == 0.72
+    assert seen_gen[0]["top_p"] == config.INTIMATE_TOP_P == 0.88
     assert seen_gen[0]["thinking"] is False
     assert seen_gen[0]["tools"] is None
 
+    # Обычный чат и сложный запрос в ask_gemini: разные temperature / top_p
+    im.deactivate("tg_private")
+    seen_gen.clear()
+    monkeypatch.setattr(ws, "needs_search", lambda _t: False)
+    _run(llm.ask_gemini("привет", save_history=False))
+    assert seen_gen[-1]["temperature"] == config.CHAT_TEMPERATURE == 0.65
+    assert seen_gen[-1]["top_p"] == config.CHAT_TOP_P == 0.90
+    _run(llm.ask_gemini("Объясни подробно как работает сортировка слиянием?", save_history=False, search=False))
+    assert seen_gen[-1]["temperature"] == config.SMART_TEMPERATURE == 0.35
+    assert seen_gen[-1]["top_p"] == config.SMART_TOP_P == 0.85
+
+    # Проверка filter_params для Gemma (сохраняет temperature/top_p) и NO_SAMPLING (отрезает)
+    gemma_cfg = llm.filter_params("gemma-4-31b-it", {"temperature": 0.72, "top_p": 0.88})
+    assert gemma_cfg == {"temperature": 0.72, "top_p": 0.88}
+    assert llm.filter_params("gemini-3.5-flash-lite", {"temperature": 0.65, "top_p": 0.90}) == {}
+
+    # Проверка INTIMATE_INVARIANTS (грамотность, 1 Мастер, без самоповторов)
+    assert "существующими грамотными русскими словами" in personality.INTIMATE_INVARIANTS
+    assert "Мастер — один человек" in personality.INTIMATE_INVARIANTS
+    assert "Без самоповторов" in personality.INTIMATE_INVARIANTS
+
     # Системный промпт в 18+ выкидывает caps/tasks/summary/coding/apps/fortune/ctx_block
+    im.mark("режим 18+", "tg_private")
     sys_im = _run(P._build_system(query="открой код", channel="tg_private"))
     assert "КОДИНГ:" not in sys_im
     assert "АКТИВНОСТЬ:" not in sys_im
@@ -687,9 +711,14 @@ def test_media_photo_intimate_mode_gemma_and_stealth_delete(monkeypatch):
     assert seen_prompt_modes == ["intimate"]
     assert seen_gen_calls[0]["chain"][0] == "gemma-4-31b-it"
     assert seen_gen_calls[0]["max_tokens"] == config.INTIMATE_MAX_TOKENS
+    assert seen_gen_calls[0]["temperature"] == 0.72
+    assert seen_gen_calls[0]["top_p"] == 0.88
     assert seen_gen_calls[0]["thinking"] is False
     assert history_writes == []  # в history.json не пишется
-    assert sent_msgs[0][2].get("reply_markup") is not None
+    kb = sent_msgs[0][2].get("reply_markup")
+    assert kb is not None
+    btn_texts = [b.text for row in kb.inline_keyboard for b in row]
+    assert btn_texts == ["🔥 Дальше", "🔒 Спрятать"]
     assert im.get_last_markup_msg(777) == 700
 
     # Имитируем нажатие 🔒 Спрятать (Обычный режим) -> удаляются И фото (555), И ответ бота (700)

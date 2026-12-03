@@ -201,7 +201,8 @@ async def stream_llm_to_tts(
     client=None,
     model: Optional[str] = None,
     max_tokens: int = 200,
-    temperature: float = 0.85,
+    temperature: float = 0.65,
+    top_p: Optional[float] = None,
     api_key: Optional[str] = None,
     emotion: str = "спокойная",
     stop=None,
@@ -348,15 +349,15 @@ async def stream_llm_to_tts(
         first = True
         import inspect
         st_kwargs: dict = {}
-        if thinking_level:
-            try:
-                sig = inspect.signature(_llm.stream_tokens)
-                if "thinking_level" in sig.parameters or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                ):
-                    st_kwargs["thinking_level"] = thinking_level
-            except (TypeError, ValueError):
-                pass
+        try:
+            sig = inspect.signature(_llm.stream_tokens)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if thinking_level and ("thinking_level" in sig.parameters or has_varkw):
+                st_kwargs["thinking_level"] = thinking_level
+            if top_p is not None and ("top_p" in sig.parameters or has_varkw):
+                st_kwargs["top_p"] = top_p
+        except (TypeError, ValueError):
+            pass
         async for tok in _llm.stream_tokens(
                 contents, system=system, model=model, max_tokens=max_tokens,
                 temperature=temperature, api_key=key,

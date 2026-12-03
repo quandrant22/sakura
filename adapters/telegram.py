@@ -108,7 +108,7 @@ async def send_as_conversation(chat_id: int, text: str, reply_markup=None):
 def _intimate_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🔥 Дальше", callback_data="intimate:continue"),
-        InlineKeyboardButton(text="🔒 Спрятать (Обычный режим)", callback_data="intimate:hide"),
+        InlineKeyboardButton(text="🔒 Спрятать", callback_data="intimate:hide"),
     ]])
 
 
