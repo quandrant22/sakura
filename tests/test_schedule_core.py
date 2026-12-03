@@ -176,7 +176,7 @@ def test_queries(store):
     assert query.describe_day(date(2026, 11, 7), datetime(2026, 11, 6, 12), voice=True,
                               store=store) == "Завтра пар нет."
     v = query.describe_day(date(2026, 11, 5), datetime(2026, 11, 5, 12), voice=True, store=store)
-    assert v.startswith("Сегодня 1 пара: в 18:40 Технологическая практика, ауд. 531")
+    assert v.startswith("Сегодня 1 пара: в 18:40 Технологическая практика, аудитория 531")
     t = query.describe_day(date(2026, 11, 5), datetime(2026, 11, 5, 12), voice=False, store=store)
     assert "Иванов Иван Иванович" in t and "Семинары ИПЗ" in t and "(проектно-технологическая)" in t
     assert "расписания на этот день у меня нет" in query.describe_day(
@@ -190,7 +190,7 @@ def test_week_voice(store):
     ingest(FIXTURE.read_text(encoding="utf-8"), "push", NOW, store, FakeNotifier())
     w = query.describe_week(datetime(2026, 11, 5, 9), voice=True, store=store)
     assert w.startswith("На неделе: сегодня — 18:40 Технологическая практика")
-    assert "вторник, 10.11" in w
+    assert "вторник, 10 ноября" in w
 
 
 def test_lesson_time_parsed():

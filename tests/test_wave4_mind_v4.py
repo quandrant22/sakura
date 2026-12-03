@@ -1034,5 +1034,55 @@ def test_dialog_context_and_intent_block_include_recent_windows(monkeypatch):
     assert "тут слишком громко" in llm.INTENT_SYSTEM and "убери это окно" in llm.INTENT_SYSTEM
 
 
+# ── Живая речь: нормализатор дат/сокращений и очеловечивание расписания ──
+
+def test_humanize_dates_and_abbrevs():
+    from sakura_core.speech_format import humanize_dates_and_abbrevs
+
+    assert humanize_dates_and_abbrevs("Вторник, 08.12 в 18:40, ауд. 525.", current_year=2026) == (
+        "Вторник, 8 декабря в 18:40, аудитория 525."
+    )
+    assert humanize_dates_and_abbrevs("04.12.2026 и 08.12.2027", current_year=2026) == (
+        "4 декабря и 8 декабря 2027 года"
+    )
+    assert humanize_dates_and_abbrevs("ул. Ленина, д. 15, корп. 2, ауд.505") == (
+        "улица Ленина, дом 15, корпус 2, аудитория 505"
+    )
+    assert humanize_dates_and_abbrevs("Сейчас -5.4°C, ветер 9.4 м/с.") == (
+        "Сейчас -5.4 градусов, ветер 9.4 метров в секунду."
+    )
+    # Версии, IP и «и т. д.» не ломаются
+    assert humanize_dates_and_abbrevs("Sakura v1.0.0 на 127.0.0.1 и т.д.") == (
+        "Sakura v1.0.0 на 127.0.0.1 и т.д."
+    )
+
+
+def test_tts_clean_text_humanizes_dates_and_abbrevs():
+    from modules.tts_server import _clean_tts_text
+
+    out = _clean_tts_text("Вторник, 08.12 в 18:40: ветер 5 м/с, -3°C, ауд. 525.")
+    assert "8 декабря" in out and "аудитория 525" in out
+    assert "метров в секунду" in out and "-3 градусов" in out
+    assert "08.12" not in out and "ауд." not in out
+
+
+def test_schedule_reply_humanized_via_fast_llm_with_clean_fallback():
+    from sakura_core.stylize import SCHEDULE_HUMANIZE_PROMPT, humanize_command_reply
+
+    raw = "Вторник, 08.12 в 18:40 Разработка приложений для мобильных платформ, ауд. 525."
+    live = "Мастер, ближайшая пара во вторник, 8 декабря, в 18:40 — разработка мобильных приложений в 525-й аудитории."
+    ok_gen = AsyncMock(return_value=live)
+    got = _run(humanize_command_reply(raw, action="schedule.next", llm_generator=ok_gen))
+    assert got == live
+    _, kw = ok_gen.call_args
+    assert kw["system"] == SCHEDULE_HUMANIZE_PROMPT
+    assert kw["thinking"] is False
+
+    err_gen = AsyncMock(side_effect=TimeoutError("llm timeout"))
+    fb = _run(humanize_command_reply(raw, action="schedule.next", llm_generator=err_gen))
+    assert fb == "Вторник, 8 декабря в 18:40 Разработка приложений для мобильных платформ, аудитория 525."
+
+
+
 
 

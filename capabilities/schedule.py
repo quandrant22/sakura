@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 from sakura_core.executor import ExecutionContext, Handler, register_table
 from sakura_core.schedule import query
+from sakura_core.speech_format import format_date_ru, humanize_dates_and_abbrevs
 
 log = logging.getLogger("sakura.schedule")
 
@@ -35,7 +36,7 @@ def _no_data() -> str:
 def _stale_note(now: datetime) -> str:
     at = query.get_store().fetched_at()
     if at is not None and query.is_stale(now):
-        return f" Данные от {at:%d.%m} — могли устареть."
+        return f" Данные от {format_date_ru(at.day, at.month)} — могли устареть."
     return ""
 
 
@@ -44,7 +45,7 @@ async def _day(ctx: ExecutionContext, offset: int) -> tuple[str, bool]:
     if not query.has_data():
         return (_no_data(), True)
     text = query.describe_day(now.date() + timedelta(days=offset), now, voice=_voice(ctx))
-    return (text + _stale_note(now), True)
+    return (humanize_dates_and_abbrevs(text + _stale_note(now)), True)
 
 
 async def _today(ctx: ExecutionContext) -> tuple[str, bool]:
@@ -59,14 +60,14 @@ async def _week(ctx: ExecutionContext) -> tuple[str, bool]:
     now = _now()
     if not query.has_data():
         return (_no_data(), True)
-    return (query.describe_week(now, voice=_voice(ctx)) + _stale_note(now), True)
+    return (humanize_dates_and_abbrevs(query.describe_week(now, voice=_voice(ctx)) + _stale_note(now)), True)
 
 
 async def _next(ctx: ExecutionContext) -> tuple[str, bool]:
     now = _now()
     if not query.has_data():
         return (_no_data(), True)
-    return (query.describe_next(now, voice=_voice(ctx)) + _stale_note(now), True)
+    return (humanize_dates_and_abbrevs(query.describe_next(now, voice=_voice(ctx)) + _stale_note(now)), True)
 
 
 async def _refresh(_ctx: ExecutionContext) -> tuple[str, bool]:

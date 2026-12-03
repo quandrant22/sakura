@@ -61,7 +61,7 @@ def short_subject(subject: str) -> str:
 def room_suffix(room: str) -> str:
     if not room:
         return ""
-    return f", ауд. {room}" if room[:1].isdigit() else f", {room}"
+    return f", аудитория {room}" if room[:1].isdigit() else f", {room}"
 
 
 def diff(old: list[Lesson], new: list[Lesson], today: date) -> list[Change]:

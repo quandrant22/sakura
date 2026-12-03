@@ -146,6 +146,9 @@ def _clean_tts_text(text: str) -> str:
         text = text.replace(junk, "")
     # Отказы/извинения — только если стоят в начале реплики
     text = _strip_leading_leak(text)
+    # Нормализация дат (08.12 → 8 декабря) и сокращений (ауд., м/с, °C) для живой озвучки
+    from sakura_core.speech_format import humanize_dates_and_abbrevs
+    text = humanize_dates_and_abbrevs(text)
     # Убираем двойные пробелы
     text = re.sub(r'\s+', ' ', text).strip()
     # Если после очистки текст пуст — берём первый непустой фрагмент исходного

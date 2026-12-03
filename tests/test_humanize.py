@@ -158,3 +158,27 @@ def test_v3_fast_path_integration_does_not_stylize_on_backend_error(monkeypatch)
     assert done is True
     assert spoken == ["Источник погоды недоступен."]
     humanize_mock.assert_not_called()
+
+
+def test_schedule_humanize_uses_fast_llm_and_normalizes_fallback():
+    """schedule.* использует SCHEDULE_HUMANIZE_PROMPT (thinking=False) и чистый fallback."""
+    from sakura_core.stylize import SCHEDULE_HUMANIZE_PROMPT
+
+    raw = "Вторник, 08.12 в 18:40 Разработка приложений для мобильных платформ, ауд. 525."
+    styled = "Мастер, следующая пара у тебя во вторник, 8 декабря, в 18:40 — разработка мобильных приложений в 525-й аудитории."
+    mock_gen = AsyncMock(return_value=styled)
+
+    res = asyncio.run(humanize_command_reply(raw, action="schedule.next", llm_generator=mock_gen))
+    assert res == styled
+    mock_gen.assert_awaited_once()
+    call_args, call_kwargs = mock_gen.call_args
+    assert "8 декабря" in call_args[0] and "аудитория 525" in call_args[0]
+    assert "08.12" not in call_args[0] and "ауд." not in call_args[0]
+    assert call_kwargs["system"] == SCHEDULE_HUMANIZE_PROMPT
+    assert call_kwargs["thinking"] is False
+
+    # При сбое LLM fallback уже очеловечен (без 08.12 и без ауд.)
+    fail_gen = AsyncMock(side_effect=RuntimeError("timeout"))
+    fb = asyncio.run(humanize_command_reply(raw, action="schedule.next", llm_generator=fail_gen))
+    assert "8 декабря" in fb and "аудитория 525" in fb
+    assert "08.12" not in fb and "ауд." not in fb

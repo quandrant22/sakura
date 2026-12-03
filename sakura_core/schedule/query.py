@@ -7,6 +7,7 @@ import config
 from sakura_core.schedule.diff import room_suffix, short_subject
 from sakura_core.schedule.parse import Lesson
 from sakura_core.schedule.store import ScheduleStore, get_store
+from sakura_core.speech_format import format_date_ru, humanize_dates_and_abbrevs
 
 _WD_FULL = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
 
@@ -69,7 +70,7 @@ def next_lesson(now: datetime, store: ScheduleStore | None = None) -> Lesson | N
 def line(x: Lesson, *, voice: bool = False) -> str:
     subj = short_subject(x.subject) if voice else x.subject
     if voice:
-        return f"в {x.start:%H:%M} {subj}{room_suffix(x.room)}"
+        return humanize_dates_and_abbrevs(f"в {x.start:%H:%M} {subj}{room_suffix(x.room)}")
     kind = f" · {x.kind_raw}" if x.kind_raw else ""
     teacher = f" · {x.teacher}" if x.teacher else ""
     return f"{x.start:%H:%M}–{x.end:%H:%M} {subj}{room_suffix(x.room)}{kind}{teacher}"
@@ -80,7 +81,7 @@ def day_label(day: date, today: date) -> str:
         return "Сегодня"
     if day == today + timedelta(days=1):
         return "Завтра"
-    return f"{_WD_FULL[day.weekday()].capitalize()}, {day:%d.%m}"
+    return f"{_WD_FULL[day.weekday()].capitalize()}, {format_date_ru(day.day, day.month)}"
 
 
 def _plural_pairs(n: int) -> str:

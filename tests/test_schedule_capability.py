@@ -72,7 +72,7 @@ def test_all_ids_vps_and_registered(index):
 def test_today_voice_and_telegram(loaded):
     cap, _ = loaded
     voice, ok = call(cap, "schedule.today")
-    assert ok and voice == "Сегодня 1 пара: в 18:40 Технологическая практика, ауд. 531."
+    assert ok and voice == "Сегодня 1 пара: в 18:40 Технологическая практика, аудитория 531."
     tg, _ = call(cap, "schedule.today", source="telegram")
     assert tg.startswith("Сегодня:\n— 18:40–21:50 Технологическая (проектно-технологическая) практика")
     assert "Иванов Иван Иванович" in tg
@@ -83,17 +83,17 @@ def test_tomorrow_and_next(loaded):
     assert call(cap, "schedule.tomorrow")[0].startswith("Завтра 1 пара: в 18:40 Математические")
     now["t"] = datetime(2026, 11, 10, 19, 0)
     assert call(cap, "schedule.next")[0] == ("Сейчас идёт Криптографические методы защиты "
-                                             "информации, ауд. 505, до 21:50.")
+                                             "информации, аудитория 505, до 21:50.")
     now["t"] = datetime(2026, 11, 7, 12, 0)
-    assert call(cap, "schedule.next")[0] == ("Вторник, 10.11 в 18:40 Криптографические методы "
-                                             "защиты информации, ауд. 505.")
+    assert call(cap, "schedule.next")[0] == ("Вторник, 10 ноября в 18:40 Криптографические методы "
+                                             "защиты информации, аудитория 505.")
 
 
 def test_stale_note(loaded):
     cap, now = loaded
     now["t"] = datetime(2026, 11, 16, 12, 0)
     text, _ = call(cap, "schedule.today")
-    assert "Данные от 04.11" in text
+    assert "Данные от 4 ноября" in text
 
 
 def test_no_data(monkeypatch, tmp_path):
@@ -173,7 +173,7 @@ def test_location_on_lesson(loaded, monkeypatch):
     _freeze(monkeypatch, date(2026, 11, 10))
     loc = ctx.get_location_context(19, 0, 1)
     assert loc["location"] == "vuz" and loc["status"] == "studying"
-    assert "Криптографические методы защиты информации, ауд. 505 (до 21:50)" in loc["desc"]
+    assert "Криптографические методы защиты информации, аудитория 505 (до 21:50)" in loc["desc"]
 
 
 def test_location_before_lesson_and_no_maybe_vuz(loaded, monkeypatch):
