@@ -357,8 +357,8 @@ def test_intimate_mode_chain_prompt_blocks_and_no_search(monkeypatch):
     assert not search_called
     assert seen_gen[0]["chain"][0] == "gemma-4-31b-it"
     assert seen_gen[0]["max_tokens"] == config.INTIMATE_MAX_TOKENS
-    assert seen_gen[0]["temperature"] == config.INTIMATE_TEMPERATURE == 0.72
-    assert seen_gen[0]["top_p"] == config.INTIMATE_TOP_P == 0.88
+    assert seen_gen[0]["temperature"] == config.INTIMATE_TEMPERATURE == 0.58
+    assert seen_gen[0]["top_p"] == config.INTIMATE_TOP_P == 0.80
     assert seen_gen[0]["thinking"] is False
     assert seen_gen[0]["tools"] is None
 
@@ -374,14 +374,17 @@ def test_intimate_mode_chain_prompt_blocks_and_no_search(monkeypatch):
     assert seen_gen[-1]["top_p"] == config.SMART_TOP_P == 0.85
 
     # Проверка filter_params для Gemma (сохраняет temperature/top_p) и NO_SAMPLING (отрезает)
-    gemma_cfg = llm.filter_params("gemma-4-31b-it", {"temperature": 0.72, "top_p": 0.88})
-    assert gemma_cfg == {"temperature": 0.72, "top_p": 0.88}
+    gemma_cfg = llm.filter_params("gemma-4-31b-it", {"temperature": 0.58, "top_p": 0.80})
+    assert gemma_cfg == {"temperature": 0.58, "top_p": 0.80}
     assert llm.filter_params("gemini-3.5-flash-lite", {"temperature": 0.65, "top_p": 0.90}) == {}
 
-    # Проверка INTIMATE_INVARIANTS (грамотность, 1 Мастер, без самоповторов)
+    # Проверка INTIMATE_INVARIANTS (грамотность, 1 Мастер, без самоповторов, One-Beat, физика, морфология)
     assert "существующими грамотными русскими словами" in personality.INTIMATE_INVARIANTS
     assert "Мастер — один человек" in personality.INTIMATE_INVARIANTS
     assert "Без самоповторов" in personality.INTIMATE_INVARIANTS
+    assert "One-Beat Pacing" in personality.INTIMATE_INVARIANTS
+    assert "Реальная физика и геометрия" in personality.INTIMATE_INVARIANTS
+    assert "Чистая русская морфология" in personality.INTIMATE_INVARIANTS
 
     # Системный промпт в 18+ выкидывает caps/tasks/summary/coding/apps/fortune/ctx_block
     im.mark("режим 18+", "tg_private")
@@ -711,8 +714,8 @@ def test_media_photo_intimate_mode_gemma_and_stealth_delete(monkeypatch):
     assert seen_prompt_modes == ["intimate"]
     assert seen_gen_calls[0]["chain"][0] == "gemma-4-31b-it"
     assert seen_gen_calls[0]["max_tokens"] == config.INTIMATE_MAX_TOKENS
-    assert seen_gen_calls[0]["temperature"] == 0.72
-    assert seen_gen_calls[0]["top_p"] == 0.88
+    assert seen_gen_calls[0]["temperature"] == 0.58
+    assert seen_gen_calls[0]["top_p"] == 0.80
     assert seen_gen_calls[0]["thinking"] is False
     assert history_writes == []  # в history.json не пишется
     kb = sent_msgs[0][2].get("reply_markup")

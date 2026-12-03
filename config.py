@@ -283,8 +283,8 @@ CHAT_MAX_TOKENS = max(256, int(os.getenv("CHAT_MAX_TOKENS", "2048")))
 INTIMATE_MAX_TOKENS = max(256, int(os.getenv("INTIMATE_MAX_TOKENS", "2500")))
 
 # «Золотая середина» сэмплинга (temperature / top_p) по режимам генерации:
-INTIMATE_TEMPERATURE = float(os.getenv("INTIMATE_TEMPERATURE", "0.72"))
-INTIMATE_TOP_P = float(os.getenv("INTIMATE_TOP_P", "0.88"))
+INTIMATE_TEMPERATURE = float(os.getenv("INTIMATE_TEMPERATURE", "0.58"))
+INTIMATE_TOP_P = float(os.getenv("INTIMATE_TOP_P", "0.80"))
 CHAT_TEMPERATURE = float(os.getenv("CHAT_TEMPERATURE", "0.65"))
 CHAT_TOP_P = float(os.getenv("CHAT_TOP_P", "0.90"))
 SMART_TEMPERATURE = float(os.getenv("SMART_TEMPERATURE", "0.35"))
