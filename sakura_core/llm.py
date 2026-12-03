@@ -477,11 +477,11 @@ def pick_key(api_key: Optional[str] = None) -> str:
 
 
 def _sampling_params(is_intimate: bool, is_complex: bool) -> tuple[float, float]:
-    """(temperature, top_p) по режиму: 18+ (0.58/0.80), сложный (0.35/0.85), чат (0.65/0.90)."""
+    """(temperature, top_p) по режиму: 18+ (0.62/0.82), сложный (0.35/0.85), чат (0.65/0.90)."""
     if is_intimate:
         return (
-            float(getattr(config, "INTIMATE_TEMPERATURE", 0.58)),
-            float(getattr(config, "INTIMATE_TOP_P", 0.80)),
+            float(getattr(config, "INTIMATE_TEMPERATURE", 0.62)),
+            float(getattr(config, "INTIMATE_TOP_P", 0.82)),
         )
     if is_complex:
         return (
