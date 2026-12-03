@@ -160,6 +160,15 @@ def _clean_tts_text(text: str) -> str:
     return text
 
 
+def _prepare_tts_speech(text: str) -> str:
+    """Препроцессор текста строго перед синтезом речи в TTS:
+    переводит «8 декабря» → «восьмого декабря», не меняя текст для чата."""
+    if not text:
+        return text
+    from sakura_core.speech_format import prepare_for_tts
+    return prepare_for_tts(text)
+
+
 # Тег [ТОН: …] может стоять в начале, в середине и в любом регистре
 _TONE_RE = re.compile(r'\[\s*ТОН\s*:\s*([^\]]*)\]\s*', re.IGNORECASE)
 
@@ -1052,6 +1061,7 @@ async def _live_synthesize(text: str, emotion: str, on_packet,
     mode_tag, clean_mode_text = strip_performance_mode(text)
     mode = mode_tag if mode_tag != "speech" else (performance_mode or "speech")
     tone, clean_text = _stage_tone(clean_mode_text)
+    clean_text = _prepare_tts_speech(clean_text)
     timeout = 60 if mode in ("sing", "rap") else _live_timeout(clean_text)
     async with _sem:
         s0 = time.monotonic()
@@ -1143,6 +1153,7 @@ async def _live_synthesize_preferred(text: str, emotion: str, on_packet,
             return await synth(text, emotion, on_packet, label=label, performance_mode=mode)
         return await synth(text, emotion, on_packet, label=label)
     _, text = _stage_tone(clean_mode_text)
+    text = _prepare_tts_speech(text)
 
     tag = f"[TTS] {label}: " if label else "[TTS] "
     sent = 0
@@ -1498,13 +1509,15 @@ async def stream_tts_to_device(
         return
 
     t0 = time.monotonic()
-    parts = [] if is_short_reply(text) else glue_first(_split_speech(text))
+    # В чат/журнал уходит красивое «8 декабря» (text), а в синтез речи — «восьмого декабря» (tts_text).
+    tts_text = _prepare_tts_speech(text)
+    parts = [] if is_short_reply(tts_text) else glue_first(_split_speech(tts_text))
     sent = 0
     if len(parts) <= 1:
         if mode != "speech":
-            sent = await _synthesize_and_stream(text, websocket, device_id, emotion, performance_mode=mode)
+            sent = await _synthesize_and_stream(tts_text, websocket, device_id, emotion, performance_mode=mode)
         else:
-            sent = await _synthesize_and_stream(text, websocket, device_id, emotion)
+            sent = await _synthesize_and_stream(tts_text, websocket, device_id, emotion)
     else:
         if mode != "speech":
             sent = await _stream_two_stage(

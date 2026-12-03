@@ -1058,12 +1058,24 @@ def test_humanize_dates_and_abbrevs():
 
 
 def test_tts_clean_text_humanizes_dates_and_abbrevs():
-    from modules.tts_server import _clean_tts_text
+    from modules.tts_server import _clean_tts_text, _prepare_tts_speech
 
     out = _clean_tts_text("Вторник, 08.12 в 18:40: ветер 5 м/с, -3°C, ауд. 525.")
+    # В чате остаётся компактное «8 декабря»
     assert "8 декабря" in out and "аудитория 525" in out
     assert "метров в секунду" in out and "-3 градусов" in out
     assert "08.12" not in out and "ауд." not in out
+
+    # Перед отправкой в TTS числа 1..31 перед месяцами переводятся в порядковые слова
+    spoken = _prepare_tts_speech(out)
+    assert "восьмого декабря" in spoken
+    assert "8 декабря" not in spoken
+    assert _prepare_tts_speech("1 января, 8 декабря, 23 февраля и 31 декабря") == (
+        "первого января, восьмого декабря, двадцать третьего февраля и тридцать первого декабря"
+    )
+    assert _prepare_tts_speech("Вторник, 08.12 в 18:40, ауд. 525.") == (
+        "Вторник, восьмого декабря в 18:40, аудитория 525."
+    )
 
 
 def test_schedule_reply_humanized_via_fast_llm_with_clean_fallback():
