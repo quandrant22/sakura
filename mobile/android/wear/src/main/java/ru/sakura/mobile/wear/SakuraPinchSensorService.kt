@@ -292,7 +292,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
         NotificationChannel(
           CHANNEL_ID,
           "Sakura Double Pinch",
-          NotificationManager.IMPORTANCE_MIN
+          NotificationManager.IMPORTANCE_LOW
         ).apply {
           description = "IMU double pinch detector"
           setShowBadge(false)

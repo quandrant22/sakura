@@ -36,6 +36,8 @@ object SakuraLinkServer {
   private const val SERVICE_NAME = "SakuraLink"
   private const val TAG = "SakuraLink"
   private const val CLIENT_RX_STALE_MS = 55_000L
+  private const val RFCOMM_BUFFER_BYTES = 64 * 1024
+  private const val MAX_LINE_CHARS = 4 * 1024 * 1024
 
   @Volatile
   private var running = false
@@ -197,7 +199,7 @@ object SakuraLinkServer {
 
     synchronized(writeLock) {
       clientSocket = sock
-      clientWriter = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+      clientWriter = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8), RFCOMM_BUFFER_BYTES)
       lastRxElapsedMs = SystemClock.elapsedRealtime()
       isWatchConnected = true
     }
@@ -218,11 +220,35 @@ object SakuraLinkServer {
     }
   }
 
+  private fun readLineBounded(reader: BufferedReader, maxChars: Int): String? {
+    val sb = StringBuilder(256)
+    while (true) {
+      val ch = reader.read()
+      if (ch == -1) {
+        return if (sb.isEmpty()) null else sb.toString()
+      }
+      if (ch == '\n'.code) {
+        return sb.toString()
+      }
+      if (ch == '\r'.code) continue
+      if (sb.length < maxChars) {
+        sb.append(ch.toChar())
+      } else {
+        Log.w(TAG, "RFCOMM watch line exceeded $maxChars chars — draining oversized frame")
+        while (true) {
+          val d = reader.read()
+          if (d == -1) return null
+          if (d == '\n'.code) return ""
+        }
+      }
+    }
+  }
+
   private fun readClientLoop(context: Context, sock: BluetoothSocket) {
     try {
-      val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
+      val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8), RFCOMM_BUFFER_BYTES)
       while (running && clientSocket === sock) {
-        val line = reader.readLine() ?: break
+        val line = readLineBounded(reader, MAX_LINE_CHARS) ?: break
         lastRxElapsedMs = SystemClock.elapsedRealtime()
         if (line.isBlank()) continue
         handleIncomingFromWatch(context, line)
@@ -247,6 +273,11 @@ object SakuraLinkServer {
       when (type) {
         "pong" -> Unit
         "ping" -> sendJson(JSONObject().put("type", "pong").put("ts", System.currentTimeMillis()).toString())
+        "tts_stop" -> {
+          Log.i(TAG, "Watch barge-in: stopping TTS playback")
+          SakuraTtsPlayer.stop()
+          SakuraWatchBridge.handleIncomingRequest(context, line, isCommand = false)
+        }
         "watch_health" -> SakuraWatchBridge.emitTelemetry(line)
         "sync" -> {
           val cached = SakuraWatchBridge.getCachedTelemetry(context)

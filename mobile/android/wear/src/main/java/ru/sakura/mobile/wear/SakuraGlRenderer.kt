@@ -41,6 +41,74 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
     val aod: Float
   )
 
+  /**
+   * State color palette synchronized 1-to-1 with design/sakura-neural-core.tokens.json:
+   * - Sakura Pink:   #FF64A4 -> (1.000, 0.392, 0.643)
+   * - Sakura Light:  #FF85B8 -> (1.000, 0.522, 0.722)
+   * - Pearl:         #FFF4FA -> (1.000, 0.957, 0.980)
+   * - Jarvis Cyan:   #72EFFF -> (0.447, 0.937, 1.000)
+   * - Thought Purple:#C584FF -> (0.773, 0.518, 1.000)
+   * - Alert Coral:   #FF5C7A -> (1.000, 0.361, 0.478)
+   * - Offline Slate: #7A6E88 -> (0.478, 0.431, 0.533)
+   */
+  private data class StatePalette(
+    val core0R: Float, val core0G: Float, val core0B: Float,
+    val core1R: Float, val core1G: Float, val core1B: Float,
+    val core2R: Float, val core2G: Float, val core2B: Float,
+    val synPR: Float, val synPG: Float, val synPB: Float,
+    val synAR: Float, val synAG: Float, val synAB: Float,
+    val ring1R: Float, val ring1G: Float, val ring1B: Float,
+    val ring2R: Float, val ring2G: Float, val ring2B: Float,
+    val petalBaseR: Float, val petalBaseG: Float, val petalBaseB: Float,
+    val petalMidR: Float, val petalMidG: Float, val petalMidB: Float,
+    val petalTipR: Float, val petalTipG: Float, val petalTipB: Float
+  )
+
+  private val palettes = mapOf(
+    CoreState.WAITING to StatePalette(
+      0.72f, 0.68f, 0.77f,  0.478f, 0.431f, 0.533f,  0.30f, 0.26f, 0.35f,
+      0.478f, 0.431f, 0.533f,  0.60f, 0.54f, 0.68f,
+      0.478f, 0.431f, 0.533f,  0.38f, 0.34f, 0.45f,
+      0.478f, 0.431f, 0.533f,  0.62f, 0.57f, 0.68f,  0.80f, 0.76f, 0.85f
+    ),
+    CoreState.IDLE to StatePalette(
+      1.000f, 0.957f, 0.980f,  1.000f, 0.392f, 0.643f,  0.447f, 0.937f, 1.000f,
+      1.000f, 0.392f, 0.643f,  0.447f, 0.937f, 1.000f,
+      1.000f, 0.522f, 0.722f,  0.447f, 0.937f, 1.000f,
+      1.000f, 0.392f, 0.643f,  1.000f, 0.522f, 0.722f,  1.000f, 0.957f, 0.980f
+    ),
+    CoreState.LISTENING to StatePalette(
+      1.000f, 0.957f, 0.980f,  0.447f, 0.937f, 1.000f,  1.000f, 0.392f, 0.643f,
+      0.447f, 0.937f, 1.000f,  1.000f, 0.522f, 0.722f,
+      0.447f, 0.937f, 1.000f,  1.000f, 0.392f, 0.643f,
+      0.447f, 0.937f, 1.000f,  1.000f, 0.522f, 0.722f,  1.000f, 0.957f, 0.980f
+    ),
+    CoreState.THINKING to StatePalette(
+      1.000f, 0.957f, 0.980f,  0.773f, 0.518f, 1.000f,  0.447f, 0.937f, 1.000f,
+      0.773f, 0.518f, 1.000f,  0.447f, 0.937f, 1.000f,
+      0.773f, 0.518f, 1.000f,  0.447f, 0.937f, 1.000f,
+      0.773f, 0.518f, 1.000f,  0.447f, 0.937f, 1.000f,  1.000f, 0.957f, 0.980f
+    ),
+    CoreState.SPEAKING to StatePalette(
+      1.000f, 0.957f, 0.980f,  1.000f, 0.522f, 0.722f,  0.773f, 0.518f, 1.000f,
+      1.000f, 0.522f, 0.722f,  0.773f, 0.518f, 1.000f,
+      1.000f, 0.522f, 0.722f,  0.773f, 0.518f, 1.000f,
+      1.000f, 0.392f, 0.643f,  1.000f, 0.522f, 0.722f,  1.000f, 0.957f, 0.980f
+    ),
+    CoreState.ALERT to StatePalette(
+      1.000f, 0.957f, 0.980f,  1.000f, 0.361f, 0.478f,  1.000f, 0.392f, 0.643f,
+      1.000f, 0.361f, 0.478f,  1.000f, 0.522f, 0.722f,
+      1.000f, 0.361f, 0.478f,  1.000f, 0.522f, 0.722f,
+      1.000f, 0.361f, 0.478f,  1.000f, 0.522f, 0.722f,  1.000f, 0.957f, 0.980f
+    ),
+    CoreState.AOD to StatePalette(
+      1.000f, 0.522f, 0.722f,  1.000f, 0.392f, 0.643f,  0.447f, 0.937f, 1.000f,
+      1.000f, 0.392f, 0.643f,  0.447f, 0.937f, 1.000f,
+      1.000f, 0.392f, 0.643f,  0.447f, 0.937f, 1.000f,
+      1.000f, 0.392f, 0.643f,  1.000f, 0.522f, 0.722f,  1.000f, 0.957f, 0.980f
+    )
+  )
+
   private data class SwarmNode(
     val phi: Float,
     val theta: Float,
@@ -96,6 +164,7 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
 
   private var viewW = 450f
   private var viewH = 450f
+  @Volatile
   private var lastTickNs = 0L
 
   // Live interpolated parameters
@@ -108,8 +177,19 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
   private var liveAod = 0.0f
   private var liveAudio = 0.0f
   private var liveListenMix = 0.0f
-  private var liveAlertMix = 0.0f
   private var liveThinkMix = 0.0f
+
+  // Live interpolated palette channels (initialized to IDLE)
+  private var liveCore0R = 1.000f; private var liveCore0G = 0.957f; private var liveCore0B = 0.980f
+  private var liveCore1R = 1.000f; private var liveCore1G = 0.392f; private var liveCore1B = 0.643f
+  private var liveCore2R = 0.447f; private var liveCore2G = 0.937f; private var liveCore2B = 1.000f
+  private var liveSynPR = 1.000f; private var liveSynPG = 0.392f; private var liveSynPB = 0.643f
+  private var liveSynAR = 0.447f; private var liveSynAG = 0.937f; private var liveSynAB = 1.000f
+  private var liveRing1R = 1.000f; private var liveRing1G = 0.522f; private var liveRing1B = 0.722f
+  private var liveRing2R = 0.447f; private var liveRing2G = 0.937f; private var liveRing2B = 1.000f
+  private var livePetalBaseR = 1.000f; private var livePetalBaseG = 0.392f; private var livePetalBaseB = 0.643f
+  private var livePetalMidR = 1.000f; private var livePetalMidG = 0.522f; private var livePetalMidB = 0.722f
+  private var livePetalTipR = 1.000f; private var livePetalTipG = 0.957f; private var livePetalTipB = 0.980f
 
   // Strictly dt-accumulated phases
   private var orbRotY = 0f
@@ -263,6 +343,7 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
 
     val st = targetState
     val cfg = configs[st] ?: configs.getValue(CoreState.IDLE)
+    val pal = palettes[st] ?: palettes.getValue(CoreState.IDLE)
     val k = 1f - exp(-dt * 4.0f)
 
     liveRotSpeed = lerp(liveRotSpeed, cfg.rotSpeed, k)
@@ -273,8 +354,38 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
     livePetalSpeed = lerp(livePetalSpeed, cfg.petalSpeed, k)
     liveAod = lerp(liveAod, cfg.aod, k)
     liveListenMix = lerp(liveListenMix, if (st == CoreState.LISTENING) 1f else 0f, k)
-    liveAlertMix = lerp(liveAlertMix, if (st == CoreState.ALERT) 1f else 0f, k)
     liveThinkMix = lerp(liveThinkMix, if (st == CoreState.THINKING) 1f else 0f, k)
+
+    liveCore0R = lerp(liveCore0R, pal.core0R, k)
+    liveCore0G = lerp(liveCore0G, pal.core0G, k)
+    liveCore0B = lerp(liveCore0B, pal.core0B, k)
+    liveCore1R = lerp(liveCore1R, pal.core1R, k)
+    liveCore1G = lerp(liveCore1G, pal.core1G, k)
+    liveCore1B = lerp(liveCore1B, pal.core1B, k)
+    liveCore2R = lerp(liveCore2R, pal.core2R, k)
+    liveCore2G = lerp(liveCore2G, pal.core2G, k)
+    liveCore2B = lerp(liveCore2B, pal.core2B, k)
+    liveSynPR = lerp(liveSynPR, pal.synPR, k)
+    liveSynPG = lerp(liveSynPG, pal.synPG, k)
+    liveSynPB = lerp(liveSynPB, pal.synPB, k)
+    liveSynAR = lerp(liveSynAR, pal.synAR, k)
+    liveSynAG = lerp(liveSynAG, pal.synAG, k)
+    liveSynAB = lerp(liveSynAB, pal.synAB, k)
+    liveRing1R = lerp(liveRing1R, pal.ring1R, k)
+    liveRing1G = lerp(liveRing1G, pal.ring1G, k)
+    liveRing1B = lerp(liveRing1B, pal.ring1B, k)
+    liveRing2R = lerp(liveRing2R, pal.ring2R, k)
+    liveRing2G = lerp(liveRing2G, pal.ring2G, k)
+    liveRing2B = lerp(liveRing2B, pal.ring2B, k)
+    livePetalBaseR = lerp(livePetalBaseR, pal.petalBaseR, k)
+    livePetalBaseG = lerp(livePetalBaseG, pal.petalBaseG, k)
+    livePetalBaseB = lerp(livePetalBaseB, pal.petalBaseB, k)
+    livePetalMidR = lerp(livePetalMidR, pal.petalMidR, k)
+    livePetalMidG = lerp(livePetalMidG, pal.petalMidG, k)
+    livePetalMidB = lerp(livePetalMidB, pal.petalMidB, k)
+    livePetalTipR = lerp(livePetalTipR, pal.petalTipR, k)
+    livePetalTipG = lerp(livePetalTipG, pal.petalTipG, k)
+    livePetalTipB = lerp(livePetalTipB, pal.petalTipB, k)
 
     val extAudio = externalAudioLevel
     val rawAudio = if (extAudio != null) {
@@ -345,17 +456,10 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
     GLES30.glEnableVertexAttribArray(coreUvLoc)
 
     // Balanced HDR core (never overexposes center to solid white!)
-    val c0r = lerp(1.0f, 0.72f, liveListenMix)
-    val c0g = lerp(0.70f, 0.94f, liveListenMix)
-    val c0b = lerp(0.86f, 1.00f, liveListenMix)
-    val c1r = lerp(lerp(1.0f, 0.35f, liveListenMix), 1.0f, liveAlertMix)
-    val c1g = lerp(lerp(0.38f, 0.85f, liveListenMix), 0.31f, liveAlertMix)
-    val c1b = lerp(lerp(0.67f, 1.00f, liveListenMix), 0.47f, liveAlertMix)
-
     val colors = floatArrayOf(
-      c0r, c0g, c0b, (0.19f + liveAudio * 0.12f) * aodFade,
-      c1r, c1g, c1b, (0.13f + liveAudio * 0.09f) * aodFade,
-      0.45f, 0.92f, 1.0f, 0.055f * aodFade
+      liveCore0R, liveCore0G, liveCore0B, (0.19f + liveAudio * 0.12f) * aodFade,
+      liveCore1R, liveCore1G, liveCore1B, (0.14f + liveAudio * 0.09f) * aodFade,
+      liveCore2R, liveCore2G, liveCore2B, 0.055f * aodFade
     )
     GLES30.glUniform4fv(coreColorsLoc, 3, colors, 0)
     GLES30.glUniform1f(coreOpacityLoc, 1.0f)
@@ -424,30 +528,16 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
         val alpha = min(0.42f, rawAlpha)
         if (alpha <= 0.02f) continue
 
-        val isCyanLink = ((a.cyan && b.cyan) || liveListenMix > 0.5f)
+        val isAccentLink = a.cyan && b.cyan
         val thinkHighlight = if (liveThinkMix > 0.3f && neuralWave > 0.72f) liveThinkMix else 0f
 
-        var r: Float
-        var g: Float
-        var bl: Float
-        if (isCyanLink) {
-          r = 0.48f
-          g = 0.94f
-          bl = 1.00f
-        } else {
-          r = 1.00f
-          g = 0.57f
-          bl = 0.80f
-        }
+        var r = if (isAccentLink) liveSynAR else liveSynPR
+        var g = if (isAccentLink) liveSynAG else liveSynPG
+        var bl = if (isAccentLink) liveSynAB else liveSynPB
         if (thinkHighlight > 0f) {
-          r = lerp(r, 0.67f, thinkHighlight)
-          g = lerp(g, 0.92f, thinkHighlight)
-          bl = lerp(bl, 1.00f, thinkHighlight)
-        }
-        if (liveAlertMix > 0.05f) {
-          r = lerp(r, 1.00f, liveAlertMix)
-          g = lerp(g, 0.45f, liveAlertMix)
-          bl = lerp(bl, 0.42f, liveAlertMix)
+          r = lerp(r, liveCore0R, thinkHighlight * 0.6f)
+          g = lerp(g, liveCore0G, thinkHighlight * 0.6f)
+          bl = lerp(bl, liveCore0B, thinkHighlight * 0.6f)
         }
 
         val ax = toNdcX(a.x)
@@ -488,15 +578,10 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
       val pointSize = (radiusPx * 2.4f).coerceIn(2.5f, 14f)
       val alpha = depth * twinkle * (0.22f + 0.68f * aodFade)
 
-      val isCyan = p.cyan || liveListenMix > 0.5f
-      var r = if (isCyan) 0.67f else 1.00f
-      var g = if (isCyan) 0.96f else 0.78f
-      var b = if (isCyan) 1.00f else 0.90f
-      if (liveAlertMix > 0.05f) {
-        r = lerp(r, 1.00f, liveAlertMix)
-        g = lerp(g, 0.65f, liveAlertMix)
-        b = lerp(b, 0.55f, liveAlertMix)
-      }
+      val isAccent = p.cyan
+      val r = lerp(if (isAccent) liveSynAR else liveSynPR, liveCore0R, 0.35f)
+      val g = lerp(if (isAccent) liveSynAG else liveSynPG, liveCore0G, 0.35f)
+      val b = lerp(if (isAccent) liveSynAB else liveSynPB, liveCore0B, 0.35f)
 
       pointBuffer.put(toNdcX(p.x)).put(toNdcY(p.y))
         .put(pointSize)
@@ -525,17 +610,17 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
     GLES30.glUseProgram(colorProgram)
     GLES30.glLineWidth(1.6f)
 
-    // Orbit 1 (Rose pink)
+    // Orbit 1 (Primary state ring)
     drawSingleRing(
       cx, cy, baseR * 1.24f,
       1.05f, ringPhase, 0.25f,
-      1.00f, 0.70f, 0.86f, 0.34f * (1f - liveAod * 0.30f)
+      liveRing1R, liveRing1G, liveRing1B, 0.34f * (1f - liveAod * 0.30f)
     )
-    // Orbit 2 (Cyan)
+    // Orbit 2 (Secondary accent ring)
     drawSingleRing(
       cx, cy, baseR * 1.32f,
       -0.88f, -ringPhase, -0.35f,
-      0.47f, 0.93f, 1.00f, 0.26f * (1f - liveAod * 0.45f)
+      liveRing2R, liveRing2G, liveRing2B, 0.26f * (1f - liveAod * 0.45f)
     )
     // Subtle AoD outer contour when sleeping
     if (liveAod > 0.1f) {
@@ -543,7 +628,7 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
       drawSingleRing(
         cx, cy, baseR * 1.02f,
         0f, 0f, 0f,
-        1.00f, 0.65f, 0.82f, 0.26f * liveAod
+        1.000f, 0.392f, 0.643f, 0.26f * liveAod
       )
     }
   }
@@ -586,19 +671,9 @@ class SakuraGlRenderer : GLSurfaceView.Renderer {
   private fun drawPetals(cx: Float, cy: Float, minDim: Float, dt: Float) {
     GLES30.glUseProgram(petalProgram)
 
-    val bR = lerp(1.00f, 0.55f, liveListenMix)
-    val bG = lerp(0.38f, 0.84f, liveListenMix)
-    val bB = lerp(0.64f, 1.00f, liveListenMix)
-    val mR = 1.00f
-    val mG = lerp(0.71f, 0.66f, liveListenMix)
-    val mB = lerp(0.84f, 0.86f, liveListenMix)
-    val tR = lerp(1.00f, 0.94f, liveListenMix)
-    val tG = lerp(0.96f, 0.99f, liveListenMix)
-    val tB = lerp(0.99f, 1.00f, liveListenMix)
-
-    GLES30.glUniform3f(petalColBaseLoc, bR, bG, bB)
-    GLES30.glUniform3f(petalColMidLoc, mR, mG, mB)
-    GLES30.glUniform3f(petalColTipLoc, tR, tG, tB)
+    GLES30.glUniform3f(petalColBaseLoc, livePetalBaseR, livePetalBaseG, livePetalBaseB)
+    GLES30.glUniform3f(petalColMidLoc, livePetalMidR, livePetalMidG, livePetalMidB)
+    GLES30.glUniform3f(petalColTipLoc, livePetalTipR, livePetalTipG, livePetalTipB)
 
     val spd = livePetalSpeed * dt * 60f
     for (p in petals) {

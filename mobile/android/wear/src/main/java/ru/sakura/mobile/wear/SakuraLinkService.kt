@@ -36,7 +36,16 @@ class SakuraLinkService : Service() {
   private val btReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       when (intent.action) {
-        BluetoothAdapter.ACTION_STATE_CHANGED,
+        BluetoothAdapter.ACTION_STATE_CHANGED -> {
+          val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+          if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
+            Log.i("SakuraLink", "Bluetooth turned off — dropping RFCOMM socket")
+            SakuraLinkClient.onBluetoothDisabled()
+          } else if (state == BluetoothAdapter.STATE_ON) {
+            Log.i("SakuraLink", "Bluetooth turned on — waking RFCOMM reconnect worker")
+            wakeWorker()
+          }
+        }
         BluetoothDevice.ACTION_ACL_CONNECTED -> wakeWorker()
       }
     }

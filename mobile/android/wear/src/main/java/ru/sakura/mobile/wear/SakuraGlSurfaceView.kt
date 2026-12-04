@@ -29,12 +29,12 @@ class SakuraGlSurfaceView @JvmOverloads constructor(
 
   fun setActiveRenderMode(active: Boolean) {
     val targetMode = if (active) RENDERMODE_CONTINUOUSLY else RENDERMODE_WHEN_DIRTY
+    if (active) {
+      renderer.resetFrameClock()
+    }
     if (renderMode != targetMode) {
-      if (active) renderer.resetFrameClock()
       renderMode = targetMode
     }
-    if (!active) {
-      requestRender()
-    }
+    requestRender()
   }
 }

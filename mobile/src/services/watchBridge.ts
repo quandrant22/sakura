@@ -23,6 +23,7 @@ import {
   syncNativeTransportConfig,
 } from '../../modules/sakura-wake';
 import { getDeviceTelemetry } from './telemetry';
+import { ttsPlayer } from './ttsPlayer';
 
 let started = false;
 let interval: ReturnType<typeof setInterval> | null = null;
@@ -420,6 +421,12 @@ export function startWatchBridge() {
       const request = JSON.parse(event.json);
       const reqId = typeof request.req_id === 'string' ? request.req_id : null;
       if (request.type === 'sync' || request.kind === 'sync') {
+        void push(true);
+        return;
+      }
+      if (request.type === 'tts_stop') {
+        void ttsPlayer.stop();
+        coreState = 'idle';
         void push(true);
         return;
       }

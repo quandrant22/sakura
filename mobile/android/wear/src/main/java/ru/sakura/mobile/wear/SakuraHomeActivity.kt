@@ -64,7 +64,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
   private var replyDismissJob: Job? = null
   private var listeningTimeoutJob: Job? = null
   private var backSingleTapJob: Job? = null
-  private var healthSyncJob: Job? = null
+  private var turnSeq = 0L
 
   private var lastPinchAtMs = 0L
   private var lastBackDownMs = 0L
@@ -291,22 +291,38 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
         SakuraGestureDispatcher.vibrateShort(this, 30L)
         finishWatchRecordingAndSend()
       } else {
+        turnSeq++
         setCoreState(CoreState.IDLE)
       }
       return
     }
 
-    // 2. Second pinch during reply card / speaking -> close card & return to IDLE
-    if (coreState == CoreState.SPEAKING || replyText.isNotBlank()) {
-      SakuraGestureDispatcher.vibrateShort(this, 25L)
-      replyDismissJob?.cancel()
-      replyText = ""
-      setCoreState(CoreState.IDLE)
+    // 2. Tap while THINKING -> ignore so we never start a parallel recording over an active turn
+    if (coreState == CoreState.THINKING) {
+      Log.d(TAG, "Ignoring tap while THINKING ($source); use bottom button to cancel")
       return
     }
 
-    // 3. Idle / Waiting -> 0ms transition to LISTENING & route mic by Smart Presence
+    // 3. Second pinch during speaking / reply card -> barge-in (stop TTS on phone) & return to IDLE
+    if (coreState == CoreState.SPEAKING || (coreState != CoreState.ALERT && replyText.isNotBlank())) {
+      SakuraGestureDispatcher.vibrateShort(this, 25L)
+      val wasSpeaking = coreState == CoreState.SPEAKING
+      turnSeq++
+      listeningTimeoutJob?.cancel()
+      replyDismissJob?.cancel()
+      replyText = ""
+      setCoreState(CoreState.IDLE)
+      if (wasSpeaking) {
+        lifecycleScope.launch(Dispatchers.IO) {
+          SakuraLinkClient.sendTtsStop()
+        }
+      }
+      return
+    }
+
+    // 4. Idle / Waiting / Alert -> 0ms transition to LISTENING & route mic by Smart Presence
     SakuraGestureDispatcher.vibrateShort(this, 35L)
+    val myTurn = ++turnSeq
     val telemetry = SakuraLinkClient.latestTelemetry
     val effectiveMic = telemetry.resolveEffectiveMic(micRouteMode, now)
     Log.i(
@@ -315,6 +331,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
         "pcOnline=${telemetry.pcOnline} pcPresence=${telemetry.pcPresence} walking=${telemetry.isWalking(now)}"
     )
 
+    listeningTimeoutJob?.cancel()
     replyDismissJob?.cancel()
     replyText = ""
     activeMicTarget = effectiveMic
@@ -332,6 +349,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
           val acked = withContext(Dispatchers.IO) {
             SakuraLinkClient.sendPinchWakeWithAck("watch_pinch", effectiveMic, env, reqId, 3_500L)
           }
+          if (turnSeq != myTurn) return@launch
           if (!acked) {
             Log.w(TAG, "No ACK from A34 for $effectiveMic mic; falling back to local Watch mic")
             if (coreState == CoreState.LISTENING) {
@@ -367,12 +385,14 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
   }
 
   private fun finishWatchRecordingAndSend() {
+    val myTurn = turnSeq
     listeningTimeoutJob?.cancel()
     setCoreState(CoreState.THINKING)
     glView.renderer.setAudioLevel(null)
 
     lifecycleScope.launch {
       val b64 = audioRecorder.stopAndReadBase64()
+      if (turnSeq != myTurn) return@launch
       if (b64.isNullOrBlank()) {
         setCoreState(CoreState.IDLE)
         return@launch
@@ -390,6 +410,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       val acked = withContext(Dispatchers.IO) {
         SakuraLinkClient.sendContextEnvelopeWithAck(env, reqId, 3_500L)
       }
+      if (turnSeq != myTurn) return@launch
       if (!acked) {
         showErrorFeedback("Нет связи с телефоном")
       } else {
@@ -404,6 +425,8 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     ensureOrbFocus("back_button")
 
     if (coreState == CoreState.LISTENING || coreState == CoreState.THINKING || coreState == CoreState.SPEAKING || replyText.isNotBlank()) {
+      val wasSpeaking = coreState == CoreState.SPEAKING
+      turnSeq++
       audioRecorder.cancel()
       listeningTimeoutJob?.cancel()
       replyDismissJob?.cancel()
@@ -411,6 +434,11 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       replyText = ""
       SakuraGestureDispatcher.vibrateShort(this, 25L)
       setCoreState(CoreState.IDLE)
+      if (wasSpeaking) {
+        lifecycleScope.launch(Dispatchers.IO) {
+          SakuraLinkClient.sendTtsStop()
+        }
+      }
       return
     }
 
@@ -728,8 +756,13 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     super.onResume()
     isForegroundActive = true
     glView.onResume()
+    glView.renderer.resetFrameClock()
     if (!isSystemAmbient) {
-      wakeFromSoftAod()
+      isSoftAod = false
+      glView.setActiveRenderMode(true)
+      resetInactivityTimer()
+    } else {
+      glView.setActiveRenderMode(false)
     }
     updateWatchBattery()
     SakuraLinkClient.triggerReconnect()
@@ -754,7 +787,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     replyDismissJob?.cancel()
     listeningTimeoutJob?.cancel()
     backSingleTapJob?.cancel()
-    healthSyncJob?.cancel()
     audioRecorder.cancel()
     SakuraLinkClient.removeListener(this)
     sensorManager?.unregisterListener(this)

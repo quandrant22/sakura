@@ -204,7 +204,7 @@ object SakuraLinkClient {
 
           synchronized(writeLock) {
             activeSocket = socket
-            writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+            writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8), RFCOMM_BUFFER_BYTES)
             lastRxElapsedMs = SystemClock.elapsedRealtime()
           }
           connectedThisPass = true
@@ -216,9 +216,9 @@ object SakuraLinkClient {
           sendJson(JSONObject().put("type", "sync").put("ts", System.currentTimeMillis()).toString())
           sendHealthPing()
 
-          val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
+          val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8), RFCOMM_BUFFER_BYTES)
           while (shouldKeepRunning()) {
-            val line = reader.readLine() ?: break
+            val line = readLineBounded(reader, MAX_LINE_CHARS) ?: break
             lastRxElapsedMs = SystemClock.elapsedRealtime()
             if (line.isBlank()) continue
             handleIncomingLine(context, line)
@@ -519,8 +519,44 @@ object SakuraLinkClient {
     return sendJson(payload)
   }
 
+  private const val RFCOMM_BUFFER_BYTES = 64 * 1024
+  private const val MAX_LINE_CHARS = 2 * 1024 * 1024
+
+  private fun readLineBounded(reader: BufferedReader, maxChars: Int): String? {
+    val sb = StringBuilder(256)
+    while (true) {
+      val ch = reader.read()
+      if (ch == -1) {
+        return if (sb.isEmpty()) null else sb.toString()
+      }
+      if (ch == '\n'.code) {
+        return sb.toString()
+      }
+      if (ch == '\r'.code) continue
+      if (sb.length < maxChars) {
+        sb.append(ch.toChar())
+      } else {
+        // Discard oversized corrupted frame until newline so OOM can never occur
+        Log.w(TAG, "RFCOMM line exceeded $maxChars chars — draining oversized frame")
+        while (true) {
+          val d = reader.read()
+          if (d == -1) return null
+          if (d == '\n'.code) return ""
+        }
+      }
+    }
+  }
+
+  fun onBluetoothDisabled() {
+    forceDropSocket()
+    appContext?.let { setConnected(it, false) }
+  }
+
   fun sendSyncRequest(): Boolean =
     sendJson(JSONObject().put("type", "sync").put("ts", System.currentTimeMillis()).toString())
+
+  fun sendTtsStop(): Boolean =
+    sendJson(JSONObject().put("type", "tts_stop").put("ts", System.currentTimeMillis()).toString())
 
   fun sendPinchWake(
     source: String,

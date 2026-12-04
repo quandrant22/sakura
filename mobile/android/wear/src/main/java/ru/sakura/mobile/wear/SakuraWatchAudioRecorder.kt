@@ -25,53 +25,74 @@ class SakuraWatchAudioRecorder(
   private val onAmplitude: (Float) -> Unit,
   private val onAutoSilenceStop: () -> Unit
 ) {
+  private val lock = Any()
   private var recorder: MediaRecorder? = null
   private var outFile: File? = null
   private var meterJob: Job? = null
+  @Volatile
   private var recording = false
+
+  init {
+    purgeStaleTempFiles()
+  }
+
+  private fun purgeStaleTempFiles() {
+    try {
+      context.cacheDir.listFiles { f ->
+        f.isFile && f.name.startsWith("sakura_watch_voice") && f.name.endsWith(".m4a")
+      }?.forEach { f ->
+        try { f.delete() } catch (_: Exception) {}
+      }
+    } catch (_: Exception) {}
+  }
 
   fun isRecording(): Boolean = recording
 
   fun start(): Boolean {
-    if (recording) return true
-    val file = File(context.cacheDir, "sakura_watch_voice.m4a")
-    if (file.exists()) file.delete()
-    outFile = file
+    synchronized(lock) {
+      if (recording) return true
+      purgeStaleTempFiles()
+      val file = File(context.cacheDir, "sakura_watch_voice.m4a")
+      if (file.exists()) file.delete()
+      outFile = file
 
-    val rec = try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        MediaRecorder(context)
-      } else {
-        @Suppress("DEPRECATION")
-        MediaRecorder()
+      val rec = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          MediaRecorder(context)
+        } else {
+          @Suppress("DEPRECATION")
+          MediaRecorder()
+        }
+      } catch (e: Exception) {
+        Log.e("SakuraWatch", "Failed to create MediaRecorder", e)
+        outFile = null
+        return false
       }
-    } catch (e: Exception) {
-      Log.e("SakuraWatch", "Failed to create MediaRecorder", e)
-      return false
-    }
 
-    return try {
-      rec.setAudioSource(MediaRecorder.AudioSource.MIC)
-      rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-      rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-      rec.setAudioSamplingRate(16_000)
-      rec.setAudioEncodingBitRate(32_000)
-      rec.setAudioChannels(1)
-      rec.setOutputFile(file.absolutePath)
-      rec.prepare()
-      rec.start()
-      recorder = rec
-      recording = true
-      startMetering()
-      true
-    } catch (e: Exception) {
-      Log.e("SakuraWatch", "Failed to start MediaRecorder", e)
-      try {
-        rec.release()
-      } catch (_: Exception) {}
-      recorder = null
-      recording = false
-      false
+      return try {
+        rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+        rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        rec.setAudioSamplingRate(16_000)
+        rec.setAudioEncodingBitRate(32_000)
+        rec.setAudioChannels(1)
+        rec.setOutputFile(file.absolutePath)
+        rec.prepare()
+        rec.start()
+        recorder = rec
+        recording = true
+        startMetering()
+        true
+      } catch (e: Exception) {
+        Log.e("SakuraWatch", "Failed to start MediaRecorder", e)
+        try { rec.reset() } catch (_: Exception) {}
+        try { rec.release() } catch (_: Exception) {}
+        try { file.delete() } catch (_: Exception) {}
+        recorder = null
+        outFile = null
+        recording = false
+        false
+      }
     }
   }
 
@@ -110,24 +131,30 @@ class SakuraWatchAudioRecorder(
   }
 
   suspend fun stopAndReadBase64(): String? = withContext(Dispatchers.IO) {
-    meterJob?.cancel()
-    meterJob = null
-    if (!recording) return@withContext null
-    recording = false
+    val rec: MediaRecorder?
+    val file: File?
+    synchronized(lock) {
+      meterJob?.cancel()
+      meterJob = null
+      if (!recording) return@withContext null
+      recording = false
+      rec = recorder
+      recorder = null
+      file = outFile
+      outFile = null
+    }
 
-    val rec = recorder
-    recorder = null
     try {
       rec?.stop()
-    } catch (_: Exception) {}
+    } catch (e: Exception) {
+      Log.w("SakuraWatch", "MediaRecorder.stop warning: ${e.message}")
+    }
     try {
       rec?.release()
     } catch (_: Exception) {}
 
     withContext(Dispatchers.Main) { onAmplitude(0f) }
 
-    val file = outFile
-    outFile = null
     if (file == null || !file.exists()) return@withContext null
     val bytes = try {
       file.readBytes()
@@ -143,19 +170,26 @@ class SakuraWatchAudioRecorder(
   }
 
   fun cancel() {
-    meterJob?.cancel()
-    meterJob = null
-    recording = false
-    val rec = recorder
-    recorder = null
+    val rec: MediaRecorder?
+    val file: File?
+    synchronized(lock) {
+      meterJob?.cancel()
+      meterJob = null
+      recording = false
+      rec = recorder
+      recorder = null
+      file = outFile
+      outFile = null
+    }
     try {
       rec?.stop()
     } catch (_: Exception) {}
     try {
       rec?.release()
     } catch (_: Exception) {}
-    outFile?.delete()
-    outFile = null
+    try {
+      file?.delete()
+    } catch (_: Exception) {}
     onAmplitude(0f)
   }
 }

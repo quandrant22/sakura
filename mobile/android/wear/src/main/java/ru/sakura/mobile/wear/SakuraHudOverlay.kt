@@ -55,6 +55,7 @@ class SakuraHudOverlay(context: Context) : FrameLayout(context) {
 
   private val bottomBox: LinearLayout
   private val replyCard: LinearLayout
+  private val replyCardBg: GradientDrawable
   private val tvReply: TextView
   private val statusRow: LinearLayout
   private val statusDot: View
@@ -146,24 +147,25 @@ class SakuraHudOverlay(context: Context) : FrameLayout(context) {
       isFocusable = false
     }
 
+    replyCardBg = GradientDrawable().apply {
+      setColor(Color.parseColor("#CC0D0714"))
+      setStroke(dp(1), Color.parseColor("#55FF85B8"))
+      cornerRadius = dpF(11f)
+    }
     replyCard = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER
-      background = GradientDrawable().apply {
-        setColor(Color.parseColor("#CC0D0714"))
-        setStroke(dp(1), Color.parseColor("#55FF85B8"))
-        cornerRadius = dpF(11f)
-      }
-      setPadding(dp(9), dp(4), dp(9), dp(4))
+      background = replyCardBg
+      setPadding(dp(10), dp(4), dp(10), dp(4))
       visibility = GONE
       isFocusable = false
     }
     tvReply = TextView(context).apply {
       typeface = Typeface.SANS_SERIF
-      setTextColor(Color.parseColor("#FFF5FA"))
+      setTextColor(Color.parseColor("#FFF4FA"))
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
       gravity = Gravity.CENTER
-      maxLines = 2
+      maxLines = 3
       ellipsize = TextUtils.TruncateAt.END
       isFocusable = false
     }
@@ -237,17 +239,17 @@ class SakuraHudOverlay(context: Context) : FrameLayout(context) {
     val scale = w / 450f
     val sideInset = maxOf(48, (48f * scale).toInt())
     val topMargin = (24f * scale).toInt()
-    val bottomMargin = (24f * scale).toInt()
+    val bottomMargin = (28f * scale).toInt()
 
     (topBox.layoutParams as LayoutParams).topMargin = topMargin
     (leftWing.layoutParams as LayoutParams).marginStart = sideInset
     (rightWing.layoutParams as LayoutParams).marginEnd = sideInset
     (bottomBox.layoutParams as LayoutParams).apply {
       this.bottomMargin = bottomMargin
-      marginStart = (54f * scale).toInt()
-      marginEnd = (54f * scale).toInt()
+      marginStart = (58f * scale).toInt()
+      marginEnd = (58f * scale).toInt()
     }
-    tvReply.maxWidth = (w * 0.60f).toInt()
+    tvReply.maxWidth = (w * 0.56f).toInt()
   }
 
   fun updateClock(nowMs: Long = System.currentTimeMillis()) {
@@ -337,6 +339,15 @@ class SakuraHudOverlay(context: Context) : FrameLayout(context) {
     }
     if (hintOrReply.isNotBlank()) {
       tvReply.text = hintOrReply
+      if (coreState == CoreState.ALERT) {
+        replyCardBg.setColor(Color.parseColor("#E6240912"))
+        replyCardBg.setStroke(dp(1), Color.parseColor("#CCFF5C7A"))
+        tvReply.setTextColor(Color.parseColor("#FFDCE4"))
+      } else {
+        replyCardBg.setColor(Color.parseColor("#CC0D0714"))
+        replyCardBg.setStroke(dp(1), Color.parseColor("#55FF85B8"))
+        tvReply.setTextColor(Color.parseColor("#FFF4FA"))
+      }
       replyCard.visibility = VISIBLE
     } else {
       replyCard.visibility = GONE
@@ -361,10 +372,10 @@ class SakuraHudOverlay(context: Context) : FrameLayout(context) {
     val dotColor = when (effectiveState) {
       CoreState.LISTENING -> Color.parseColor("#72EFFF")
       CoreState.THINKING -> Color.parseColor("#C584FF")
-      CoreState.SPEAKING -> Color.parseColor("#FFD4EA")
+      CoreState.SPEAKING -> Color.parseColor("#FF85B8")
       CoreState.ALERT -> Color.parseColor("#FF5C7A")
-      CoreState.WAITING -> Color.parseColor("#FFAD5C")
-      else -> Color.parseColor("#FF85B8")
+      CoreState.WAITING -> Color.parseColor("#7A6E88")
+      else -> Color.parseColor("#FF64A4")
     }
     (statusDot.background as? GradientDrawable)?.setColor(dotColor)
 

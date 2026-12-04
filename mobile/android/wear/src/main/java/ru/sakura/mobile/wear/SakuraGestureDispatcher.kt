@@ -63,7 +63,7 @@ object SakuraGestureDispatcher {
       .put("heart_rate_bpm", telemetry.heartRate ?: JSONObject.NULL)
       .put("activity_state", telemetry.activityState())
       .put("steps_today", telemetry.stepsToday ?: JSONObject.NULL)
-      .put("local_time", isoFormat.format(Date()))
+      .put("local_time", synchronized(isoFormat) { isoFormat.format(Date()) })
 
     val envObj = JSONObject()
       .put("pc_online", telemetry.pcOnline)
@@ -87,24 +87,44 @@ object SakuraGestureDispatcher {
     context.sendBroadcast(broadcast)
 
     if (!SakuraHomeActivity.isForegroundActive) {
+      val appCtx = context.applicationContext
       val t = SakuraLinkClient.latestTelemetry
       val routeMode = MicRouteMode.fromPref(
-        context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, Context.MODE_PRIVATE)
+        appCtx.getSharedPreferences(SakuraLinkClient.PREFS_NAME, Context.MODE_PRIVATE)
           .getString(SakuraLinkClient.KEY_MIC_ROUTE, MicRouteMode.AUTO.prefValue)
       )
       val mic = t.resolveEffectiveMic(routeMode)
       if (mic == "pc" || mic == "phone") {
         val env = buildUserContextEnvelope(t, "pinch_gesture", preferredReplyDevice = mic)
-        if (SakuraLinkClient.sendPinchWake("watch_pinch_bg", mic, env)) {
-          Log.i("SakuraWatch", "Background IMU pinch routed directly to $mic via SakuraLink")
-          return
+        Thread({
+          if (SakuraLinkClient.sendPinchWake("watch_pinch_bg", mic, env)) {
+            Log.i("SakuraWatch", "Background IMU pinch routed directly to $mic via SakuraLink")
+          } else {
+            val wake = Intent(appCtx, SakuraHomeActivity::class.java).apply {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+              putExtra(SakuraHomeActivity.EXTRA_PINCH_WAKE, true)
+            }
+            try {
+              appCtx.startActivity(wake)
+            } catch (e: Exception) {
+              Log.w("SakuraWatch", "Failed to launch home activity fallback: ${e.message}")
+            }
+          }
+        }, "SakuraBgPinchDispatch").apply {
+          isDaemon = true
+          start()
         }
+        return
       }
-      val wake = Intent(context, SakuraHomeActivity::class.java).apply {
+      val wake = Intent(appCtx, SakuraHomeActivity::class.java).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         putExtra(SakuraHomeActivity.EXTRA_PINCH_WAKE, true)
       }
-      context.startActivity(wake)
+      try {
+        appCtx.startActivity(wake)
+      } catch (e: Exception) {
+        Log.w("SakuraWatch", "Failed to launch home activity: ${e.message}")
+      }
     }
   }
 }
