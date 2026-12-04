@@ -23,7 +23,9 @@ import {
 } from './types';
 
 export const REQUEST_TIMEOUT_MS = 10_000;
-export const HEARTBEAT_INTERVAL_MS = 30_000;
+export const HEARTBEAT_INTERVAL_MS = 20_000;
+export const PONG_TIMEOUT_MS = 12_000;
+export const PLAIN_WS_OPEN_TIMEOUT_MS = 8_000;
 export const INITIAL_RECONNECT_DELAY_MS = 1_500;
 export const MAX_RECONNECT_DELAY_MS = 15_000;
 
@@ -64,12 +66,17 @@ export class SakuraClient {
   };
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
+  private openTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
   private intentionalClose = false;
   private telemetryProvider: (() => Promise<SystemTelemetry>) | null = null;
   private connectGen = 0;
   private registerStartedAt = 0;
   private lastLatencyMs: number | null = null;
+  private lastRxAt = 0;
+  private heartbeatTick = 0;
+  private replacedRetries = 0;
 
   public getStatus(): LinkState {
     return this.linkInfo.state;
@@ -133,6 +140,7 @@ export class SakuraClient {
     };
     this.intentionalClose = false;
     this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+    this.replacedRetries = 0;
 
     if (!this.config.url) {
       this.setLinkInfo({ state: 'disconnected', transport: null, secure: false, reason: 'Укажите адрес сервера' });
@@ -177,6 +185,68 @@ export class SakuraClient {
     this.setLinkInfo({ state: 'disconnected', transport: null, secure: false, reason: null });
   }
 
+  /**
+   * Called on AppState -> active or Wi-Fi <-> 4G/5G network switch to kill stale zombie
+   * sockets immediately or verify liveness via Noise ping / status probe.
+   */
+  public ensureAlive(reason = 'resume', forceReconnect = false): void {
+    if (this.intentionalClose || !this.config.url) return;
+    const hasKeys = Boolean(this.config.devicePrivB64 && this.config.serverPubB64);
+    if (!hasKeys && !this.config.token) return;
+
+    if (forceReconnect) {
+      this.replacedRetries = 0;
+      this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+      this.disconnectSilent();
+      void this.doConnect();
+      return;
+    }
+
+    if (this.linkInfo.state !== 'connected') {
+      if (this.linkInfo.state !== 'connecting' && this.linkInfo.state !== 'pairing_required') {
+        this.replacedRetries = 0;
+        this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+        void this.doConnect();
+      }
+      return;
+    }
+
+    const idleMs = Date.now() - this.lastRxAt;
+    if (idleMs > 35_000) {
+      this.probeOrReconnect(reason);
+    }
+  }
+
+  private probeOrReconnect(reason: string): void {
+    if (this.noiseWs) {
+      const ok = this.noiseWs.sendPing();
+      if (!ok) {
+        this.forceReconnectNow(`ping_send_failed:${reason}`);
+        return;
+      }
+      this.armPongTimeout(reason);
+      return;
+    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.forceReconnectNow(`ws_not_open:${reason}`);
+      return;
+    }
+    void this.call('status_request', {}, 6_000).catch(() => {
+      if (!this.intentionalClose) {
+        this.forceReconnectNow(`probe_timeout:${reason}`);
+      }
+    });
+  }
+
+  private forceReconnectNow(reason: string): void {
+    if (this.intentionalClose) return;
+    console.warn(`[SakuraClient] Killing stale socket (${reason}) and reconnecting`);
+    this.disconnectSilent();
+    this.setLinkInfo({ state: 'disconnected', reason: 'Переподключение…' });
+    this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+    void this.doConnect();
+  }
+
   private async doConnect(): Promise<void> {
     const gen = ++this.connectGen;
     this.stopTimers();
@@ -208,7 +278,12 @@ export class SakuraClient {
         handlers: {
           onJson: (msg) => {
             if (gen !== this.connectGen) return;
+            this.noteRx();
             this.handleIncomingObj(msg);
+          },
+          onPong: () => {
+            if (gen !== this.connectGen) return;
+            this.noteRx();
           },
           onServerKeyRotated: (newPub) => {
             const newB64 = b64u(newPub);
@@ -236,12 +311,7 @@ export class SakuraClient {
               return;
             }
             if (code === 4000) {
-              this.setLinkInfo({
-                state: 'disconnected',
-                transport: null,
-                secure: false,
-                reason: 'Открыта другая сессия (заменено)',
-              });
+              this.handleReplacedClose();
               return;
             }
             if (!this.intentionalClose) {
@@ -295,14 +365,33 @@ export class SakuraClient {
       return;
     }
 
+    this.openTimer = setTimeout(() => {
+      this.openTimer = null;
+      if (gen !== this.connectGen) return;
+      if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+        try {
+          this.ws.close();
+        } catch {}
+        this.ws = null;
+        this.setLinkInfo({ state: 'error', reason: 'Таймаут подключения к серверу' });
+        this.scheduleReconnect();
+      }
+    }, PLAIN_WS_OPEN_TIMEOUT_MS);
+
     this.ws.onopen = async () => {
+      if (this.openTimer) {
+        clearTimeout(this.openTimer);
+        this.openTimer = null;
+      }
       if (gen !== this.connectGen) return;
       this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+      this.noteRx();
       await this.sendRegister();
     };
 
     this.ws.onmessage = (event: WebSocketMessageEvent) => {
       if (gen !== this.connectGen) return;
+      this.noteRx();
       if (typeof event.data !== 'string') return;
       try {
         this.handleIncomingObj(JSON.parse(event.data));
@@ -315,6 +404,10 @@ export class SakuraClient {
     };
 
     this.ws.onclose = (event) => {
+      if (this.openTimer) {
+        clearTimeout(this.openTimer);
+        this.openTimer = null;
+      }
       if (gen !== this.connectGen) return;
       this.ws = null;
       this.stopHeartbeat();
@@ -341,12 +434,7 @@ export class SakuraClient {
       }
 
       if (event.code === 4000) {
-        this.setLinkInfo({
-          state: 'disconnected',
-          transport: null,
-          secure: false,
-          reason: 'Открыта другая сессия (заменено)',
-        });
+        this.handleReplacedClose();
         return;
       }
 
@@ -384,27 +472,88 @@ export class SakuraClient {
     this.sendRaw(payload);
   }
 
+  private noteRx(): void {
+    this.lastRxAt = Date.now();
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  private armPongTimeout(reason: string): void {
+    if (this.pongTimer) return;
+    this.pongTimer = setTimeout(() => {
+      this.pongTimer = null;
+      if (!this.intentionalClose && this.linkInfo.state === 'connected') {
+        this.forceReconnectNow(`pong_timeout:${reason}`);
+      }
+    }, PONG_TIMEOUT_MS);
+  }
+
+  private handleReplacedClose(): void {
+    if (this.intentionalClose) return;
+    this.replacedRetries += 1;
+    if (this.replacedRetries <= 3) {
+      const backoff = Math.min(3_000 * Math.pow(2, this.replacedRetries - 1), MAX_RECONNECT_DELAY_MS);
+      this.reconnectDelay = backoff;
+      this.setLinkInfo({
+        state: 'disconnected',
+        transport: null,
+        secure: false,
+        reason: 'Перехват сессии — переподключаюсь…',
+      });
+      this.scheduleReconnect();
+    } else {
+      this.setLinkInfo({
+        state: 'disconnected',
+        transport: null,
+        secure: false,
+        reason: 'Открыта другая сессия (заменено)',
+      });
+    }
+  }
+
   private startHeartbeat(): void {
     this.stopHeartbeat();
+    this.heartbeatTick = 0;
+    this.noteRx();
     this.heartbeatTimer = setInterval(async () => {
       if (this.linkInfo.state !== 'connected') return;
-      let telemetry: SystemTelemetry = {};
-      if (this.telemetryProvider) {
-        try {
-          telemetry = await this.telemetryProvider();
-        } catch {}
+      this.heartbeatTick += 1;
+
+      if (this.noiseWs) {
+        const sentPing = this.noiseWs.sendPing();
+        if (!sentPing) {
+          this.forceReconnectNow('noise_ping_failed');
+          return;
+        }
+        this.armPongTimeout('heartbeat');
+      } else if (Date.now() - this.lastRxAt > 45_000) {
+        this.probeOrReconnect('plain_idle');
       }
 
-      const payload: Record<string, unknown> = {
-        type: 'ping',
-        device_id: this.config.deviceId,
-        proto: 2,
-        system_info: telemetry,
-      };
-      if (!this.noiseWs && this.config.token) {
-        payload.token = this.config.token;
+      if (this.heartbeatTick % 2 === 1) {
+        let telemetry: SystemTelemetry = {};
+        if (this.telemetryProvider) {
+          try {
+            telemetry = await this.telemetryProvider();
+          } catch {}
+        }
+
+        const payload: Record<string, unknown> = {
+          type: 'ping',
+          device_id: this.config.deviceId,
+          proto: 2,
+          system_info: telemetry,
+        };
+        if (!this.noiseWs && this.config.token) {
+          payload.token = this.config.token;
+        }
+        const ok = this.sendRaw(payload);
+        if (!ok) {
+          this.forceReconnectNow('telemetry_ping_failed');
+        }
       }
-      this.sendRaw(payload);
     }, HEARTBEAT_INTERVAL_MS);
   }
 
@@ -413,10 +562,18 @@ export class SakuraClient {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
   }
 
   private stopTimers(): void {
     this.stopHeartbeat();
+    if (this.openTimer) {
+      clearTimeout(this.openTimer);
+      this.openTimer = null;
+    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -427,12 +584,15 @@ export class SakuraClient {
     if (this.intentionalClose) return;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
 
+    const jitterFactor = 0.85 + Math.random() * 0.3;
+    const delayWithJitter = Math.round(this.reconnectDelay * jitterFactor);
+
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.intentionalClose && this.config.url) {
         void this.doConnect();
       }
-    }, this.reconnectDelay);
+    }, delayWithJitter);
 
     this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, MAX_RECONNECT_DELAY_MS);
   }
@@ -455,6 +615,7 @@ export class SakuraClient {
           }
         }
         const isNoise = Boolean(this.noiseWs);
+        this.replacedRetries = 0;
         this.setLinkInfo({
           state: 'connected',
           transport: isNoise ? 'noise' : 'ws',
@@ -665,7 +826,10 @@ export class SakuraClient {
     if (!this.noiseWs && this.config.token) {
       payload.token = this.config.token;
     }
-    this.sendRaw(payload);
+    const ok = this.sendRaw(payload);
+    if (!ok) {
+      throw new SakuraApiError('send_failed', 'Нет активного подключения к Сакуре');
+    }
   }
 
   public async sendContextEnvelope(

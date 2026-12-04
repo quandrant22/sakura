@@ -254,6 +254,7 @@ export async function xxPair(params: {
 export interface SecureSessionHandlers {
   onJson: (msg: any) => void;
   onServerKeyRotated: (newPub: Uint8Array) => void;
+  onPong?: () => void;
   onClose: (code: number, reason: string) => void;
 }
 
@@ -310,6 +311,10 @@ export class NoiseSocket {
           try {
             this.ws.send(this.channel.pong(data));
           } catch {}
+        } else if (inner === InnerType.PONG) {
+          try {
+            this.handlers.onPong?.();
+          } catch {}
         } else if (inner === InnerType.CLOSE) {
           const code = data.length >= 2 ? new DataView(data.buffer, data.byteOffset).getUint16(0, false) : 1000;
           const reason = data.length > 2 ? utf8Decode.decode(data.subarray(2)) : '';
@@ -338,6 +343,16 @@ export class NoiseSocket {
       for (const frame of frames) {
         this.ws.send(frame);
       }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendPing(): boolean {
+    if (this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(this.channel.ping());
       return true;
     } catch {
       return false;

@@ -30,6 +30,19 @@ object SakuraGestureDispatcher {
     } catch (_: Exception) {}
   }
 
+  fun vibrateError(context: Context) {
+    try {
+      val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+      } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+      }
+      val pattern = longArrayOf(0L, 65L, 70L, 95L)
+      vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+    } catch (_: Exception) {}
+  }
+
   fun buildUserContextEnvelope(
     telemetry: ClanTelemetry,
     triggerType: String,

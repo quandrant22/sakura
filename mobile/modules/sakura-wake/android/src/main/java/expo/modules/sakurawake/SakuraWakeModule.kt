@@ -1,17 +1,23 @@
 package expo.modules.sakurawake
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import expo.modules.kotlin.exception.Exceptions
@@ -30,6 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 private const val EVENT_WAKE = "onWakeWord"
 private const val EVENT_STATE = "onWakeState"
 private const val EVENT_MEDIA = "onMediaAction"
+private const val EVENT_TTS_STATE = "onTtsState"
+private const val EVENT_TTS_LEVEL = "onTtsAudioLevel"
 private const val MODEL_ASSET_DIR = "vosk-model-small-ru-0.22"
 private const val SAMPLE_RATE = 16000
 
@@ -51,7 +59,16 @@ class SakuraWakeModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("SakuraWake")
 
-    Events(EVENT_WAKE, EVENT_STATE, EVENT_MEDIA, "onWatchRequest", "onWatchTelemetry", "onNfcTap")
+    Events(
+      EVENT_WAKE,
+      EVENT_STATE,
+      EVENT_MEDIA,
+      EVENT_TTS_STATE,
+      EVENT_TTS_LEVEL,
+      "onWatchRequest",
+      "onWatchTelemetry",
+      "onNfcTap"
+    )
 
     OnCreate {
       SakuraNotifications.ensureChannels(ctx)
@@ -72,6 +89,16 @@ class SakuraWakeModule : Module() {
       SakuraMediaBus.actionListener = { action, posMs ->
         try {
           sendEvent(EVENT_MEDIA, mapOf("action" to action, "positionMs" to posMs))
+        } catch (_: Exception) {}
+      }
+      SakuraTtsPlayer.onSpeakingChange = { speaking ->
+        try {
+          sendEvent(EVENT_TTS_STATE, mapOf("speaking" to speaking))
+        } catch (_: Exception) {}
+      }
+      SakuraTtsPlayer.onAudioLevel = { level ->
+        try {
+          sendEvent(EVENT_TTS_LEVEL, mapOf("level" to level.toDouble()))
         } catch (_: Exception) {}
       }
     }
@@ -107,6 +134,83 @@ class SakuraWakeModule : Module() {
       SakuraWatchBridge.sendReply(text)
     }
 
+    AsyncFunction("sendWatchError") { reqId: String?, message: String ->
+      SakuraWatchBridge.sendError(reqId, message)
+    }
+
+    Function("ackWatchRequest") { reqId: String ->
+      SakuraWatchBridge.ackFromJs(reqId)
+      true
+    }
+
+    Function("syncTransportConfig") { config: Map<String, Any?> ->
+      SakuraNativeTransport.syncConfig(ctx, config)
+      true
+    }
+
+    Function("setJsForegroundActive") { active: Boolean ->
+      SakuraWatchBridge.jsForegroundActive = active
+      SakuraNativeTransport.setJsForegroundActive(ctx, active)
+      true
+    }
+
+    Function("isIgnoringBatteryOptimizations") {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+        true
+      } else {
+        val pm = ctx.getSystemService(PowerManager::class.java)
+        pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
+      }
+    }
+
+    @SuppressLint("BatteryLife")
+    Function("requestIgnoreBatteryOptimizations") {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@Function true
+      val pm = ctx.getSystemService(PowerManager::class.java)
+      if (pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true) return@Function true
+      val host = appContext.currentActivity ?: ctx
+      val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = Uri.parse("package:${ctx.packageName}")
+        if (host !is android.app.Activity) {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      }
+      try {
+        host.startActivity(intent)
+        true
+      } catch (_: Exception) {
+        try {
+          val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            if (host !is android.app.Activity) {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+          }
+          host.startActivity(fallback)
+          true
+        } catch (_: Exception) {
+          false
+        }
+      }
+    }
+
+    Function("isBackgroundServiceRunning") {
+      SakuraClanService.isServiceRunning
+    }
+
+    Function("ttsFeedChunk") { audioBase64: String, sampleRate: Int, turnId: String?, speed: Double ->
+      SakuraTtsPlayer.feedChunk(ctx, audioBase64, sampleRate, turnId, speed.toFloat())
+    }
+
+    Function("ttsFinishTurn") { turnId: String? ->
+      SakuraTtsPlayer.finishTurn(turnId)
+      true
+    }
+
+    Function("ttsStop") {
+      SakuraTtsPlayer.stop()
+      true
+    }
+
     Function("isWatchBluetoothConnected") {
       SakuraLinkServer.isWatchConnected
     }
@@ -117,7 +221,6 @@ class SakuraWakeModule : Module() {
 
     Function("startBackgroundService") {
       SakuraClanService.start(ctx)
-      SakuraLinkServer.start(ctx)
       true
     }
 
@@ -205,9 +308,15 @@ class SakuraWakeModule : Module() {
         } catch (_: Exception) {}
         nfcReaderEnabled = false
       }
+      SakuraWatchBridge.jsForegroundActive = false
       SakuraWatchBridge.requestListener = null
       SakuraWatchBridge.telemetryListener = null
       SakuraMediaBus.actionListener = null
+      SakuraTtsPlayer.onSpeakingChange = null
+      SakuraTtsPlayer.onAudioLevel = null
+      try {
+        SakuraNativeTransport.setJsForegroundActive(ctx, false)
+      } catch (_: Exception) {}
       stopListening()
       synchronized(lock) {
         try {

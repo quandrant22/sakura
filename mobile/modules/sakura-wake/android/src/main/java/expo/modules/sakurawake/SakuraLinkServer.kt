@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
@@ -22,25 +23,39 @@ import java.util.UUID
 
 /**
  * Direct Bluetooth RFCOMM Server ("SakuraLink") running inside SakuraClanService on Galaxy A34.
- * Replaces Google Wear OS Data Layer with direct Wi-Fi-independent socket communication.
+ *
+ * Wave M1 fixes:
+ * - Decouples acceptLoop() from client reading (each accepted client gets its own reader thread).
+ *   When the watch reconnects, the old stale socket is immediately closed and replaced (<1s).
+ * - Tracks lastRxElapsedMs and evicts half-open silent zombie sockets after 55s of silence.
+ * - Immediately replies with {"type":"ack","req_id":"...","status":"accepted"} on watch commands
+ *   and acquires a 45s PARTIAL_WAKE_LOCK while routing the request.
  */
 object SakuraLinkServer {
   val SAKURA_LINK_UUID: UUID = UUID.fromString("f8b4c9e0-7a1d-4e2b-9c3f-5a6b7c8d9e0f")
   private const val SERVICE_NAME = "SakuraLink"
   private const val TAG = "SakuraLink"
+  private const val CLIENT_RX_STALE_MS = 55_000L
 
   @Volatile
   private var running = false
   private var acceptThread: Thread? = null
   private var keepAliveThread: Thread? = null
+  private var clientReaderThread: Thread? = null
 
   private val writeLock = Any()
+
   @Volatile
   private var serverSocket: BluetoothServerSocket? = null
+
   @Volatile
   private var clientSocket: BluetoothSocket? = null
+
   @Volatile
   private var clientWriter: BufferedWriter? = null
+
+  @Volatile
+  private var lastRxElapsedMs: Long = 0L
 
   @Volatile
   var isWatchConnected: Boolean = false
@@ -101,10 +116,13 @@ object SakuraLinkServer {
     acceptThread = null
     keepAliveThread?.interrupt()
     keepAliveThread = null
+    clientReaderThread?.interrupt()
+    clientReaderThread = null
   }
 
-  private fun closeClient() {
+  private fun closeClient(expectedSocket: BluetoothSocket? = null) {
     synchronized(writeLock) {
+      if (expectedSocket != null && clientSocket !== expectedSocket) return
       try {
         clientWriter?.close()
       } catch (_: Exception) {}
@@ -147,7 +165,8 @@ object SakuraLinkServer {
 
         while (running && adapter.isEnabled) {
           val sock = srv.accept() ?: break
-          handleClientSocket(context, sock)
+          // Non-blocking handoff: immediately close any stale socket and spawn dedicated reader thread
+          attachClientSocket(context, sock)
         }
       } catch (e: Exception) {
         if (running) {
@@ -162,7 +181,7 @@ object SakuraLinkServer {
 
       if (running) {
         try {
-          Thread.sleep(2000L)
+          Thread.sleep(1500L)
         } catch (_: InterruptedException) {
           break
         }
@@ -171,38 +190,49 @@ object SakuraLinkServer {
   }
 
   @SuppressLint("MissingPermission")
-  private fun handleClientSocket(context: Context, sock: BluetoothSocket) {
+  private fun attachClientSocket(context: Context, sock: BluetoothSocket) {
+    // Force-evict any previous zombie socket immediately so reconnect completes in <1s
     closeClient()
+    clientReaderThread?.interrupt()
+
     synchronized(writeLock) {
       clientSocket = sock
       clientWriter = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+      lastRxElapsedMs = SystemClock.elapsedRealtime()
       isWatchConnected = true
     }
     Log.i(TAG, "Watch connected via SakuraLink RFCOMM: ${sock.remoteDevice?.name} (${sock.remoteDevice?.address})")
 
-    // Immediately send cached clan telemetry snapshot on connect
+    val reader = Thread({
+      readClientLoop(context, sock)
+    }, "SakuraLinkClientReader").apply {
+      isDaemon = true
+      start()
+    }
+    clientReaderThread = reader
+
+    // Immediately push cached clan telemetry snapshot on connect
     val cached = SakuraWatchBridge.getCachedTelemetry(context)
     if (!cached.isNullOrBlank()) {
       sendTelemetryJson(cached)
     }
+  }
 
+  private fun readClientLoop(context: Context, sock: BluetoothSocket) {
     try {
       val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
-      while (running) {
+      while (running && clientSocket === sock) {
         val line = reader.readLine() ?: break
+        lastRxElapsedMs = SystemClock.elapsedRealtime()
         if (line.isBlank()) continue
         handleIncomingFromWatch(context, line)
       }
     } catch (e: Exception) {
-      Log.w(TAG, "RFCOMM client disconnected: ${e.message}")
-    } finally {
-      synchronized(writeLock) {
-        if (clientSocket === sock) {
-          clientWriter = null
-          clientSocket = null
-          isWatchConnected = false
-        }
+      if (clientSocket === sock) {
+        Log.w(TAG, "RFCOMM client disconnected: ${e.message}")
       }
+    } finally {
+      closeClient(expectedSocket = sock)
       try {
         sock.close()
       } catch (_: Exception) {}
@@ -212,7 +242,9 @@ object SakuraLinkServer {
   private fun handleIncomingFromWatch(context: Context, line: String) {
     try {
       val obj = JSONObject(line)
-      when (obj.optString("type")) {
+      val type = obj.optString("type")
+      val reqId = obj.optString("req_id", "").ifBlank { null }
+      when (type) {
         "pong" -> Unit
         "ping" -> sendJson(JSONObject().put("type", "pong").put("ts", System.currentTimeMillis()).toString())
         "watch_health" -> SakuraWatchBridge.emitTelemetry(line)
@@ -221,11 +253,15 @@ object SakuraLinkServer {
           if (!cached.isNullOrBlank()) {
             sendTelemetryJson(cached)
           }
-          SakuraWatchBridge.handleIncomingRequest(context, line)
+          SakuraWatchBridge.handleIncomingRequest(context, line, isCommand = false)
         }
         else -> {
-          Log.i(TAG, "Incoming RFCOMM watch message type=${obj.optString("type")}")
-          SakuraWatchBridge.handleIncomingRequest(context, line)
+          Log.i(TAG, "Incoming RFCOMM watch command type=$type reqId=$reqId")
+          // Acquire timed WakeLock so CPU does not sleep mid-processing
+          SakuraClanService.acquireProcessingWakeLock(context, "rfcomm_$type", 45_000L)
+          // Immediate delivery ACK back to Watch
+          sendAck(reqId, "accepted")
+          SakuraWatchBridge.handleIncomingRequest(context, line, isCommand = true, reqId = reqId)
         }
       }
     } catch (e: Exception) {
@@ -241,13 +277,38 @@ object SakuraLinkServer {
         break
       }
       if (!isWatchConnected) continue
+
+      val idleMs = SystemClock.elapsedRealtime() - lastRxElapsedMs
+      if (idleMs > CLIENT_RX_STALE_MS) {
+        Log.w(TAG, "Watch RFCOMM silent for ${idleMs}ms — closing stale client socket")
+        closeClient()
+        continue
+      }
+
       val cached = SakuraWatchBridge.getCachedTelemetry(context)
       if (!cached.isNullOrBlank()) {
         sendTelemetryJson(cached)
-      } else {
-        sendJson(JSONObject().put("type", "ping").put("ts", System.currentTimeMillis()).toString())
       }
+      sendJson(JSONObject().put("type", "ping").put("ts", System.currentTimeMillis()).toString())
     }
+  }
+
+  fun sendAck(reqId: String?, status: String = "accepted"): Boolean {
+    val payload = JSONObject()
+      .put("type", "ack")
+      .put("status", status)
+      .put("ts", System.currentTimeMillis())
+    if (!reqId.isNullOrBlank()) payload.put("req_id", reqId)
+    return sendJson(payload.toString())
+  }
+
+  fun sendError(reqId: String?, message: String): Boolean {
+    val payload = JSONObject()
+      .put("type", "error")
+      .put("message", message)
+      .put("ts", System.currentTimeMillis())
+    if (!reqId.isNullOrBlank()) payload.put("req_id", reqId)
+    return sendJson(payload.toString())
   }
 
   fun sendTelemetryJson(telemetryJson: String): Boolean {

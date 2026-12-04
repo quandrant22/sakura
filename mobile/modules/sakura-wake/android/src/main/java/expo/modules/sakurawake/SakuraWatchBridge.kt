@@ -3,25 +3,37 @@ package expo.modules.sakurawake
 import android.content.Context
 import android.util.Log
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
+/**
+ * Bridges Galaxy Watch 4 RFCOMM traffic with React Native JS AND SakuraNativeTransport.
+ *
+ * Wave M1 guaranteed delivery:
+ * - If JS is dead/frozen (requestListener == null) OR JS is in background -> immediately routes
+ *   watch commands directly to SakuraNativeTransport (Kotlin OkHttp + Noise IK).
+ * - If JS is foreground and attached -> forwards to JS and starts a 500ms ACK deadline; if JS
+ *   does not call ackFromJs(reqId) within 500ms, immediately falls back to SakuraNativeTransport!
+ */
 object SakuraWatchBridge {
+  private const val TAG = "SakuraWatch"
   private const val PREFS_NAME = "sakura_watch_bridge"
   private const val KEY_LAST_TELEMETRY = "last_telemetry_json"
+  private const val JS_ACK_DEADLINE_MS = 500L
 
-  private val pendingRequests = ConcurrentLinkedQueue<String>()
+  private val fallbackScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "SakuraJsAckWatchdog").apply { isDaemon = true }
+  }
+  private val pendingJsAcks = ConcurrentHashMap<String, ScheduledFuture<*>>()
+
+  @Volatile
+  var jsForegroundActive: Boolean = false
 
   @Volatile
   var requestListener: ((String) -> Unit)? = null
-    set(value) {
-      field = value
-      if (value != null) {
-        while (true) {
-          val next = pendingRequests.poll() ?: break
-          value.invoke(next)
-        }
-      }
-    }
 
   @Volatile
   var telemetryListener: ((String) -> Unit)? = null
@@ -30,23 +42,71 @@ object SakuraWatchBridge {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getString(KEY_LAST_TELEMETRY, null)
 
-  fun handleIncomingRequest(context: Context, json: String) {
+  fun ackFromJs(reqId: String) {
+    val cancelled = pendingJsAcks.remove(reqId)?.cancel(false) ?: false
+    if (cancelled) {
+      Log.d(TAG, "JS ACKed watch request $reqId within deadline")
+    }
+  }
+
+  fun handleIncomingRequest(
+    context: Context,
+    json: String,
+    isCommand: Boolean = true,
+    reqId: String? = null
+  ) {
+    val appCtx = context.applicationContext
     val listener = requestListener
-    if (listener != null) {
-      listener.invoke(json)
+
+    if (!isCommand) {
+      if (listener != null) {
+        try {
+          listener.invoke(json)
+        } catch (_: Exception) {}
+      } else {
+        try {
+          val obj = JSONObject(json)
+          if (obj.optString("type") == "sync" || obj.optString("kind") == "sync") {
+            val cached = getCachedTelemetry(appCtx)
+            if (!cached.isNullOrBlank()) sendTelemetry(appCtx, cached)
+          }
+        } catch (_: Exception) {}
+      }
       return
     }
-    pendingRequests.add(json)
-    SakuraClanService.start(context)
-    try {
+
+    // If JS is absent or not in foreground -> straight to native Kotlin VPS transport (0ms delay!)
+    if (listener == null || !jsForegroundActive) {
+      Log.i(TAG, "Routing watch command directly to SakuraNativeTransport (listener=${listener != null}, jsFg=$jsForegroundActive)")
+      SakuraNativeTransport.handleWatchCommandNatively(appCtx, json)
+      return
+    }
+
+    // JS is foreground: inject internal ack id and give JS 500ms to claim the request
+    val ackId = reqId ?: "js_${UUID.randomUUID().toString().take(8)}"
+    val jsonForJs = try {
       val obj = JSONObject(json)
-      if (obj.optString("type") == "sync" || obj.optString("kind") == "sync") {
-        val cached = getCachedTelemetry(context)
-        if (!cached.isNullOrBlank()) {
-          sendTelemetry(context, cached)
-        }
+      if (!obj.has("req_id")) obj.put("req_id", ackId)
+      obj.toString()
+    } catch (_: Exception) {
+      json
+    }
+
+    val future = fallbackScheduler.schedule({
+      if (pendingJsAcks.remove(ackId) != null) {
+        Log.w(TAG, "JS missed ${JS_ACK_DEADLINE_MS}ms ACK deadline for $ackId — falling back to SakuraNativeTransport!")
+        SakuraNativeTransport.handleWatchCommandNatively(appCtx, json)
       }
-    } catch (_: Exception) {}
+    }, JS_ACK_DEADLINE_MS, TimeUnit.MILLISECONDS)
+    pendingJsAcks[ackId] = future
+
+    try {
+      listener.invoke(jsonForJs)
+    } catch (e: Exception) {
+      Log.w(TAG, "JS listener threw for $ackId (${e.message}) — immediate native fallback")
+      pendingJsAcks.remove(ackId)?.cancel(false)
+      SakuraNativeTransport.handleWatchCommandNatively(appCtx, json)
+    }
   }
 
   fun emitTelemetry(json: String) {
@@ -63,7 +123,7 @@ object SakuraWatchBridge {
 
     val sent = SakuraLinkServer.sendTelemetryJson(serialized)
     if (sent) {
-      Log.i("SakuraLink", "Sent clan telemetry snapshot over Bluetooth RFCOMM")
+      Log.d("SakuraLink", "Sent clan telemetry snapshot over Bluetooth RFCOMM")
     }
     return sent
   }
@@ -75,6 +135,9 @@ object SakuraWatchBridge {
     }
     return sent
   }
+
+  fun sendError(reqId: String?, message: String): Boolean =
+    SakuraLinkServer.sendError(reqId, message)
 
   fun sendState(state: String): Boolean = SakuraLinkServer.sendState(state)
 }

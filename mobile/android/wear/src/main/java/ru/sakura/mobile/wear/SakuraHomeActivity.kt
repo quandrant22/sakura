@@ -166,13 +166,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     SakuraLinkService.start(applicationContext)
     SakuraPinchSensorService.sync(applicationContext)
 
-    healthSyncJob = lifecycleScope.launch {
-      while (isActive) {
-        SakuraLinkClient.sendHealthPing()
-        delay(15_000L)
-      }
-    }
-
     lifecycleScope.launch {
       while (isActive) {
         if (!isSystemAmbient && !isSoftAod) {
@@ -334,13 +327,21 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
           triggerType = "pinch_gesture",
           preferredReplyDevice = effectiveMic
         )
-        val sent = SakuraLinkClient.sendPinchWake("watch_pinch", effectiveMic, env)
-        if (!sent) {
-          Log.w(TAG, "SakuraLink offline for $effectiveMic mic; falling back to local Watch mic")
-          activeMicTarget = "watch"
-          startLocalWatchMic()
-        } else {
-          scheduleListeningSafetyTimeout(14_000L)
+        val reqId = SakuraLinkClient.nextRequestId("pinch")
+        lifecycleScope.launch {
+          val acked = withContext(Dispatchers.IO) {
+            SakuraLinkClient.sendPinchWakeWithAck("watch_pinch", effectiveMic, env, reqId, 3_500L)
+          }
+          if (!acked) {
+            Log.w(TAG, "No ACK from A34 for $effectiveMic mic; falling back to local Watch mic")
+            if (coreState == CoreState.LISTENING) {
+              activeMicTarget = "watch"
+              renderState()
+              startLocalWatchMic()
+            }
+          } else if (coreState == CoreState.LISTENING) {
+            scheduleListeningSafetyTimeout(14_000L, "VPS не ответил")
+          }
         }
       }
       else -> startLocalWatchMic()
@@ -357,11 +358,12 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
     if (!audioRecorder.start()) {
       replyText = "Микрофон занят"
+      SakuraGestureDispatcher.vibrateError(this)
       setCoreState(CoreState.ALERT)
       scheduleReplyDismiss(3_500L)
       return
     }
-    scheduleListeningSafetyTimeout(13_000L)
+    scheduleListeningSafetyTimeout(13_000L, null)
   }
 
   private fun finishWatchRecordingAndSend() {
@@ -384,16 +386,15 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
         isAudio = true,
         audioMime = "audio/mp4"
       )
-      val sent = withContext(Dispatchers.IO) {
-        SakuraLinkClient.sendContextEnvelope(env)
+      val reqId = SakuraLinkClient.nextRequestId("env")
+      val acked = withContext(Dispatchers.IO) {
+        SakuraLinkClient.sendContextEnvelopeWithAck(env, reqId, 3_500L)
       }
-      if (!sent) {
-        replyText = "Нет Bluetooth связи с A34"
-        setCoreState(CoreState.ALERT)
-        scheduleReplyDismiss(4_000L)
+      if (!acked) {
+        showErrorFeedback("Нет связи с телефоном")
       } else {
-        Log.i(TAG, "Sent Watch UserContextEnvelope (audio ${b64.length} chars) via SakuraLink RFCOMM")
-        scheduleListeningSafetyTimeout(20_000L)
+        Log.i(TAG, "Watch UserContextEnvelope ACKed by A34 (audio ${b64.length} chars, req=$reqId)")
+        scheduleListeningSafetyTimeout(20_000L, "VPS не ответил")
       }
     }
   }
@@ -496,14 +497,29 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
   }
 
-  private fun scheduleListeningSafetyTimeout(ms: Long) {
+  private fun showErrorFeedback(message: String, dismissMs: Long = 4_200L) {
+    listeningTimeoutJob?.cancel()
+    audioRecorder.cancel()
+    glView.renderer.setAudioLevel(null)
+    wakeFromSoftAod()
+    SakuraGestureDispatcher.vibrateError(this)
+    replyText = message
+    setCoreState(CoreState.ALERT)
+    scheduleReplyDismiss(dismissMs)
+  }
+
+  private fun scheduleListeningSafetyTimeout(ms: Long, timeoutErrorMessage: String? = null) {
     listeningTimeoutJob?.cancel()
     listeningTimeoutJob = lifecycleScope.launch {
       delay(ms)
       if (coreState == CoreState.LISTENING || coreState == CoreState.THINKING) {
-        audioRecorder.cancel()
-        glView.renderer.setAudioLevel(null)
-        setCoreState(CoreState.IDLE)
+        if (!timeoutErrorMessage.isNullOrBlank()) {
+          showErrorFeedback(timeoutErrorMessage)
+        } else {
+          audioRecorder.cancel()
+          glView.renderer.setAudioLevel(null)
+          setCoreState(CoreState.IDLE)
+        }
       }
     }
   }
@@ -569,6 +585,12 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
   override fun onLinkChanged(connected: Boolean) {
     runOnUiThread {
       renderState()
+    }
+  }
+
+  override fun onErrorReceived(reqId: String?, message: String) {
+    runOnUiThread {
+      showErrorFeedback(message)
     }
   }
 

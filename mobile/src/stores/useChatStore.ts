@@ -63,6 +63,7 @@ interface ChatState {
   messages: Message[];
   lastReply: string | null;
   sakuraState: SakuraState;
+  ttsAudioLevel: number;
   status: SakuraStatus;
   isLoadingHistory: boolean;
   historyLoaded: boolean;
@@ -86,6 +87,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   lastReply: null,
   sakuraState: 'idle',
+  ttsAudioLevel: 0,
   status: { tone: 'calm', mode: 'normal' },
   isLoadingHistory: false,
   historyLoaded: false,
@@ -97,10 +99,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     ttsPlayer.setCallbacks({
       onSpeakingChange: (speaking) => {
-        set({ sakuraState: speaking ? 'speaking' : 'idle' });
+        set({ sakuraState: speaking ? 'speaking' : 'idle', ...(speaking ? {} : { ttsAudioLevel: 0 }) });
       },
       onDuckMusic: (duck) => {
         void useMusicStore.getState().duckVolume(duck);
+      },
+      onAudioLevel: (level) => {
+        set({ ttsAudioLevel: level });
       },
     });
 
@@ -239,13 +244,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
 
     sakuraClient.on<any>('tts_chunk', (payload) => {
-      if (!usePhoneSettingsStore.getState().voiceRepliesEnabled) return;
+      const s = usePhoneSettingsStore.getState();
+      if (!s.voiceRepliesEnabled) return;
       if (payload?.audio) {
-        ttsPlayer.feedChunk(payload.audio, payload.sample_rate || 24000, payload.turn_id);
+        ttsPlayer.feedChunk(payload.audio, payload.sample_rate || 24000, payload.turn_id, {
+          speed: s.ttsSpeed,
+          duckMusic: s.duckMusicOnVoice,
+        });
       }
     });
 
-    sakuraClient.on<any>('tts_end', () => {
+    sakuraClient.on<any>('tts_end', (payload) => {
       const s = usePhoneSettingsStore.getState();
       set((state) =>
         state.messages.some((m) => m.streaming)
@@ -256,9 +265,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         enabled: s.voiceRepliesEnabled,
         speed: s.ttsSpeed,
         duckMusic: s.duckMusicOnVoice,
+        turnId: payload?.turn_id,
       });
       if (!s.voiceRepliesEnabled) {
-        set({ sakuraState: 'idle' });
+        set({ sakuraState: 'idle', ttsAudioLevel: 0 });
       }
     });
 

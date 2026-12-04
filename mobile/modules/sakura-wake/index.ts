@@ -30,6 +30,27 @@ export interface NfcTapEvent {
   payload: string;
 }
 
+export interface TtsStateEvent {
+  speaking: boolean;
+}
+
+export interface TtsAudioLevelEvent {
+  level: number;
+}
+
+export interface NativeTransportConfigPayload {
+  url?: string;
+  token?: string;
+  deviceId?: string;
+  devicePrivB64?: string | null;
+  serverPubB64?: string | null;
+  voiceRepliesEnabled?: boolean;
+  ttsSpeed?: number;
+  notificationsEnabled?: boolean;
+  watchGestureEnabled?: boolean;
+  micRoutingMode?: string;
+}
+
 export interface NativeMediaStatePayload {
   trackId: string;
   title: string;
@@ -50,6 +71,16 @@ interface SakuraWakeNative {
   stop(): Promise<boolean>;
   sendWatchTelemetry(json: string): Promise<boolean>;
   sendWatchReply(text: string): Promise<boolean>;
+  sendWatchError(reqId: string | null, message: string): Promise<boolean>;
+  ackWatchRequest(reqId: string): boolean;
+  syncTransportConfig(config: NativeTransportConfigPayload): boolean;
+  setJsForegroundActive(active: boolean): boolean;
+  isIgnoringBatteryOptimizations(): boolean;
+  requestIgnoreBatteryOptimizations(): boolean;
+  isBackgroundServiceRunning(): boolean;
+  ttsFeedChunk(audioBase64: string, sampleRate: number, turnId: string | null, speed: number): boolean;
+  ttsFinishTurn(turnId: string | null): boolean;
+  ttsStop(): boolean;
   isWatchBluetoothConnected(): boolean;
   isHeadphonesConnected(): boolean;
   startBackgroundService(): boolean;
@@ -65,6 +96,8 @@ interface SakuraWakeNative {
   addListener(eventName: 'onWatchRequest', listener: (ev: WatchRequestEvent) => void): { remove: () => void };
   addListener(eventName: 'onWatchTelemetry', listener: (ev: WatchTelemetryEvent) => void): { remove: () => void };
   addListener(eventName: 'onNfcTap', listener: (ev: NfcTapEvent) => void): { remove: () => void };
+  addListener(eventName: 'onTtsState', listener: (ev: TtsStateEvent) => void): { remove: () => void };
+  addListener(eventName: 'onTtsAudioLevel', listener: (ev: TtsAudioLevelEvent) => void): { remove: () => void };
 }
 
 const nativeWake =
@@ -148,6 +181,115 @@ export async function sendWatchTelemetry(payload: Record<string, unknown>): Prom
 export async function sendWatchReply(text: string): Promise<boolean> {
   if (!nativeWake) return false;
   return nativeWake.sendWatchReply(text);
+}
+
+export async function sendWatchError(reqId: string | null, message: string): Promise<boolean> {
+  if (!nativeWake || typeof nativeWake.sendWatchError !== 'function') return false;
+  try {
+    return await nativeWake.sendWatchError(reqId, message);
+  } catch {
+    return false;
+  }
+}
+
+export function ackWatchRequest(reqId: string): boolean {
+  if (!nativeWake || typeof nativeWake.ackWatchRequest !== 'function') return false;
+  try {
+    return Boolean(nativeWake.ackWatchRequest(reqId));
+  } catch {
+    return false;
+  }
+}
+
+export function syncNativeTransportConfig(config: NativeTransportConfigPayload): boolean {
+  if (!nativeWake || typeof nativeWake.syncTransportConfig !== 'function') return false;
+  try {
+    return Boolean(nativeWake.syncTransportConfig(config));
+  } catch {
+    return false;
+  }
+}
+
+export function setJsForegroundActive(active: boolean): boolean {
+  if (!nativeWake || typeof nativeWake.setJsForegroundActive !== 'function') return false;
+  try {
+    return Boolean(nativeWake.setJsForegroundActive(active));
+  } catch {
+    return false;
+  }
+}
+
+export function isIgnoringBatteryOptimizations(): boolean {
+  if (!nativeWake || typeof nativeWake.isIgnoringBatteryOptimizations !== 'function') return true;
+  try {
+    return Boolean(nativeWake.isIgnoringBatteryOptimizations());
+  } catch {
+    return false;
+  }
+}
+
+export function requestIgnoreBatteryOptimizations(): boolean {
+  if (!nativeWake || typeof nativeWake.requestIgnoreBatteryOptimizations !== 'function') return false;
+  try {
+    return Boolean(nativeWake.requestIgnoreBatteryOptimizations());
+  } catch {
+    return false;
+  }
+}
+
+export function isBackgroundServiceRunning(): boolean {
+  if (!nativeWake || typeof nativeWake.isBackgroundServiceRunning !== 'function') return false;
+  try {
+    return Boolean(nativeWake.isBackgroundServiceRunning());
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeTtsAvailable(): boolean {
+  return Boolean(nativeWake && typeof nativeWake.ttsFeedChunk === 'function');
+}
+
+export function nativeTtsFeedChunk(
+  audioBase64: string,
+  sampleRate = 24000,
+  turnId: string | null = null,
+  speed = 1.0
+): boolean {
+  if (!nativeWake || typeof nativeWake.ttsFeedChunk !== 'function') return false;
+  try {
+    return Boolean(nativeWake.ttsFeedChunk(audioBase64, sampleRate, turnId, speed));
+  } catch {
+    return false;
+  }
+}
+
+export function nativeTtsFinishTurn(turnId: string | null = null): boolean {
+  if (!nativeWake || typeof nativeWake.ttsFinishTurn !== 'function') return false;
+  try {
+    return Boolean(nativeWake.ttsFinishTurn(turnId));
+  } catch {
+    return false;
+  }
+}
+
+export function nativeTtsStop(): boolean {
+  if (!nativeWake || typeof nativeWake.ttsStop !== 'function') return false;
+  try {
+    return Boolean(nativeWake.ttsStop());
+  } catch {
+    return false;
+  }
+}
+
+export function addTtsStateListener(listener: (ev: TtsStateEvent) => void): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onTtsState', listener);
+}
+
+export function addTtsAudioLevelListener(listener: (ev: TtsAudioLevelEvent) => void): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onTtsAudioLevel', listener);
 }
 
 export function addWatchRequestListener(listener: (ev: WatchRequestEvent) => void): { remove: () => void } {

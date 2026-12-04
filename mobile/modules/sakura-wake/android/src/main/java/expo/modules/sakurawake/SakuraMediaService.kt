@@ -460,7 +460,12 @@ class SakuraMediaService : MediaSessionService() {
           .setPlaybackState(Player.STATE_IDLE)
           .setPlayWhenReady(false, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
           .setAvailableCommands(Player.Commands.EMPTY)
-          .setAudioAttributes(AudioAttributes.DEFAULT)
+          .setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(C.USAGE_MEDIA)
+              .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+              .build()
+          )
           .build()
       }
 
@@ -543,7 +548,12 @@ class SakuraMediaService : MediaSessionService() {
 
       return State.Builder()
         .setAvailableCommands(commands)
-        .setAudioAttributes(AudioAttributes.DEFAULT)
+        .setAudioAttributes(
+          AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        )
         .setMaxSeekToPreviousPositionMs(Long.MAX_VALUE)
         .setPlaylist(items)
         .setCurrentMediaItemIndex(curIdx)

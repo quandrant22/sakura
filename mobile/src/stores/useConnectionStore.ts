@@ -3,7 +3,13 @@
  * и сохранением состояния в AsyncStorage.
  */
 
+import * as Network from 'expo-network';
+import { AppState, Platform } from 'react-native';
 import { create } from 'zustand';
+import {
+  setJsForegroundActive,
+  syncNativeTransportConfig,
+} from '../../modules/sakura-wake';
 import { sakuraClient } from '../api/client';
 import { LinkInfo, LinkState } from '../api/types';
 import { safeStorage } from '../services/storage';
@@ -54,6 +60,58 @@ interface ConnectionState {
 sakuraClient.setTelemetryProvider(getDeviceTelemetry);
 
 let initInFlight: Promise<void> | null = null;
+let lifecycleBound = false;
+let lastNetworkSig = '';
+
+function syncToNative(state: {
+  serverUrl: string;
+  token: string;
+  deviceId: string;
+  devicePrivB64: string | null;
+  serverPubB64: string | null;
+}) {
+  if (Platform.OS !== 'android') return;
+  syncNativeTransportConfig({
+    url: state.serverUrl,
+    token: state.token,
+    deviceId: state.deviceId,
+    devicePrivB64: state.devicePrivB64,
+    serverPubB64: state.serverPubB64,
+  });
+}
+
+function bindConnectionLifecycle() {
+  if (lifecycleBound) return;
+  lifecycleBound = true;
+
+  if (Platform.OS === 'android') {
+    setJsForegroundActive(AppState.currentState === 'active');
+  }
+
+  AppState.addEventListener('change', (nextState) => {
+    const isActive = nextState === 'active';
+    if (Platform.OS === 'android') {
+      setJsForegroundActive(isActive);
+    }
+    if (isActive) {
+      // Returning from background: native just yielded "phone", verify or reconnect JS WS
+      sakuraClient.ensureAlive('app_active', false);
+    }
+  });
+
+  if (Platform.OS !== 'web' && typeof Network.addNetworkStateListener === 'function') {
+    Network.addNetworkStateListener((ev) => {
+      const sig = `${ev.type ?? 'unknown'}:${Boolean(ev.isConnected)}:${Boolean(ev.isInternetReachable)}`;
+      if (sig === lastNetworkSig) return;
+      const hadPrev = lastNetworkSig !== '';
+      lastNetworkSig = sig;
+      if (hadPrev && ev.isConnected && AppState.currentState === 'active') {
+        // Wi-Fi <-> 4G/5G switch while foreground: kill half-open socket immediately
+        sakuraClient.ensureAlive(`net_switch:${ev.type}`, true);
+      }
+    });
+  }
+}
 
 export const useConnectionStore = create<ConnectionState>((set, get) => {
   sakuraClient.onLinkState((linkState, linkInfo) => {
@@ -62,6 +120,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
 
   sakuraClient.onServerKeyRotated(async (newPubB64, newFp) => {
     set({ serverPubB64: newPubB64, serverFp: newFp });
+    syncToNative({ ...get(), serverPubB64: newPubB64 });
     await setMany([
       [KEY_SERVER_PUB, newPubB64],
       [KEY_SERVER_FP, newFp],
@@ -71,6 +130,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
   sakuraClient.onDeviceIdAssigned(async (assignedId) => {
     if (assignedId && assignedId !== get().deviceId) {
       set({ deviceId: assignedId });
+      syncToNative({ ...get(), deviceId: assignedId });
       await safeStorage.setItem(KEY_DEVICE_ID, assignedId);
     }
   });
@@ -127,6 +187,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
             isInitialized: true,
           });
 
+          syncToNative({ serverUrl, token, deviceId, devicePrivB64, serverPubB64 });
+          bindConnectionLifecycle();
+
           sakuraClient.connect({
             url: serverUrl,
             token,
@@ -154,6 +217,13 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
       ]);
 
       const { deviceId, devicePrivB64, serverPubB64 } = get();
+      syncToNative({
+        serverUrl: cleanUrl,
+        token: cleanToken,
+        deviceId,
+        devicePrivB64,
+        serverPubB64,
+      });
       sakuraClient.connect({
         url: cleanUrl,
         token: cleanToken,
@@ -196,6 +266,14 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
           error: null,
         });
 
+        syncToNative({
+          serverUrl: res.url,
+          token: get().token,
+          deviceId: res.deviceId,
+          devicePrivB64: res.devicePrivB64,
+          serverPubB64: res.serverPubB64,
+        });
+
         sakuraClient.connect({
           url: res.url,
           token: get().token,
@@ -230,6 +308,13 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
         serverFp: null,
         isPaired: false,
         error: null,
+      });
+      syncToNative({
+        serverUrl: get().serverUrl,
+        token: get().token,
+        deviceId: 'phone',
+        devicePrivB64: null,
+        serverPubB64: null,
       });
     },
 

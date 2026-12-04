@@ -70,13 +70,13 @@ data class ClanTelemetry(
     nowElapsedMs: Long = SystemClock.elapsedRealtime()
   ): String = when (mode) {
     MicRouteMode.WATCH -> "watch"
-    MicRouteMode.PC -> if (pcOnline) "pc" else "watch"
-    MicRouteMode.PHONE -> if (phoneOnline) "phone" else "watch"
+    MicRouteMode.PC -> if (btConnected && pcOnline) "pc" else "watch"
+    MicRouteMode.PHONE -> if (btConnected && phoneOnline) "phone" else "watch"
     MicRouteMode.AUTO -> {
       val walking = isWalking(nowElapsedMs)
       when {
-        pcOnline && pcPresence.equals("AT_DESK", ignoreCase = true) && !walking -> "pc"
-        phoneOnline && headphonesConnected -> "phone"
+        btConnected && pcOnline && pcPresence.equals("AT_DESK", ignoreCase = true) && !walking -> "pc"
+        btConnected && phoneOnline && headphonesConnected -> "phone"
         else -> "watch"
       }
     }

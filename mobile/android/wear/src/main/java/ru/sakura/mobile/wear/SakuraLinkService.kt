@@ -12,21 +12,26 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 
 /**
- * Foreground service keeping SakuraLink Bluetooth RFCOMM connection alive between Watch 4 and A34.
+ * Foreground service keeping SakuraLink Bluetooth RFCOMM connection, periodic watch_health
+ * keepalive, RX watchdog, and short reconnect WakeLock alive between Watch 4 and A34.
  */
 class SakuraLinkService : Service() {
 
   @Volatile
   private var running = false
   private var workerThread: Thread? = null
+  private var healthThread: Thread? = null
   private val sleepLock = Object()
   private var receiverRegistered = false
+  private var reconnectWakeLock: PowerManager.WakeLock? = null
 
   private val btReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -71,6 +76,9 @@ class SakuraLinkService : Service() {
     wakeWorker()
     workerThread?.interrupt()
     workerThread = null
+    healthThread?.interrupt()
+    healthThread = null
+    releaseReconnectWakeLock()
     if (receiverRegistered) {
       try {
         unregisterReceiver(btReceiver)
@@ -86,6 +94,26 @@ class SakuraLinkService : Service() {
     }
   }
 
+  private fun acquireReconnectWakeLock() {
+    try {
+      val pm = getSystemService(PowerManager::class.java) ?: return
+      val wl = reconnectWakeLock ?: pm.newWakeLock(
+        PowerManager.PARTIAL_WAKE_LOCK,
+        "SakuraWatch:RfcommReconnect"
+      ).apply {
+        setReferenceCounted(false)
+        reconnectWakeLock = this
+      }
+      wl.acquire(10_000L)
+    } catch (_: Exception) {}
+  }
+
+  private fun releaseReconnectWakeLock() {
+    try {
+      if (reconnectWakeLock?.isHeld == true) reconnectWakeLock?.release()
+    } catch (_: Exception) {}
+  }
+
   private fun startWorker() {
     if (running) return
     running = true
@@ -99,12 +127,40 @@ class SakuraLinkService : Service() {
               sleepLock.wait(ms)
             } catch (_: InterruptedException) {}
           }
-        }
+        },
+        onAcquireReconnectWakeLock = { acquireReconnectWakeLock() },
+        onReleaseReconnectWakeLock = { releaseReconnectWakeLock() }
       )
     }, "SakuraLinkClientThread")
     t.isDaemon = true
     workerThread = t
     t.start()
+
+    // Background keepalive + watch_health + RX watchdog (runs even when Activity is paused)
+    val h = Thread({
+      while (running) {
+        try {
+          Thread.sleep(20_000L)
+        } catch (_: InterruptedException) {
+          break
+        }
+        if (!running) break
+        try {
+          val bm = getSystemService(BatteryManager::class.java)
+          val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+          if (pct in 0..100) {
+            SakuraLinkClient.updateLocalSensors(watchBattery = pct)
+          }
+        } catch (_: Exception) {}
+        SakuraLinkClient.checkRxWatchdog()
+        if (SakuraLinkClient.isConnected) {
+          SakuraLinkClient.sendHealthPing()
+        }
+      }
+    }, "SakuraLinkHealthLoop")
+    h.isDaemon = true
+    healthThread = h
+    h.start()
   }
 
   private fun ensureChannel() {
@@ -115,7 +171,7 @@ class SakuraLinkService : Service() {
         NotificationChannel(
           CHANNEL_ID,
           "SakuraLink Bluetooth",
-          NotificationManager.IMPORTANCE_MIN
+          NotificationManager.IMPORTANCE_LOW
         ).apply {
           description = "Direct RFCOMM link to Galaxy A34 without Wi-Fi"
           setShowBadge(false)
@@ -153,7 +209,7 @@ class SakuraLinkService : Service() {
   }
 
   companion object {
-    private const val CHANNEL_ID = "sakura_link_rfcomm_v1"
+    private const val CHANNEL_ID = "sakura_link_rfcomm_v2"
     private const val NOTIFICATION_ID = 4430
     const val ACTION_RECONNECT = "ru.sakura.mobile.wear.LINK_RECONNECT"
 

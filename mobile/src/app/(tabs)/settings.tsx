@@ -22,6 +22,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   KeyboardAvoidingView,
   PermissionsAndroid,
   Platform,
@@ -34,7 +35,14 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { showPopupNotification } from '../../../modules/sakura-wake';
+import {
+  isBackgroundServiceRunning,
+  isIgnoringBatteryOptimizations,
+  requestIgnoreBatteryOptimizations,
+  showPopupNotification,
+  startWatchBackgroundService,
+  stopWatchBackgroundService,
+} from '../../../modules/sakura-wake';
 import { normalizeWords } from '../../api/secure/pairing';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { SakuraColors } from '../../constants/colors';
@@ -102,6 +110,25 @@ export default function SettingsScreen() {
   const [pairInput, setPairInput] = useState('');
   const [pairSuccess, setPairSuccess] = useState<string | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
+  const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean>(() =>
+    Platform.OS === 'android' ? isIgnoringBatteryOptimizations() : true
+  );
+  const [bgServiceActive, setBgServiceActive] = useState<boolean>(() =>
+    Platform.OS === 'android' ? isBackgroundServiceRunning() : false
+  );
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const refresh = () => {
+      setBatteryUnrestricted(isIgnoringBatteryOptimizations());
+      setBgServiceActive(isBackgroundServiceRunning());
+    };
+    refresh();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') refresh();
+    });
+    return () => sub.remove();
+  }, []);
 
   const inputUrl = urlOverride ?? (serverUrl || DEFAULT_SERVER_URL);
   const inputToken = tokenOverride ?? (token || DEFAULT_WS_TOKEN);
@@ -482,34 +509,98 @@ export default function SettingsScreen() {
               (v) => toggleSetting('notificationsEnabled', v)
             )}
             {Platform.OS === 'android' && (
-              <Pressable
-                style={({ pressed }) => [
-                  styles.secondaryActionBtn,
-                  { marginTop: 4 },
-                  pressed && styles.pressed,
-                ]}
-                onPress={async () => {
-                  hapticTap();
-                  if (Number(Platform.Version) >= 33) {
-                    await PermissionsAndroid.request(
-                      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-                    ).catch(() => {});
-                  }
-                  const ok = showPopupNotification(
-                    'Сакура',
-                    'Всплывающие уведомления настроены и работают ✨',
-                    '(tabs)/chat',
-                    'sakura_test_popup'
-                  );
-                  if (!ok) {
-                    Alert.alert(
-                      'Разрешение не выдано',
-                      'Разрешите уведомления в настройках Android для Sakura Mobile.'
+              <>
+                <View style={styles.toggleRow}>
+                  <View style={styles.toggleMeta}>
+                    <Text style={styles.toggleLabel}>Фоновый канал 24/7 (Часы + VPS)</Text>
+                    <Text style={styles.toggleSub}>
+                      {bgServiceActive
+                        ? 'Активен · принимает команды с Galaxy Watch 4 даже при выключенном экране'
+                        : 'Остановлен · включите для фоновой связи с часами'}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={bgServiceActive}
+                    onValueChange={(v) => {
+                      hapticTap();
+                      if (v) {
+                        startWatchBackgroundService();
+                        setBgServiceActive(true);
+                      } else {
+                        stopWatchBackgroundService();
+                        setBgServiceActive(false);
+                      }
+                    }}
+                    trackColor={{ false: '#2A223D', true: accent + '66' }}
+                    thumbColor={bgServiceActive ? accent : '#8A7FA0'}
+                  />
+                </View>
+
+                <View style={styles.toggleRow}>
+                  <View style={styles.toggleMeta}>
+                    <Text style={styles.toggleLabel}>Защита от сна Samsung (One UI)</Text>
+                    <Text
+                      style={[
+                        styles.toggleSub,
+                        { color: batteryUnrestricted ? SakuraColors.online : SakuraColors.warn },
+                      ]}>
+                      {batteryUnrestricted
+                        ? 'Ограничения батареи сняты · режим 24/7 активен'
+                        : 'Включена оптимизация батареи — One UI может усыплять связь'}
+                    </Text>
+                  </View>
+                </View>
+
+                {!batteryUnrestricted && (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.secondaryActionBtn,
+                      {
+                        borderColor: SakuraColors.warn + '88',
+                        backgroundColor: SakuraColors.warnSoft,
+                        marginTop: 2,
+                      },
+                      pressed && styles.pressed,
+                    ]}
+                    onPress={() => {
+                      hapticTap();
+                      requestIgnoreBatteryOptimizations();
+                    }}>
+                    <Text style={[styles.secondaryActionText, { color: SakuraColors.warn }]}>
+                      Снять ограничения батареи Samsung (24/7)
+                    </Text>
+                  </Pressable>
+                )}
+
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.secondaryActionBtn,
+                    { marginTop: 4 },
+                    pressed && styles.pressed,
+                  ]}
+                  onPress={async () => {
+                    hapticTap();
+                    if (Number(Platform.Version) >= 33) {
+                      await PermissionsAndroid.request(
+                        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+                      ).catch(() => {});
+                    }
+                    const ok = showPopupNotification(
+                      'Сакура',
+                      'Всплывающие уведомления настроены и работают ✨',
+                      '(tabs)/chat',
+                      'sakura_test_popup'
                     );
-                  }
-                }}>
-                <Text style={styles.secondaryActionText}>Проверить всплывающее уведомление</Text>
-              </Pressable>
+                    if (!ok) {
+                      Alert.alert(
+                        'Разрешение не выдано',
+                        'Разрешите уведомления в настройках Android для Sakura Mobile.'
+                      );
+                    }
+                  }}>
+                  <Text style={styles.secondaryActionText}>Проверить всплывающее уведомление</Text>
+                </Pressable>
+              </>
             )}
           </GlassCard>
 

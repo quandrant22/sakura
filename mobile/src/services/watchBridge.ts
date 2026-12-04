@@ -7,6 +7,7 @@ import { useConnectionStore } from '../stores/useConnectionStore';
 import { useDevicesStore } from '../stores/useDevicesStore';
 import { usePhoneSettingsStore, type WatchGestureTarget } from '../stores/usePhoneSettingsStore';
 import {
+  ackWatchRequest,
   addNfcTapListener,
   addWatchRequestListener,
   addWatchTelemetryListener,
@@ -14,10 +15,12 @@ import {
   enableSakuraNfcReader,
   isHeadphonesConnected,
   isWatchBluetoothConnected,
+  sendWatchError,
   sendWatchReply,
   sendWatchTelemetry,
+  setJsForegroundActive,
   startWatchBackgroundService,
-  stopWatchBackgroundService,
+  syncNativeTransportConfig,
 } from '../../modules/sakura-wake';
 import { getDeviceTelemetry } from './telemetry';
 
@@ -292,7 +295,10 @@ export function resetWatchGestureListening() {
   void push(true);
 }
 
-async function handleContextEnvelopeFromWatch(rawEnvelope: Record<string, unknown>) {
+async function handleContextEnvelopeFromWatch(
+  rawEnvelope: Record<string, unknown>,
+  reqId: string | null = null
+) {
   const devices = useDevicesStore.getState().devices;
   const pc = pickPrimaryPc(devices);
   const phoneTelemetry = await getDeviceTelemetry();
@@ -352,6 +358,13 @@ async function handleContextEnvelopeFromWatch(rawEnvelope: Record<string, unknow
       }
     } else {
       console.error('[SakuraWatch] Failed to dispatch UserContextEnvelope', err);
+      const errMsg =
+        err?.code === 'offline'
+          ? 'Нет связи с VPS'
+          : err?.code === 'timeout'
+          ? 'VPS не ответил'
+          : 'Ошибка связи с VPS';
+      void sendWatchError(reqId, errMsg);
       coreState = 'idle';
       void push(true);
     }
@@ -368,6 +381,18 @@ function syncNfcReaderState() {
   }
 }
 
+function syncSettingsToNative() {
+  if (Platform.OS !== 'android') return;
+  const s = usePhoneSettingsStore.getState();
+  syncNativeTransportConfig({
+    voiceRepliesEnabled: s.voiceRepliesEnabled,
+    ttsSpeed: s.ttsSpeed,
+    notificationsEnabled: s.notificationsEnabled,
+    watchGestureEnabled: s.watch_gesture_enabled,
+    micRoutingMode: s.mic_routing_mode,
+  });
+}
+
 export function startWatchBridge() {
   if (started) {
     void push(true);
@@ -376,13 +401,16 @@ export function startWatchBridge() {
   started = true;
 
   if (Platform.OS === 'android') {
+    setJsForegroundActive(AppState.currentState === 'active');
     void ensureBluetoothConnectPermission().finally(() => {
       startWatchBackgroundService();
     });
   }
 
   useDevicesStore.getState().bindEvents();
-  void usePhoneSettingsStore.getState().load();
+  void usePhoneSettingsStore.getState().load().then(() => {
+    syncSettingsToNative();
+  });
   void useConnectionStore.getState().init().catch((error: unknown) => {
     console.error('[SakuraWatch] Failed to initialize VPS connection', error);
   });
@@ -390,8 +418,17 @@ export function startWatchBridge() {
   unsubscribeRequest = addWatchRequestListener((event) => {
     try {
       const request = JSON.parse(event.json);
+      const reqId = typeof request.req_id === 'string' ? request.req_id : null;
       if (request.type === 'sync' || request.kind === 'sync') {
         void push(true);
+        return;
+      }
+      // Claim command from native 500ms fallback watchdog only if JS WS is actually connected
+      if (reqId && sakuraClient.getStatus() === 'connected') {
+        ackWatchRequest(reqId);
+      } else if (reqId) {
+        // Let SakuraNativeTransport handle this command directly when JS WS is offline
+        console.info('[SakuraWatch] JS WS offline — yielding watch command to SakuraNativeTransport');
         return;
       }
       if (request.type === 'gesture_wake') {
@@ -399,7 +436,7 @@ export function startWatchBridge() {
         return;
       }
       if (request.type === 'context_envelope' && request.context_envelope) {
-        void handleContextEnvelopeFromWatch(request.context_envelope);
+        void handleContextEnvelopeFromWatch(request.context_envelope, reqId);
         return;
       }
       coreState = 'thinking';
@@ -407,11 +444,13 @@ export function startWatchBridge() {
       if (request.kind === 'text' && typeof request.text === 'string') {
         void sakuraClient.sendVoiceCommand(request.text, 'text', true).catch((error: unknown) => {
           console.error('[SakuraWatch] Failed to send text request', error);
+          void sendWatchError(reqId, 'Нет связи с VPS');
         });
       }
       if (request.kind === 'audio' && typeof request.audio === 'string') {
         void sakuraClient.sendVoiceAudio(request.audio, request.mime || 'audio/mp4', true).catch((error: unknown) => {
           console.error('[SakuraWatch] Failed to send audio request', error);
+          void sendWatchError(reqId, 'Нет связи с VPS');
         });
       }
     } catch (error) {
@@ -455,6 +494,15 @@ export function startWatchBridge() {
   unsubscribeSettings = usePhoneSettingsStore.subscribe((state, previous) => {
     if (state.watchNfcReaderEnabled !== previous.watchNfcReaderEnabled) {
       syncNfcReaderState();
+    }
+    if (
+      state.voiceRepliesEnabled !== previous.voiceRepliesEnabled ||
+      state.ttsSpeed !== previous.ttsSpeed ||
+      state.notificationsEnabled !== previous.notificationsEnabled ||
+      state.watch_gesture_enabled !== previous.watch_gesture_enabled ||
+      state.mic_routing_mode !== previous.mic_routing_mode
+    ) {
+      syncSettingsToNative();
     }
     if (
       state.watch_gesture_enabled !== previous.watch_gesture_enabled ||
@@ -542,7 +590,9 @@ export function stopWatchBridge() {
   unsubscribeBatteryState = null;
   if (Platform.OS === 'android') {
     disableSakuraNfcReader();
-    stopWatchBackgroundService();
+    // Do NOT call stopWatchBackgroundService() here!
+    // Swiping the UI from Recents or remounting RootLayout must keep SakuraClanService alive 24/7.
+    setJsForegroundActive(false);
   }
   started = false;
 }

@@ -21,11 +21,21 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Direct Bluetooth RFCOMM client ("SakuraLink") between Galaxy Watch 4 and Galaxy A34.
- * Works 100% without Wi-Fi or Google Play Services Data Layer.
+ *
+ * Wave M1 upgrades:
+ * - Honest phoneOnline status synced strictly with btConnected (no permanent sticky true).
+ * - Immediate disconnect + triggerReconnect() on write failure inside sendJson().
+ * - RX stale watchdog (detects half-open silent RFCOMM sockets after 50s without keepalive).
+ * - Guaranteed ACK protocol (req_id + 3.5s wait + 1 automatic RFCOMM reconnect retry) and
+ *   explicit error frame propagation from A34/VPS to the watch HUD.
  */
 object SakuraLinkClient {
   val SAKURA_LINK_UUID: UUID = UUID.fromString("f8b4c9e0-7a1d-4e2b-9c3f-5a6b7c8d9e0f")
@@ -42,15 +52,23 @@ object SakuraLinkClient {
   const val ACTION_DOUBLE_PINCH = "ru.sakura.mobile.wear.DOUBLE_PINCH"
 
   private const val TAG = "SakuraLink"
+  private const val RX_STALE_TIMEOUT_MS = 50_000L
 
   interface Listener {
     fun onTelemetryUpdated(telemetry: ClanTelemetry, remoteState: String?)
     fun onReplyReceived(text: String, state: String?)
     fun onLinkChanged(connected: Boolean)
+    fun onAckReceived(reqId: String?, status: String) {}
+    fun onErrorReceived(reqId: String?, message: String) {}
   }
 
   private val listeners = CopyOnWriteArraySet<Listener>()
   private val writeLock = Any()
+  private val reqSeq = AtomicInteger(0)
+  private val ackLatches = ConcurrentHashMap<String, CountDownLatch>()
+
+  @Volatile
+  private var appContext: Context? = null
 
   @Volatile
   private var activeSocket: BluetoothSocket? = null
@@ -60,6 +78,10 @@ object SakuraLinkClient {
 
   @Volatile
   var isConnected: Boolean = false
+    private set
+
+  @Volatile
+  var lastRxElapsedMs: Long = 0L
     private set
 
   @Volatile
@@ -89,7 +111,11 @@ object SakuraLinkClient {
     reconnectWakeup?.invoke()
   }
 
+  fun nextRequestId(prefix: String = "w"): String =
+    "${prefix}_${reqSeq.incrementAndGet()}_${SystemClock.elapsedRealtime() % 100000}"
+
   fun hydrateFromPrefs(context: Context) {
+    appContext = context.applicationContext
     val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getString(KEY_LAST_TELEMETRY, null)
     if (!raw.isNullOrBlank()) {
@@ -105,12 +131,37 @@ object SakuraLinkClient {
     return true
   }
 
+  /** Called periodically by SakuraLinkService to evict silent half-open zombie RFCOMM sockets. */
+  fun checkRxWatchdog() {
+    if (!isConnected) return
+    val idle = SystemClock.elapsedRealtime() - lastRxElapsedMs
+    if (lastRxElapsedMs > 0L && idle > RX_STALE_TIMEOUT_MS) {
+      Log.w(TAG, "RFCOMM RX silent for ${idle}ms — closing stale socket to force reconnect")
+      forceDropSocket()
+    }
+  }
+
+  private fun forceDropSocket() {
+    synchronized(writeLock) {
+      try {
+        activeSocket?.close()
+      } catch (_: Exception) {}
+      writer = null
+      activeSocket = null
+    }
+    appContext?.let { setConnected(it, false) }
+    triggerReconnect()
+  }
+
   @SuppressLint("MissingPermission")
   fun connectAndPump(
     context: Context,
     shouldKeepRunning: () -> Boolean,
-    onSleepWait: (Long) -> Unit
+    onSleepWait: (Long) -> Unit,
+    onAcquireReconnectWakeLock: (() -> Unit)? = null,
+    onReleaseReconnectWakeLock: (() -> Unit)? = null
   ) {
+    appContext = context.applicationContext
     var backoffMs = 1500L
     while (shouldKeepRunning()) {
       if (!hasBluetoothPermission(context)) {
@@ -142,6 +193,7 @@ object SakuraLinkClient {
         if (!shouldKeepRunning()) break
         var socket: BluetoothSocket? = null
         try {
+          onAcquireReconnectWakeLock?.invoke()
           try {
             adapter.cancelDiscovery()
           } catch (_: Exception) {}
@@ -153,11 +205,13 @@ object SakuraLinkClient {
           synchronized(writeLock) {
             activeSocket = socket
             writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+            lastRxElapsedMs = SystemClock.elapsedRealtime()
           }
           connectedThisPass = true
           backoffMs = 1500L
           setConnected(context, true)
           Log.i(TAG, "RFCOMM SakuraLink CONNECTED to ${device.name} (Wi-Fi independent)")
+          onReleaseReconnectWakeLock?.invoke()
 
           sendJson(JSONObject().put("type", "sync").put("ts", System.currentTimeMillis()).toString())
           sendHealthPing()
@@ -165,15 +219,19 @@ object SakuraLinkClient {
           val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
           while (shouldKeepRunning()) {
             val line = reader.readLine() ?: break
+            lastRxElapsedMs = SystemClock.elapsedRealtime()
             if (line.isBlank()) continue
             handleIncomingLine(context, line)
           }
         } catch (e: Exception) {
           Log.w(TAG, "RFCOMM link error with ${device.name}: ${e.message}")
         } finally {
+          onReleaseReconnectWakeLock?.invoke()
           synchronized(writeLock) {
-            writer = null
-            activeSocket = null
+            if (activeSocket === socket) {
+              writer = null
+              activeSocket = null
+            }
           }
           try {
             socket?.close()
@@ -214,7 +272,12 @@ object SakuraLinkClient {
   private fun setConnected(context: Context, connected: Boolean) {
     val changed = isConnected != connected
     isConnected = connected
-    latestTelemetry = latestTelemetry.copy(btConnected = connected, phoneOnline = connected || latestTelemetry.phoneOnline)
+    // Honest phoneOnline status: drops to false immediately when BT RFCOMM disconnects
+    latestTelemetry = latestTelemetry.copy(
+      btConnected = connected,
+      phoneOnline = connected,
+      vpsOnline = if (connected) latestTelemetry.vpsOnline else false
+    )
     if (changed) {
       listeners.forEach { it.onLinkChanged(connected) }
       context.sendBroadcast(
@@ -231,6 +294,22 @@ object SakuraLinkClient {
           sendJson(JSONObject().put("type", "pong").put("ts", System.currentTimeMillis()).toString())
         }
         "pong" -> Unit
+        "ack" -> {
+          val reqId = obj.optString("req_id", "").ifBlank { null }
+          val status = obj.optString("status", "accepted")
+          if (reqId != null) {
+            ackLatches.remove(reqId)?.countDown()
+          }
+          listeners.forEach { it.onAckReceived(reqId, status) }
+        }
+        "error" -> {
+          val reqId = obj.optString("req_id", "").ifBlank { null }
+          val msg = obj.optString("message", "Ошибка связи").ifBlank { "Ошибка связи" }
+          if (reqId != null) {
+            ackLatches.remove(reqId)?.countDown()
+          }
+          listeners.forEach { it.onErrorReceived(reqId, msg) }
+        }
         "telemetry" -> {
           val payload = obj.optJSONObject("payload")?.toString() ?: line
           parseAndApplyTelemetry(context, payload, broadcast = true)
@@ -298,11 +377,11 @@ object SakuraLinkClient {
         pc?.optBoolean("online", false) == true
       val mostechOnline = root.optBoolean("mostechOnline", false) ||
         mostech?.optBoolean("online", false) == true
-      val vpsOnline = root.optString("vps", "").equals("ON", ignoreCase = true) ||
-        vps?.optBoolean("online", false) == true
-      val phoneOnline = isConnected ||
-        root.optString("a34", "").equals("ON", ignoreCase = true) ||
-        phone?.optString("link", "").equals("online", ignoreCase = true)
+      val vpsOnline = isConnected && (
+        root.optString("vps", "").equals("ON", ignoreCase = true) ||
+          vps?.optBoolean("online", false) == true
+        )
+      val phoneOnline = isConnected
 
       val pcPresence = pc?.optString("presence", "")
         ?.takeIf { it.isNotBlank() }
@@ -353,9 +432,10 @@ object SakuraLinkClient {
   }
 
   fun sendJson(json: String): Boolean {
-    synchronized(writeLock) {
-      val w = writer ?: return false
-      return try {
+    var failed = false
+    val ok = synchronized(writeLock) {
+      val w = writer ?: return@synchronized false
+      try {
         w.write(json)
         w.write("\n")
         w.flush()
@@ -367,9 +447,63 @@ object SakuraLinkClient {
         } catch (_: Exception) {}
         writer = null
         activeSocket = null
+        failed = true
         false
       }
     }
+    if (failed) {
+      appContext?.let { setConnected(it, false) }
+      triggerReconnect()
+    }
+    return ok
+  }
+
+  /**
+   * Blocking helper (call on Dispatchers.IO): sends a JSON command with req_id and waits up to
+   * ackTimeoutMs (default 3.5s) for A34's {"type":"ack"} confirmation. On RFCOMM failure or
+   * timeout, triggers reconnect and performs 1 automatic retry.
+   */
+  fun sendJsonWithAck(
+    payloadObj: JSONObject,
+    reqId: String,
+    ackTimeoutMs: Long = 3_500L
+  ): Boolean {
+    payloadObj.put("req_id", reqId)
+    val serialized = payloadObj.toString()
+
+    for (attempt in 0..1) {
+      if (attempt == 1) {
+        Log.i(TAG, "Retrying watch command $reqId after RFCOMM wakeup...")
+        triggerReconnect()
+        val waitUntil = SystemClock.elapsedRealtime() + 2_200L
+        while (!isConnected && SystemClock.elapsedRealtime() < waitUntil) {
+          try {
+            Thread.sleep(150L)
+          } catch (_: InterruptedException) {
+            return false
+          }
+        }
+      }
+
+      val latch = CountDownLatch(1)
+      ackLatches[reqId] = latch
+      val written = sendJson(serialized)
+      if (!written) {
+        ackLatches.remove(reqId)
+        continue
+      }
+      val acked = try {
+        latch.await(ackTimeoutMs, TimeUnit.MILLISECONDS)
+      } catch (_: InterruptedException) {
+        false
+      } finally {
+        ackLatches.remove(reqId)
+      }
+      if (acked) return true
+      // Socket might be half-open if write succeeded locally but phone never ACKed
+      forceDropSocket()
+    }
+    return false
   }
 
   fun sendHealthPing(): Boolean {
@@ -388,9 +522,15 @@ object SakuraLinkClient {
   fun sendSyncRequest(): Boolean =
     sendJson(JSONObject().put("type", "sync").put("ts", System.currentTimeMillis()).toString())
 
-  fun sendPinchWake(source: String, targetMic: String, envelope: JSONObject): Boolean {
+  fun sendPinchWake(
+    source: String,
+    targetMic: String,
+    envelope: JSONObject,
+    reqId: String = nextRequestId("pinch")
+  ): Boolean {
     val payload = JSONObject()
       .put("type", "gesture_wake")
+      .put("req_id", reqId)
       .put("source", source)
       .put("targetMic", targetMic)
       .put("context_envelope", envelope)
@@ -399,9 +539,38 @@ object SakuraLinkClient {
     return sendJson(payload)
   }
 
+  fun sendPinchWakeWithAck(
+    source: String,
+    targetMic: String,
+    envelope: JSONObject,
+    reqId: String = nextRequestId("pinch"),
+    ackTimeoutMs: Long = 3_500L
+  ): Boolean {
+    val payload = JSONObject()
+      .put("type", "gesture_wake")
+      .put("source", source)
+      .put("targetMic", targetMic)
+      .put("context_envelope", envelope)
+      .put("timestamp", System.currentTimeMillis())
+    return sendJsonWithAck(payload, reqId, ackTimeoutMs)
+  }
+
+  fun sendContextEnvelopeWithAck(
+    envelope: JSONObject,
+    reqId: String = nextRequestId("env"),
+    ackTimeoutMs: Long = 3_500L
+  ): Boolean {
+    val payload = JSONObject()
+      .put("type", "context_envelope")
+      .put("context_envelope", envelope)
+      .put("timestamp", System.currentTimeMillis())
+    return sendJsonWithAck(payload, reqId, ackTimeoutMs)
+  }
+
   fun sendContextEnvelope(envelope: JSONObject): Boolean {
     val payload = JSONObject()
       .put("type", "context_envelope")
+      .put("req_id", nextRequestId("env"))
       .put("context_envelope", envelope)
       .put("timestamp", System.currentTimeMillis())
       .toString()
