@@ -97,14 +97,49 @@ _UNITS = [
     (r"[МM][БB]", ("мегабайт", "мегабайта", "мегабайт"), False, ""),
     (r"мс", ("миллисекунда", "миллисекунды", "миллисекунд"), True, ""),
 ]
-_NUM = r"(?<![\w.,])(-?\d+(?:[.,]\d+)?)"
+_NUM = r"(?<![\w.,:])(-?\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)|-?\d+(?:[.,]\d+)?)"
 _UNIT_RES = [(re.compile(_NUM + r"\s*" + pat + r"(?!\w)"), forms, fem, tail)
              for pat, forms, fem, tail in _UNITS]
-_BARE_NUM = re.compile(_NUM + r"(?![\w.,]\d)")
+_BARE_NUM = re.compile(_NUM + r"(?![\d:]|[\w.,]\d|-[а-яёa-z])", re.IGNORECASE)
+
+# Предлоги/слова, после которых русское числительное требует косвенного падежа
+# (иначе именительный падеж «от сто до двести» ломает речь — Live API склоняет сам).
+_OBLIQUE_PREV = frozenset({
+    "от", "до", "из", "к", "ко", "около", "после", "с", "со", "у", "без",
+    "для", "при", "по", "между", "более", "менее", "свыше", "выше", "ниже",
+    "меньше", "больше", "о", "об", "обо", "вместо", "кроме", "среди",
+})
+# Существительные в формах, требующих порядкового/косвенного числительного
+# («в 2026 году», «на 1 месте», «к 15 часам» — оставляем цифрой для правильного окончания).
+_OBLIQUE_NEXT = frozenset({
+    "году", "года", "годом", "годах", "годов",
+    "месте", "этаже", "уровне", "классе", "курсе", "сезоне",
+    "главе", "части", "строке", "серии", "странице", "пункте",
+    "часам", "минутам", "секундам", "дням", "днях", "процентам", "процентах",
+})
+_WORD_RE = re.compile(r"[а-яёa-z]+", re.IGNORECASE)
+
+
+def _should_keep_digits(text: str, start: int, end: int) -> bool:
+    before = text[:start].rstrip()
+    if before:
+        # Не трогаем число, приклеенное дефисом к слову («топ-10», «v-2»).
+        if before.endswith("-"):
+            return True
+        prev_words = _WORD_RE.findall(before)
+        # Проверяем слово прямо перед числом (без разделителей предложений)
+        if prev_words and re.search(r"[а-яёa-z]+\s+$", text[:start], re.IGNORECASE):
+            if prev_words[-1].lower() in _OBLIQUE_PREV:
+                return True
+    after = text[end:]
+    m_next = re.match(r"\s+([а-яёa-z]+)", after, re.IGNORECASE)
+    if m_next and m_next.group(1).lower() in _OBLIQUE_NEXT:
+        return True
+    return False
 
 
 def _decimal_words(raw: str, forms=None, fem=False, tail="") -> str:
-    raw = raw.replace(",", ".")
+    raw = raw.replace(" ", "").replace("\u00a0", "").replace(",", ".")
     if "." not in raw:
         n = int(raw)
         out = number_words(n, fem)
@@ -151,7 +186,10 @@ def prepare(text: str) -> str:
         return text
     for rx, forms, fem, tail in _UNIT_RES:
         text = rx.sub(lambda m: _decimal_words(m.group(1), forms, fem, tail), text)
-    text = _BARE_NUM.sub(lambda m: _decimal_words(m.group(1)), text)
+    text = _BARE_NUM.sub(
+        lambda m: m.group(0) if _should_keep_digits(text, m.start(), m.end()) else _decimal_words(m.group(1)),
+        text,
+    )
     for rx, repl in _dictionary():
         text = rx.sub(repl, text)
     return text

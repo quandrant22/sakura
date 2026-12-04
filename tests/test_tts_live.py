@@ -38,6 +38,7 @@ def test_config_38_live_s2():
     assert not cfg.enable_affective_dialog
     assert cfg.proactivity is None
     assert _si(cfg) == tts.S2_TEXT
+    assert cfg.temperature == pytest.approx(tts.TTS_TEMPERATURE)
     assert cfg.response_modalities == ["AUDIO"]
 
 
@@ -279,6 +280,11 @@ def test_voice_long_answer_first_stage_at_least_25(monkeypatch):
     ("Уже 11%.", "Уже одиннадцать процентов."),
     ("Было 1001 раз.", "Было тысяча один раз."),
     ("Ровно 2,5 км/ч.", "Ровно две целых пять десятых километра в час."),
+    ("Шанс один на 137 500.", "Шанс один на сто тридцать семь тысяч пятьсот."),
+    ("Сегодня один на 13 750.", "Сегодня один на тринадцать тысяч семьсот пятьдесят."),
+    ("Встреча в 19:20, а стрим в 18:00.", "Встреча в 19:20, а стрим в 18:00."),
+    ("В 2026 году пришло от 100 до 200 человек.", "В 2026 году пришло от 100 до 200 человек."),
+    ("В 1-й день было около 50 гостей.", "В 1-й день было около 50 гостей."),
 ])
 def test_numbers_and_units(raw, spoken):
     assert sp.prepare(raw) == spoken
@@ -297,7 +303,8 @@ def test_prep_only_for_tts_text():
     assert tts._user_text("Steam 23°C", M38) == "Стим двадцать три градуса Цельсия"
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1]
+    skip = {"venv", ".venv", "agent", "tests", "node_modules", "backups", ".git"}
     users = [p.relative_to(root).as_posix() for p in root.rglob("*.py")
-             if "speech_prep" in p.read_text(encoding="utf-8", errors="ignore")
-             and "venv" not in p.parts and "agent" not in p.parts and "tests" not in p.parts]
+             if not (skip & set(p.parts))
+             and "speech_prep" in p.read_text(encoding="utf-8", errors="ignore")]
     assert sorted(users) == ["modules/speech_prep.py", "modules/tts_server.py"]
