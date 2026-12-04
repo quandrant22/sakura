@@ -18,6 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Scenario } from '../../api/types';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { SakuraColors } from '../../constants/colors';
+import { SakuraFonts } from '../../constants/fonts';
 import { useScenariosStore } from '../../stores/useScenariosStore';
 
 export default function ScenariosScreen() {
@@ -149,8 +150,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   title: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 20,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
   refreshButton: {
@@ -177,8 +178,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   scenarioName: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 15.5,
-    fontWeight: '700',
     color: SakuraColors.ink,
     flex: 1,
   },
@@ -236,8 +237,8 @@ const styles = StyleSheet.create({
     borderColor: SakuraColors.accent,
   },
   runButtonText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 13,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
   pressed: {

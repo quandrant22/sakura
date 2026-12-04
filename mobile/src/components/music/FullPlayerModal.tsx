@@ -5,6 +5,7 @@
 
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   CheckCircle2,
   ChevronDown,
@@ -36,7 +37,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SakuraColors } from '../../constants/colors';
-import { SakuraFonts } from '../../constants/fonts';
+import { SakuraFonts, TABULAR_NUMS } from '../../constants/fonts';
 import { useMusicProgressStore } from '../../stores/useMusicProgressStore';
 import { useMusicStore } from '../../stores/useMusicStore';
 import { ACCENT_THEMES, usePhoneSettingsStore } from '../../stores/usePhoneSettingsStore';
@@ -95,7 +96,12 @@ function FullSeekSectionBase({
         onResponderTerminate={() => setDragMs(null)}
         style={styles.seekHitbox}>
         <View style={styles.seekTrack}>
-          <View style={[styles.seekFill, { width: `${pct}%`, backgroundColor: accent }]} />
+          <LinearGradient
+            colors={[accent, SakuraColors.purple, SakuraColors.cyan]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={[styles.seekFill, { width: `${pct}%` }]}
+          />
           <View
             style={[
               styles.seekThumb,
@@ -172,6 +178,20 @@ function FullPlayerModalBase() {
       presentationStyle="fullScreen"
       onRequestClose={() => setFullPlayerOpen(false)}>
       <View style={styles.backdrop}>
+        <LinearGradient
+          pointerEvents="none"
+          colors={['#150A24', '#090612', '#05030A']}
+          locations={[0, 0.5, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+        <LinearGradient
+          pointerEvents="none"
+          colors={[accent + '28', 'rgba(197, 132, 255, 0.10)', 'rgba(7, 5, 12, 0)']}
+          locations={[0, 0.4, 1]}
+          start={{ x: 0.5, y: 0.12 }}
+          end={{ x: 0.5, y: 0.65 }}
+          style={StyleSheet.absoluteFill}
+        />
         <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
           <View style={styles.topRow}>
             <Pressable
@@ -274,17 +294,23 @@ function FullPlayerModalBase() {
               </Pressable>
 
               <Pressable
-                style={[styles.playBig, { backgroundColor: accent, shadowColor: accent }]}
+                style={[styles.playBig, { borderColor: accent + 'AA', shadowColor: accent }]}
                 onPress={() => {
                   haptic();
                   void togglePlayPause();
                 }}>
+                <LinearGradient
+                  colors={[accent, SakuraColors.accentDeep]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={StyleSheet.absoluteFill}
+                />
                 {isLoading ? (
-                  <ActivityIndicator size="large" color="#fff" />
+                  <ActivityIndicator size="large" color="#FFF4FA" />
                 ) : isPlaying ? (
-                  <Pause size={30} color="#fff" fill="#fff" />
+                  <Pause size={30} color="#FFF4FA" fill="#FFF4FA" />
                 ) : (
-                  <Play size={30} color="#fff" fill="#fff" />
+                  <Play size={30} color="#FFF4FA" fill="#FFF4FA" />
                 )}
               </Pressable>
 
@@ -500,14 +526,14 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   title: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 21,
-    fontWeight: '800',
     color: SakuraColors.ink,
   },
   artist: {
+    fontFamily: SakuraFonts.sansSemi,
     fontSize: 14.5,
     color: SakuraColors.inkDim,
-    fontWeight: '600',
   },
   heartBtn: {
     width: 44,
@@ -551,6 +577,7 @@ const styles = StyleSheet.create({
     fontFamily: SakuraFonts.displayMedium,
     fontSize: 11,
     color: SakuraColors.textMuted,
+    ...TABULAR_NUMS,
   },
   transportRow: {
     flexDirection: 'row',
@@ -574,6 +601,8 @@ const styles = StyleSheet.create({
     width: 68,
     height: 68,
     borderRadius: 34,
+    borderWidth: 1.2,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
     shadowOffset: { width: 0, height: 8 },

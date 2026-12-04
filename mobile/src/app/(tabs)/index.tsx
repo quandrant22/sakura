@@ -1,37 +1,54 @@
 /**
- * Главный экран «Ядро Сакуры» — живое присутствие класса флагмана:
- * стеклянная верхняя консоль, квантовое Ядро, превью последнего ответа и тактильный Voice Dock.
+ * Главный экран «Ядро Сакуры» — «Liquid Obsidian & Neural Sakura» (Sakura v1.0.0):
+ * стеклянная верхняя консоль + экосистемные чипы (VPS • Noise E2E, ПК, Часы, Фон 24/7),
+ * бесшовный 3D-Орб с живым audioLevel, карточка последнего ответа и пульсирующий Voice Dock.
  */
 
-import { Orbitron_700Bold } from '@expo-google-fonts/orbitron';
-import { useFonts } from 'expo-font';
 import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import {
   Ear,
   KeyRound,
+  Lock,
   Mic,
+  Monitor,
+  ShieldCheck,
   Volume2,
   VolumeX,
+  Watch,
   WifiOff,
 } from 'lucide-react-native';
-import React, { useEffect } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  isBackgroundServiceRunning,
+  isWatchBluetoothConnected,
+} from '../../../modules/sakura-wake';
 import { CoreVisualState, SakuraCore } from '../../components/core/SakuraCore';
 import { SakuraLogo } from '../../components/core/SakuraLogo';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { CORE_STATE_STYLE, SakuraColors } from '../../constants/colors';
-import { SakuraFonts } from '../../constants/fonts';
+import { SakuraFonts, TABULAR_NUMS } from '../../constants/fonts';
 import { useVoiceRecorder } from '../../hooks/useVoiceRecorder';
 import { useWakeControlStore } from '../../hooks/useWakeControlStore';
 import { useChatStore } from '../../stores/useChatStore';
 import { useConnectionStore } from '../../stores/useConnectionStore';
+import { useDevicesStore } from '../../stores/useDevicesStore';
 import { useMusicStore } from '../../stores/useMusicStore';
 import { ACCENT_THEMES, usePhoneSettingsStore } from '../../stores/usePhoneSettingsStore';
 
 export default function CoreHubScreen() {
-  const [fontsLoaded] = useFonts({ Orbitron_700Bold });
   const router = useRouter();
   const linkState = useConnectionStore((s) => s.linkState);
   const linkInfo = useConnectionStore((s) => s.linkInfo);
@@ -42,14 +59,19 @@ export default function CoreHubScreen() {
 
   const lastReply = useChatStore((s) => s.lastReply);
   const sakuraState = useChatStore((s) => s.sakuraState);
+  const ttsAudioLevel = useChatStore((s) => s.ttsAudioLevel);
   const status = useChatStore((s) => s.status);
   const isSending = useChatStore((s) => s.isSending);
   const bindEvents = useChatStore((s) => s.bindEvents);
 
+  const devices = useDevicesStore((s) => s.devices);
   const settings = usePhoneSettingsStore();
   const loadCache = useMusicStore((s) => s.loadCache);
-  const { isRecording, micError, startRecording, stopAndSend } = useVoiceRecorder();
+  const { isRecording, micError, micAudioLevel, startRecording, stopAndSend } = useVoiceRecorder();
   const wakeStatus = useWakeControlStore((s) => s.wakeStatus);
+
+  const [watchBt, setWatchBt] = useState(false);
+  const [bg247, setBg247] = useState(false);
 
   const accent = ACCENT_THEMES[settings.accentTheme].accent;
   const isConnected = linkState === 'connected';
@@ -60,12 +82,77 @@ export default function CoreHubScreen() {
       : sakuraState
     : 'offline';
   const stateTheme = CORE_STATE_STYLE[visualState];
+  const activeAudioLevel =
+    visualState === 'listening'
+      ? micAudioLevel
+      : visualState === 'speaking'
+      ? ttsAudioLevel
+      : 0;
+
+  const pcDevice = devices.find((d) => d.id === 'pc') || devices.find((d) => d.kind === 'pc');
+  const pcOnline = Boolean(pcDevice?.online);
+
+  // Reanimated 4 PTT aura pulse & spring press
+  const pulseScale = useSharedValue(1);
+  const pulseOpacity = useSharedValue(0);
+  const pttScale = useSharedValue(1);
+  const isVoiceActive = visualState === 'listening' || visualState === 'speaking';
 
   useEffect(() => {
     void initConnection();
     bindEvents();
     void loadCache();
   }, [initConnection, bindEvents, loadCache]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const poll = () => {
+      setWatchBt(isWatchBluetoothConnected());
+      setBg247(isBackgroundServiceRunning());
+    };
+    poll();
+    const id = setInterval(poll, 5000);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') poll();
+    });
+    return () => {
+      clearInterval(id);
+      sub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isVoiceActive) {
+      pulseScale.value = withRepeat(
+        withSequence(
+          withTiming(1.06, { duration: 680, easing: Easing.out(Easing.cubic) }),
+          withTiming(1.0, { duration: 680, easing: Easing.inOut(Easing.cubic) })
+        ),
+        -1,
+        false
+      );
+      pulseOpacity.value = withRepeat(
+        withSequence(
+          withTiming(0.65, { duration: 680 }),
+          withTiming(0.18, { duration: 680 })
+        ),
+        -1,
+        false
+      );
+    } else {
+      pulseScale.value = withTiming(1, { duration: 260 });
+      pulseOpacity.value = withTiming(0, { duration: 260 });
+    }
+  }, [isVoiceActive, pulseOpacity, pulseScale]);
+
+  const auraStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pulseScale.value }],
+    opacity: pulseOpacity.value,
+  }));
+
+  const pttWrapStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pttScale.value }],
+  }));
 
   const haptic = (medium = false) => {
     if (!settings.hapticsEnabled) return;
@@ -102,12 +189,15 @@ export default function CoreHubScreen() {
       {/* Парящая стеклянная шапка */}
       <View style={styles.topBar}>
         <View style={styles.brandChip}>
+          <LinearGradient
+            pointerEvents="none"
+            colors={['rgba(28, 20, 44, 0.85)', 'rgba(13, 9, 22, 0.90)']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
           <SakuraLogo size={18} />
-          <Text
-            key={fontsLoaded ? 'sakura-orb' : 'sakura-sys'}
-            style={styles.brandText}
-            numberOfLines={1}
-            allowFontScaling={false}>
+          <Text style={styles.brandText} numberOfLines={1} allowFontScaling={false}>
             SAKURA
           </Text>
           <View style={styles.dividerV} />
@@ -127,7 +217,7 @@ export default function CoreHubScreen() {
               styles.pillBtn,
               !settings.wake_word_enabled
                 ? { borderColor: SakuraColors.lineStrong, backgroundColor: SakuraColors.panel }
-                : { borderColor: SakuraColors.cyan + '66', backgroundColor: 'rgba(92,225,255,0.16)' },
+                : { borderColor: SakuraColors.cyan + '66', backgroundColor: 'rgba(114,239,255,0.14)' },
               pressed && { opacity: 0.78 },
             ]}
             onPress={toggleWakeWord}>
@@ -186,6 +276,66 @@ export default function CoreHubScreen() {
         </View>
       </View>
 
+      {/* Стеклянные чипы-индикаторы экосистемы (VPS • Noise E2E, ПК, Часы, Фон 24/7) */}
+      <View style={styles.ecoRow}>
+        <Pressable
+          style={[
+            styles.ecoChip,
+            isConnected && { borderColor: (linkInfo.secure ? SakuraColors.online : SakuraColors.cyan) + '45' },
+          ]}
+          onPress={() => {
+            haptic();
+            router.push('/(tabs)/settings' as any);
+          }}>
+          <View style={[styles.ecoDot, { backgroundColor: dotColor }]} />
+          <Lock size={11} color={isConnected ? (linkInfo.secure ? SakuraColors.online : SakuraColors.cyan) : SakuraColors.inkDim} />
+          <Text style={[styles.ecoText, isConnected && { color: SakuraColors.ink }]}>
+            {isConnected ? (linkInfo.secure ? 'VPS • Noise E2E' : 'VPS • WSS') : 'VPS • Оффлайн'}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          style={[styles.ecoChip, pcOnline && { borderColor: SakuraColors.cyan + '44' }]}
+          onPress={() => {
+            haptic();
+            router.push('/(tabs)/devices' as any);
+          }}>
+          <View style={[styles.ecoDot, { backgroundColor: pcOnline ? SakuraColors.cyan : SakuraColors.offline }]} />
+          <Monitor size={11} color={pcOnline ? SakuraColors.cyan : SakuraColors.inkDim} />
+          <Text style={[styles.ecoText, pcOnline && { color: SakuraColors.ink }]}>
+            {pcOnline ? 'ПК' : 'ПК off'}
+          </Text>
+        </Pressable>
+
+        {Platform.OS === 'android' && (
+          <>
+            <Pressable
+              style={[styles.ecoChip, watchBt && { borderColor: SakuraColors.accent + '50' }]}
+              onPress={() => {
+                haptic();
+                router.push('/(tabs)/settings' as any);
+              }}>
+              <View style={[styles.ecoDot, { backgroundColor: watchBt ? SakuraColors.accent : SakuraColors.offline }]} />
+              <Watch size={11} color={watchBt ? SakuraColors.accent : SakuraColors.inkDim} />
+              <Text style={[styles.ecoText, watchBt && { color: SakuraColors.ink }]}>Часы</Text>
+            </Pressable>
+
+            <Pressable
+              style={[styles.ecoChip, bg247 && { borderColor: SakuraColors.online + '44' }]}
+              onPress={() => {
+                haptic();
+                router.push('/(tabs)/settings' as any);
+              }}>
+              <View style={[styles.ecoDot, { backgroundColor: bg247 ? SakuraColors.online : SakuraColors.warn }]} />
+              <ShieldCheck size={11} color={bg247 ? SakuraColors.online : SakuraColors.warn} />
+              <Text style={[styles.ecoText, TABULAR_NUMS, bg247 && { color: SakuraColors.ink }]}>
+                24/7
+              </Text>
+            </Pressable>
+          </>
+        )}
+      </View>
+
       {/* Баннер статуса связи */}
       {!isConnected && (
         <Pressable
@@ -195,6 +345,7 @@ export default function CoreHubScreen() {
             pressed && { opacity: 0.85 },
           ]}
           onPress={() => {
+            haptic();
             if (isReplaced) {
               void connect(serverUrl, token);
             } else {
@@ -224,7 +375,7 @@ export default function CoreHubScreen() {
       {/* Сцена Ядра */}
       <View style={styles.coreStage}>
         <View style={styles.orbCenter}>
-          <SakuraCore state={visualState} size={244} />
+          <SakuraCore state={visualState} audioLevel={activeAudioLevel} size={258} />
           <View style={styles.coreMeta}>
             <Text style={[styles.orbKana, { color: stateTheme.color }]}>{stateTheme.kana}</Text>
             <Text style={styles.orbTitle}>
@@ -236,7 +387,7 @@ export default function CoreHubScreen() {
                 : isConnected
                 ? wakeStatus === 'listening'
                   ? 'Скажи «Сакура», чтобы задать вопрос…'
-                  : status?.quote || status?.context || 'Готова к диалогу и командам'
+                  : status?.quote || status?.context || stateTheme.hudStatus
                 : needsPairing
                 ? 'Спарь телефон во вкладке Настройки'
                 : 'Подключаюсь к серверу Сакуры…'}
@@ -246,56 +397,94 @@ export default function CoreHubScreen() {
 
         <View style={styles.bottomZone}>
           {lastReply ? (
-            <Pressable onPress={() => router.push('/(tabs)/chat' as any)}>
+            <Pressable
+              onPress={() => {
+                haptic();
+                router.push('/(tabs)/chat' as any);
+              }}>
               <GlassCard style={[styles.replyPreviewCard, { borderLeftColor: accent }]} accent="pink">
                 <View style={styles.replyHeader}>
                   <Text style={[styles.replyBadge, { color: accent }]}>Последний ответ</Text>
                   <Text style={styles.replyLink}>В чат →</Text>
                 </View>
-                <Text style={styles.replyPreviewText} numberOfLines={5}>
+                <Text style={styles.replyPreviewText} numberOfLines={4}>
                   {lastReply}
                 </Text>
               </GlassCard>
             </Pressable>
           ) : null}
 
-          <Pressable
-            onPressIn={() => {
-              haptic(true);
-              void startRecording();
-            }}
-            onPressOut={() => {
-              void stopAndSend();
-            }}
-            disabled={!isConnected || isSending}
-            style={({ pressed }) => [
-              styles.pttOuter,
-              {
-                borderColor: isRecording ? SakuraColors.cyan : accent + '66',
-                backgroundColor: isRecording ? 'rgba(92, 225, 255, 0.2)' : 'rgba(20, 14, 34, 0.88)',
-                shadowColor: isRecording ? SakuraColors.cyan : accent,
-                opacity: !isConnected ? 0.45 : pressed ? 0.92 : 1,
-                transform: [{ scale: pressed || isRecording ? 0.985 : 1 }],
-              },
-            ]}>
-            <View
+          <View style={styles.pttContainer}>
+            <Animated.View
+              pointerEvents="none"
               style={[
-                styles.pttIconWrap,
+                styles.pttAura,
                 {
-                  backgroundColor: isRecording ? SakuraColors.cyan : accent + '26',
-                  borderColor: isRecording ? SakuraColors.cyan : accent + '55',
+                  borderColor: isRecording ? SakuraColors.cyan : stateTheme.color,
+                  backgroundColor: isRecording
+                    ? 'rgba(114, 239, 255, 0.14)'
+                    : stateTheme.glow,
                 },
-              ]}>
-              <Mic size={20} color={isRecording ? '#06040B' : accent} />
-            </View>
-            <Text style={styles.pttText}>
-              {isRecording
-                ? 'Говори… отпусти чтобы отправить'
-                : isSending
-                ? 'Сакура думает…'
-                : 'Удерживай, чтобы сказать'}
-            </Text>
-          </Pressable>
+                auraStyle,
+              ]}
+            />
+            <Animated.View style={pttWrapStyle}>
+              <Pressable
+                onPressIn={() => {
+                  pttScale.value = withSpring(0.965, { damping: 16, stiffness: 320 });
+                  haptic(true);
+                  void startRecording();
+                }}
+                onPressOut={() => {
+                  pttScale.value = withSpring(1, { damping: 15, stiffness: 260 });
+                  void stopAndSend();
+                }}
+                disabled={!isConnected || isSending}
+                style={[
+                  styles.pttOuter,
+                  {
+                    borderColor: isRecording ? SakuraColors.cyan + 'AA' : accent + '66',
+                    opacity: !isConnected ? 0.48 : 1,
+                  },
+                ]}>
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={
+                    isRecording
+                      ? ['rgba(255, 92, 184, 0.28)', 'rgba(114, 239, 255, 0.22)', 'rgba(15, 11, 26, 0.92)']
+                      : ['rgba(32, 22, 52, 0.92)', 'rgba(18, 12, 30, 0.96)', 'rgba(10, 7, 18, 0.98)']
+                  }
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={StyleSheet.absoluteFill}
+                />
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={['rgba(255,255,255,0)', 'rgba(255,244,250,0.22)', 'rgba(255,255,255,0)']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.pttSpecular}
+                />
+                <View
+                  style={[
+                    styles.pttIconWrap,
+                    {
+                      backgroundColor: isRecording ? SakuraColors.cyan : accent + '26',
+                      borderColor: isRecording ? SakuraColors.cyan : accent + '66',
+                    },
+                  ]}>
+                  <Mic size={20} color={isRecording ? '#07050C' : accent} />
+                </View>
+                <Text style={styles.pttText}>
+                  {isRecording
+                    ? 'Говори… отпусти чтобы отправить'
+                    : isSending
+                    ? 'Сакура думает…'
+                    : 'Удерживай, чтобы сказать'}
+                </Text>
+              </Pressable>
+            </Animated.View>
+          </View>
         </View>
       </View>
     </SafeAreaView>
@@ -331,10 +520,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: 'rgba(20, 15, 32, 0.78)',
     borderWidth: 1,
     borderColor: SakuraColors.lineStrong,
-    borderTopColor: SakuraColors.glassHighlight,
+    overflow: 'hidden',
   },
   brandText: {
     fontFamily: SakuraFonts.display,
@@ -342,7 +530,7 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     lineHeight: 15,
     color: SakuraColors.ink,
-    letterSpacing: 0.45,
+    letterSpacing: 0.7,
     paddingHorizontal: 3,
     includeFontPadding: false,
   },
@@ -359,25 +547,55 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   stateMicro: {
+    fontFamily: SakuraFonts.sansSemi,
     flexShrink: 1,
     minWidth: 0,
     fontSize: 10.5,
     color: SakuraColors.inkDim,
-    fontWeight: '600',
   },
   pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
     borderTopColor: SakuraColors.glassHighlight,
   },
   pillBtnText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 11.5,
-    fontWeight: '700',
+  },
+  ecoRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingTop: 2,
+    paddingBottom: 4,
+  },
+  ecoChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(18, 13, 29, 0.78)',
+    borderWidth: 1,
+    borderColor: SakuraColors.line,
+  },
+  ecoDot: {
+    width: 5.5,
+    height: 5.5,
+    borderRadius: 3,
+  },
+  ecoText: {
+    fontFamily: SakuraFonts.sansMedium,
+    fontSize: 10.5,
+    color: SakuraColors.inkDim,
   },
   banner: {
     flexDirection: 'row',
@@ -396,18 +614,18 @@ const styles = StyleSheet.create({
   },
   bannerWarn: {
     backgroundColor: SakuraColors.warnSoft,
-    borderColor: 'rgba(255, 189, 89, 0.38)',
+    borderColor: 'rgba(255, 184, 77, 0.38)',
   },
   bannerText: {
+    fontFamily: SakuraFonts.sansSemi,
     flex: 1,
     fontSize: 12,
-    fontWeight: '600',
   },
   coreStage: {
     flex: 1,
     justifyContent: 'space-between',
     paddingHorizontal: 14,
-    paddingTop: 6,
+    paddingTop: 2,
     paddingBottom: 14,
   },
   orbCenter: {
@@ -418,20 +636,21 @@ const styles = StyleSheet.create({
   coreMeta: {
     alignItems: 'center',
     gap: 5,
-    marginTop: -6,
+    marginTop: -8,
   },
   orbKana: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 12,
-    fontWeight: '700',
     letterSpacing: 4,
   },
   orbTitle: {
-    fontSize: 24,
-    fontWeight: '800',
+    fontFamily: SakuraFonts.sansBold,
+    fontSize: 25,
     color: SakuraColors.ink,
-    letterSpacing: -0.3,
+    letterSpacing: -0.4,
   },
   orbQuote: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 13,
     color: SakuraColors.inkDim,
     textAlign: 'center',
@@ -452,22 +671,36 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   replyBadge: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontFamily: SakuraFonts.sansBold,
+    fontSize: 10.5,
     textTransform: 'uppercase',
     letterSpacing: 1.1,
   },
   replyLink: {
+    fontFamily: SakuraFonts.sansSemi,
     fontSize: 11.5,
     color: SakuraColors.inkDim,
-    fontWeight: '600',
   },
   replyPreviewText: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 14,
     lineHeight: 20,
     color: SakuraColors.ink,
   },
+  pttContainer: {
+    position: 'relative',
+  },
+  pttAura: {
+    position: 'absolute',
+    top: -4,
+    bottom: -4,
+    left: -4,
+    right: -4,
+    borderRadius: 28,
+    borderWidth: 1.5,
+  },
   pttOuter: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -476,11 +709,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     borderRadius: 24,
     borderWidth: 1.2,
-    borderTopColor: SakuraColors.glassHighlight,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.32,
-    shadowRadius: 16,
-    elevation: 8,
+    overflow: 'hidden',
+  },
+  pttSpecular: {
+    position: 'absolute',
+    top: 0,
+    left: 22,
+    right: 22,
+    height: 1,
   },
   pttIconWrap: {
     width: 38,
@@ -491,8 +727,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pttText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 14.5,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
 });

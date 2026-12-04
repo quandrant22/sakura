@@ -42,7 +42,7 @@ import { sakuraClient } from '../../api/client';
 import { WidgetsData } from '../../api/types';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { SakuraColors } from '../../constants/colors';
-import { SakuraFonts } from '../../constants/fonts';
+import { SakuraFonts, TABULAR_NUMS } from '../../constants/fonts';
 import { useChatStore } from '../../stores/useChatStore';
 import { useDevicesStore } from '../../stores/useDevicesStore';
 import { useMemoryStore } from '../../stores/useMemoryStore';
@@ -651,16 +651,16 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 184, 77, 0.35)',
   },
   powerSleep: {
-    backgroundColor: 'rgba(192, 132, 252, 0.1)',
-    borderColor: 'rgba(192, 132, 252, 0.35)',
+    backgroundColor: 'rgba(197, 132, 255, 0.12)',
+    borderColor: 'rgba(197, 132, 255, 0.36)',
   },
   powerLock: {
-    backgroundColor: 'rgba(79, 216, 255, 0.1)',
-    borderColor: 'rgba(79, 216, 255, 0.35)',
+    backgroundColor: 'rgba(114, 239, 255, 0.12)',
+    borderColor: 'rgba(114, 239, 255, 0.36)',
   },
   powerLabel: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 11.5,
-    fontWeight: '700',
   },
   mediaControlsRow: {
     flexDirection: 'row',
@@ -679,8 +679,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   mediaBtnText: {
+    fontFamily: SakuraFonts.sansSemi,
     fontSize: 11.5,
-    fontWeight: '600',
     color: SakuraColors.ink,
   },
   widgetsGrid: {
@@ -707,17 +707,18 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   widgetTitle: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 13.5,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
   widgetBodyText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 15,
-    fontWeight: '700',
     color: SakuraColors.ink,
     textTransform: 'capitalize',
   },
   widgetMuted: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 11.5,
     color: SakuraColors.inkDim,
     lineHeight: 15,
@@ -731,8 +732,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   widgetActionText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 11.5,
-    fontWeight: '700',
   },
   barsCol: {
     gap: 6,
@@ -743,9 +744,9 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   barLabel: {
+    fontFamily: SakuraFonts.sansSemi,
     width: 28,
     fontSize: 10.5,
-    fontWeight: '600',
     color: SakuraColors.inkDim,
   },
   barBg: {
@@ -760,16 +761,18 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   barVal: {
-    width: 30,
+    fontFamily: SakuraFonts.sansBold,
+    width: 32,
     textAlign: 'right',
     fontSize: 10.5,
-    fontWeight: '700',
     color: SakuraColors.ink,
+    ...TABULAR_NUMS,
   },
   bigStat: {
     fontFamily: SakuraFonts.display,
     fontSize: 24,
     color: SakuraColors.ink,
+    ...TABULAR_NUMS,
   },
   timerBtns: {
     flexDirection: 'row',

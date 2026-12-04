@@ -2,6 +2,7 @@
  * Memory Screen — долговременная память Сакуры и база фактов.
  */
 
+import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Brain, Search, Trash2 } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
@@ -20,6 +21,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MemoryItem } from '../../api/types';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { SakuraColors } from '../../constants/colors';
+import { SakuraFonts, TABULAR_NUMS } from '../../constants/fonts';
 import { useMemoryStore } from '../../stores/useMemoryStore';
 
 const CATEGORIES = [
@@ -104,7 +106,12 @@ export default function MemoryScreen() {
               <Pressable
                 key={c.key}
                 style={[styles.categoryTab, active && styles.categoryTabActive]}
-                onPress={() => setCategory(c.key)}>
+                onPress={() => {
+                  try {
+                    void Haptics.selectionAsync();
+                  } catch {}
+                  setCategory(c.key);
+                }}>
                 <Text style={[styles.categoryTabText, active && styles.categoryTabTextActive]}>
                   {c.label}
                 </Text>
@@ -153,8 +160,8 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   title: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 20,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
   searchBox: {
@@ -169,6 +176,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   searchInput: {
+    fontFamily: SakuraFonts.sans,
     flex: 1,
     color: SakuraColors.ink,
     paddingVertical: 10,
@@ -227,14 +235,17 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   itemText: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 14,
     color: SakuraColors.ink,
     lineHeight: 20,
   },
   dateText: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 10.5,
     color: SakuraColors.textMuted,
     alignSelf: 'flex-end',
+    ...TABULAR_NUMS,
   },
   empty: {
     paddingVertical: 48,

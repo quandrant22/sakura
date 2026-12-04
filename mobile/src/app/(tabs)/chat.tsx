@@ -4,6 +4,7 @@
  */
 
 import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   KeyRound,
@@ -29,6 +30,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { InputToolbar } from '../../components/chat/InputToolbar';
 import { MessageBubble } from '../../components/chat/MessageBubble';
 import { CORE_STATE_STYLE, SakuraColors } from '../../constants/colors';
+import { SakuraFonts } from '../../constants/fonts';
 import { useVoiceRecorder } from '../../hooks/useVoiceRecorder';
 import { useChatStore } from '../../stores/useChatStore';
 import { useConnectionStore } from '../../stores/useConnectionStore';
@@ -218,32 +220,39 @@ export default function ChatScreen() {
 
       {micError ? <Text style={styles.micError}>{micError}</Text> : null}
 
-      <FlatList
-        ref={flatListRef}
-        data={messages}
-        keyExtractor={keyExtractor}
-        renderItem={renderMessageItem}
-        initialNumToRender={16}
-        maxToRenderPerBatch={12}
-        updateCellsBatchingPeriod={28}
-        windowSize={7}
-        removeClippedSubviews={Platform.OS === 'android'}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="interactive"
-        contentContainerStyle={messages.length === 0 ? styles.emptyContainer : styles.listContent}
-        style={styles.list}
-        ListEmptyComponent={
-          <View style={styles.emptyBox}>
-            <View style={[styles.emptyIcon, { borderColor: accent + '44' }]}>
-              <MessageCircleHeart size={28} color={accent} />
+      <View style={styles.listWrap}>
+        <FlatList
+          ref={flatListRef}
+          data={messages}
+          keyExtractor={keyExtractor}
+          renderItem={renderMessageItem}
+          initialNumToRender={16}
+          maxToRenderPerBatch={12}
+          updateCellsBatchingPeriod={28}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          contentContainerStyle={messages.length === 0 ? styles.emptyContainer : styles.listContent}
+          style={styles.list}
+          ListEmptyComponent={
+            <View style={styles.emptyBox}>
+              <View style={[styles.emptyIcon, { borderColor: accent + '44' }]}>
+                <MessageCircleHeart size={28} color={accent} />
+              </View>
+              <Text style={styles.emptyTitle}>Начни диалог с Сакурой</Text>
+              <Text style={styles.emptySub}>
+                Напиши сообщение снизу или удерживай микрофон слева от поля
+              </Text>
             </View>
-            <Text style={styles.emptyTitle}>Начни диалог с Сакурой</Text>
-            <Text style={styles.emptySub}>
-              Напиши сообщение снизу или удерживай микрофон слева от поля
-            </Text>
-          </View>
-        }
-      />
+          }
+        />
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(7, 5, 12, 0.92)', 'rgba(7, 5, 12, 0.0)']}
+          style={styles.topFade}
+        />
+      </View>
 
       <InputToolbar
         onSendText={(t) => {
@@ -305,8 +314,8 @@ const styles = StyleSheet.create({
     borderTopColor: SakuraColors.glassHighlight,
   },
   titleText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 14,
-    fontWeight: '800',
     color: SakuraColors.ink,
   },
   dividerV: {
@@ -320,9 +329,9 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
   },
   stateLabel: {
+    fontFamily: SakuraFonts.sansSemi,
     fontSize: 11.5,
     color: SakuraColors.inkDim,
-    fontWeight: '600',
   },
   actions: {
     flexDirection: 'row',
@@ -340,8 +349,8 @@ const styles = StyleSheet.create({
     borderTopColor: SakuraColors.glassHighlight,
   },
   pillText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 12,
-    fontWeight: '700',
   },
   iconBtn: {
     width: 34,
@@ -384,11 +393,22 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingTop: 4,
   },
+  listWrap: {
+    flex: 1,
+    position: 'relative',
+  },
+  topFade: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 22,
+  },
   list: {
     flex: 1,
   },
   listContent: {
-    paddingVertical: 10,
+    paddingTop: 14,
     paddingBottom: 14,
   },
   emptyContainer: {
@@ -411,11 +431,12 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   emptyTitle: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 17,
-    fontWeight: '800',
     color: SakuraColors.ink,
   },
   emptySub: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 13,
     color: SakuraColors.inkDim,
     textAlign: 'center',

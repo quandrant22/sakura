@@ -19,6 +19,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
@@ -195,6 +196,20 @@ class SakuraWakeModule : Module() {
 
     Function("isBackgroundServiceRunning") {
       SakuraClanService.isServiceRunning
+    }
+
+    Function("setKeepScreenAwake") { keepAwake: Boolean ->
+      val activity = appContext.currentActivity ?: return@Function false
+      activity.runOnUiThread {
+        try {
+          if (keepAwake) {
+            activity.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+          } else {
+            activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+          }
+        } catch (_: Exception) {}
+      }
+      true
     }
 
     Function("ttsFeedChunk") { audioBase64: String, sampleRate: Int, turnId: String?, speed: Double ->

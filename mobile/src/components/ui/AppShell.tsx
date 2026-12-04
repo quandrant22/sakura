@@ -1,13 +1,27 @@
 /**
- * AppShell — премиальный живой фон «Sakura Noir Luxe» на всех экранах
- * с динамической авророй под выбранный цветовой акцент темы.
+ * AppShell — живой обсидиановый фон «Liquid Obsidian & Neural Sakura» на всех экранах.
+ *
+ * Плавная state-аврора на Reanimated 4 синхронизирована с текущим состоянием Сакуры
+ * (idle / listening / thinking / speaking / offline) 1-в-1 с десктопом Sakura v1.0.0.
  */
 
-import React, { useSyncExternalStore } from 'react';
+import { LinearGradient } from 'expo-linear-gradient';
+import React, { memo, useEffect, useSyncExternalStore } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
-import Svg, { Circle, Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
-import { SakuraColors } from '../../constants/colors';
-import { ACCENT_THEMES, usePhoneSettingsStore } from '../../stores/usePhoneSettingsStore';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import Svg, { Circle, Defs, RadialGradient, Stop } from 'react-native-svg';
+import { CORE_STATE_STYLE, SakuraColors } from '../../constants/colors';
+import { useVoiceRecorderStore } from '../../hooks/useVoiceRecorder';
+import { useChatStore } from '../../stores/useChatStore';
+import { useConnectionStore } from '../../stores/useConnectionStore';
+import type { CoreVisualState } from '../core/SakuraCore';
 
 const emptySubscribe = () => () => {};
 
@@ -19,44 +33,105 @@ function useIsHydrated() {
   );
 }
 
-const AmbientBackdrop: React.FC<{ accent: string }> = ({ accent }) => (
-  <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-    <Svg width="100%" height="100%" preserveAspectRatio="none" viewBox="0 0 400 800">
-      <Defs>
-        <LinearGradient id="bgBase" x1="0" y1="0" x2="0" y2="1">
-          <Stop offset="0" stopColor="#090512" />
-          <Stop offset="0.55" stopColor="#06040B" />
-          <Stop offset="1" stopColor="#040207" />
-        </LinearGradient>
-        <RadialGradient id="glowTop" cx="200" cy="70" r="260" gradientUnits="userSpaceOnUse">
-          <Stop offset="0" stopColor={accent} stopOpacity="0.16" />
-          <Stop offset="0.55" stopColor="#3E0074" stopOpacity="0.10" />
-          <Stop offset="1" stopColor="#06040B" stopOpacity="0" />
-        </RadialGradient>
-        <RadialGradient id="glowBottom" cx="340" cy="720" r="240" gradientUnits="userSpaceOnUse">
-          <Stop offset="0" stopColor="#5CE1FF" stopOpacity="0.09" />
-          <Stop offset="0.6" stopColor="#260A4A" stopOpacity="0.08" />
-          <Stop offset="1" stopColor="#06040B" stopOpacity="0" />
-        </RadialGradient>
-      </Defs>
-      <Rect x="0" y="0" width="400" height="800" fill="url(#bgBase)" />
-      <Circle cx="200" cy="70" r="260" fill="url(#glowTop)" />
-      <Circle cx="340" cy="720" r="240" fill="url(#glowBottom)" />
-    </Svg>
-  </View>
-);
+const AURORA_STATES: CoreVisualState[] = ['idle', 'listening', 'thinking', 'speaking', 'offline'];
+
+const StateAuroraLayer: React.FC<{
+  stateKey: CoreVisualState;
+  active: boolean;
+}> = memo(({ stateKey, active }) => {
+  const theme = CORE_STATE_STYLE[stateKey];
+  const opacity = useSharedValue(active ? 1 : 0);
+
+  useEffect(() => {
+    opacity.value = withTiming(active ? 1 : 0, {
+      duration: 650,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [active, opacity]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+  }));
+
+  return (
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, animatedStyle]}>
+      <Svg width="100%" height="100%" preserveAspectRatio="none" viewBox="0 0 400 840">
+        <Defs>
+          <RadialGradient id={`top_${stateKey}`} cx="200" cy="110" r="285" gradientUnits="userSpaceOnUse">
+            <Stop offset="0" stopColor={theme.color} stopOpacity={stateKey === 'offline' ? '0.09' : '0.24'} />
+            <Stop offset="0.48" stopColor={theme.deep} stopOpacity={stateKey === 'offline' ? '0.06' : '0.16'} />
+            <Stop offset="1" stopColor="#07050C" stopOpacity="0" />
+          </RadialGradient>
+          <RadialGradient id={`bot_${stateKey}`} cx="330" cy="720" r="260" gradientUnits="userSpaceOnUse">
+            <Stop offset="0" stopColor={stateKey === 'thinking' ? '#C584FF' : stateKey === 'listening' ? '#72EFFF' : '#C584FF'} stopOpacity={stateKey === 'offline' ? '0.05' : '0.16'} />
+            <Stop offset="0.55" stopColor={theme.deep} stopOpacity={stateKey === 'offline' ? '0.04' : '0.10'} />
+            <Stop offset="1" stopColor="#07050C" stopOpacity="0" />
+          </RadialGradient>
+          <RadialGradient id={`mid_${stateKey}`} cx="70" cy="430" r="210" gradientUnits="userSpaceOnUse">
+            <Stop offset="0" stopColor={theme.color} stopOpacity={stateKey === 'offline' ? '0.03' : '0.09'} />
+            <Stop offset="1" stopColor="#07050C" stopOpacity="0" />
+          </RadialGradient>
+        </Defs>
+        <Circle cx="200" cy="110" r="285" fill={`url(#top_${stateKey})`} />
+        <Circle cx="70" cy="430" r="210" fill={`url(#mid_${stateKey})`} />
+        <Circle cx="330" cy="720" r="260" fill={`url(#bot_${stateKey})`} />
+      </Svg>
+    </Animated.View>
+  );
+});
+
+const AmbientBackdrop: React.FC<{ visualState: CoreVisualState }> = memo(({ visualState }) => {
+  const breathe = useSharedValue(1);
+
+  useEffect(() => {
+    breathe.value = withRepeat(
+      withSequence(
+        withTiming(1.06, { duration: 4200, easing: Easing.inOut(Easing.sin) }),
+        withTiming(0.98, { duration: 4200, easing: Easing.inOut(Easing.sin) })
+      ),
+      -1,
+      true
+    );
+  }, [breathe]);
+
+  const breatheStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: breathe.value }],
+  }));
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <LinearGradient
+        colors={['#0B0714', '#07050C', '#040208']}
+        locations={[0, 0.52, 1]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
+        style={StyleSheet.absoluteFill}
+      />
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, breatheStyle]}>
+        {AURORA_STATES.map((st) => (
+          <StateAuroraLayer key={st} stateKey={st} active={visualState === st} />
+        ))}
+      </Animated.View>
+    </View>
+  );
+});
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { width } = useWindowDimensions();
   const hydrated = useIsHydrated();
-  const accentId = usePhoneSettingsStore((s) => s.accentTheme);
-  const accent = ACCENT_THEMES[accentId].accent;
+  const linkState = useConnectionStore((s) => s.linkState);
+  const sakuraState = useChatStore((s) => s.sakuraState);
+  const isRecording = useVoiceRecorderStore((s) => s.isRecording);
+
+  const visualState: CoreVisualState =
+    linkState === 'connected' ? (isRecording ? 'listening' : sakuraState) : 'offline';
+
   const isWide = (Platform.OS !== 'web' || hydrated) && width > 540;
 
   if (!isWide) {
     return (
       <View style={styles.mobileFull}>
-        <AmbientBackdrop accent={accent} />
+        <AmbientBackdrop visualState={visualState} />
         {children}
       </View>
     );
@@ -67,7 +142,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       <View style={styles.ambientGlowTop} />
       <View style={styles.ambientGlowBottom} />
       <View style={styles.phoneFrame}>
-        <AmbientBackdrop accent={accent} />
+        <AmbientBackdrop visualState={visualState} />
         {children}
       </View>
     </View>
@@ -92,7 +167,7 @@ const styles = StyleSheet.create({
     width: 520,
     height: 360,
     borderRadius: 260,
-    backgroundColor: 'rgba(255, 106, 227, 0.08)',
+    backgroundColor: 'rgba(255, 100, 164, 0.08)',
   },
   ambientGlowBottom: {
     position: 'absolute',
@@ -100,7 +175,7 @@ const styles = StyleSheet.create({
     width: 480,
     height: 340,
     borderRadius: 240,
-    backgroundColor: 'rgba(62, 0, 116, 0.16)',
+    backgroundColor: 'rgba(110, 26, 158, 0.16)',
   },
   phoneFrame: {
     flex: 1,

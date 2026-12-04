@@ -1,7 +1,10 @@
 /**
- * Mobile-First Tab Layout (4 вкладки + встроенный мини-плеер Яндекс.Музыки).
+ * Mobile-First Tab Layout — Liquid Obsidian Glass парящая капсула с пружинной
+ * неоновой подложкой (Reanimated 4 withSpring), тактилкой Haptics и встроенным MiniPlayer.
  */
 
+import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Tabs, useRouter } from 'expo-router';
 import {
   Disc3,
@@ -12,19 +15,48 @@ import {
 } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
 import { Keyboard, PermissionsAndroid, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MiniPlayer } from '../../components/music/MiniPlayer';
 import { SakuraColors } from '../../constants/colors';
+import { SakuraFonts } from '../../constants/fonts';
 import { useWakeWordRunner } from '../../hooks/useWakeWord';
 import { ACCENT_THEMES, usePhoneSettingsStore } from '../../stores/usePhoneSettingsStore';
 import { setActiveTabRoute } from '../../utils/activeRoute';
 
-const VISIBLE_TABS = new Set(['index', 'chat', 'widgets', 'music', 'settings']);
+const VISIBLE_TAB_NAMES = ['index', 'chat', 'widgets', 'music', 'settings'] as const;
+const VISIBLE_TABS = new Set<string>(VISIBLE_TAB_NAMES);
 
 function CustomTabBar({ state, descriptors, navigation, accent }: any) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const hapticsEnabled = usePhoneSettingsStore((s) => s.hapticsEnabled);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [barWidth, setBarWidth] = useState(0);
+
+  const visibleRoutes = state.routes.filter((r: any) => VISIBLE_TABS.has(r.name));
+  const activeRouteName: string = state.routes[state.index]?.name || 'index';
+  const activeVisibleIdx = Math.max(
+    0,
+    visibleRoutes.findIndex((r: any) => r.name === activeRouteName)
+  );
+  const isVisibleTabFocused = visibleRoutes.some((r: any) => r.name === activeRouteName);
+
+  const pillX = useSharedValue(0);
+  const slotWidth = barWidth > 0 ? (barWidth - 12) / visibleRoutes.length : 0;
+
+  useEffect(() => {
+    setActiveTabRoute(activeRouteName);
+  }, [activeRouteName]);
+
+  useEffect(() => {
+    if (slotWidth <= 0) return;
+    pillX.value = withSpring(activeVisibleIdx * slotWidth, {
+      damping: 20,
+      stiffness: 260,
+      mass: 0.75,
+    });
+  }, [activeVisibleIdx, slotWidth, pillX]);
 
   useEffect(() => {
     const showEv = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -37,23 +69,67 @@ function CustomTabBar({ state, descriptors, navigation, accent }: any) {
     };
   }, []);
 
-  if (keyboardOpen) return null;
+  const sliderStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: pillX.value }],
+    opacity: isVisibleTabFocused && slotWidth > 0 ? 1 : 0,
+  }));
 
-  const activeRouteName = state.routes[state.index]?.name;
-  setActiveTabRoute(activeRouteName || 'index');
+  if (keyboardOpen) return null;
 
   return (
     <View style={[styles.tabDock, { paddingBottom: Math.max(insets.bottom, 8) }]}>
       {activeRouteName !== 'music' && <MiniPlayer />}
-      <View style={styles.pillBar}>
-        {state.routes.map((route: any, index: number) => {
-          if (!VISIBLE_TABS.has(route.name)) return null;
+
+      <View
+        style={styles.pillBar}
+        onLayout={(ev) => setBarWidth(ev.nativeEvent.layout.width)}>
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(27, 19, 43, 0.94)', 'rgba(13, 9, 22, 0.97)', 'rgba(8, 5, 14, 0.99)']}
+          start={{ x: 0.1, y: 0 }}
+          end={{ x: 0.9, y: 1 }}
+          style={StyleSheet.absoluteFill}
+        />
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(255,255,255,0)', 'rgba(255,244,250,0.18)', 'rgba(255,255,255,0)']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={styles.topSpecular}
+        />
+
+        {slotWidth > 0 && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.activeSlider,
+              {
+                width: slotWidth - 6,
+                borderColor: accent + '55',
+              },
+              sliderStyle,
+            ]}>
+            <LinearGradient
+              colors={[accent + '2E', accent + '12', 'rgba(197, 132, 255, 0.08)']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+          </Animated.View>
+        )}
+
+        {visibleRoutes.map((route: any) => {
           const { options } = descriptors[route.key];
           const label = options.title ?? route.name;
-          const isFocused = state.index === index;
+          const isFocused = activeRouteName === route.name;
           const color = isFocused ? accent : SakuraColors.inkDim;
 
           const onPress = () => {
+            if (hapticsEnabled) {
+              try {
+                void Haptics.selectionAsync();
+              } catch {}
+            }
             if (navigation?.emit && navigation?.navigate) {
               const event = navigation.emit({
                 type: 'tabPress',
@@ -77,17 +153,19 @@ function CustomTabBar({ state, descriptors, navigation, accent }: any) {
               accessibilityRole="button"
               accessibilityState={isFocused ? { selected: true } : {}}
               onPress={onPress}
-              style={({ pressed }) => [styles.tabItem, pressed && { opacity: 0.75 }]}>
-              <View
-                style={[
-                  styles.iconPill,
-                  isFocused && { backgroundColor: accent + '20', borderColor: accent + '44' },
-                ]}>
+              style={({ pressed }) => [styles.tabItem, pressed && { opacity: 0.78 }]}>
+              <View style={styles.iconWrap}>
                 {options.tabBarIcon
                   ? options.tabBarIcon({ focused: isFocused, color, size: 21 })
                   : null}
               </View>
-              <Text style={[styles.tabLabel, { color }, isFocused && { fontWeight: '700' }]}>
+              <Text
+                style={[
+                  styles.tabLabel,
+                  { color },
+                  isFocused && styles.tabLabelActive,
+                ]}
+                numberOfLines={1}>
                 {label}
               </Text>
             </Pressable>
@@ -115,7 +193,7 @@ export default function TabLayout() {
   return (
     <Tabs
       tabBar={(props) => <CustomTabBar {...props} accent={accent} />}
-      screenOptions={{ headerShown: false, lazy: true, freezeOnBlur: true }}>
+      screenOptions={{ headerShown: false, lazy: true, freezeOnBlur: false }}>
       <Tabs.Screen
         name="index"
         options={{
@@ -166,37 +244,52 @@ const styles = StyleSheet.create({
     paddingTop: 2,
   },
   pillBar: {
+    position: 'relative',
     flexDirection: 'row',
     marginHorizontal: 10,
     paddingHorizontal: 6,
     paddingVertical: 7,
-    borderRadius: 24,
-    backgroundColor: 'rgba(15, 11, 24, 0.94)',
+    borderRadius: 26,
     borderWidth: 1,
     borderColor: SakuraColors.lineStrong,
-    borderTopColor: SakuraColors.glassHighlight,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.55,
-    shadowRadius: 20,
-    elevation: 14,
+    overflow: 'hidden',
+    elevation: 12,
+  },
+  topSpecular: {
+    position: 'absolute',
+    top: 0,
+    left: 20,
+    right: 20,
+    height: 1,
+  },
+  activeSlider: {
+    position: 'absolute',
+    top: 6,
+    bottom: 6,
+    left: 9,
+    borderRadius: 19,
+    borderWidth: 1,
+    overflow: 'hidden',
   },
   tabItem: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
-    paddingVertical: 2,
+    gap: 2,
+    paddingVertical: 4,
+    zIndex: 2,
   },
-  iconPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'transparent',
+  iconWrap: {
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tabLabel: {
+    fontFamily: SakuraFonts.sansMedium,
     fontSize: 10.5,
-    fontWeight: '600',
+    letterSpacing: 0.1,
+  },
+  tabLabelActive: {
+    fontFamily: SakuraFonts.sansBold,
   },
 });

@@ -1,5 +1,6 @@
 /**
- * Root Layout for Sakura Mobile — неблокирующая загрузка Orbitron + Inter и ErrorBoundary.
+ * Root Layout for Sakura Mobile — GestureHandlerRootView, неблокирующая загрузка Orbitron + Inter,
+ * привязка keepScreenAwake и ErrorBoundary.
  */
 
 import {
@@ -19,10 +20,14 @@ import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { Component, useEffect } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { setKeepScreenAwake } from '../../modules/sakura-wake';
 import { AppShell } from '../components/ui/AppShell';
 import { SakuraColors } from '../constants/colors';
+import { SakuraFonts } from '../constants/fonts';
 import { startWatchBridge, stopWatchBridge } from '../services/watchBridge';
+import { usePhoneSettingsStore } from '../stores/usePhoneSettingsStore';
 
 class AppErrorBoundary extends Component<
   { children: React.ReactNode },
@@ -62,6 +67,8 @@ export default function RootLayout() {
     Inter_700Bold,
   });
 
+  const keepScreenAwake = usePhoneSettingsStore((s) => s.keepScreenAwake);
+
   useEffect(() => {
     console.log('[SakuraMobile] RootLayout mounted');
     void SplashScreen.hideAsync().catch(() => {});
@@ -69,25 +76,37 @@ export default function RootLayout() {
     return () => stopWatchBridge();
   }, []);
 
+  useEffect(() => {
+    if (Platform.OS === 'android') {
+      setKeepScreenAwake(keepScreenAwake);
+    }
+  }, [keepScreenAwake]);
+
   return (
-    <AppErrorBoundary>
-      <ThemeProvider value={DarkTheme}>
-        <StatusBar style="light" />
-        <AppShell>
-          <Stack
-            screenOptions={{
-              headerShown: false,
-              contentStyle: { backgroundColor: SakuraColors.bg },
-            }}>
-            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          </Stack>
-        </AppShell>
-      </ThemeProvider>
-    </AppErrorBoundary>
+    <GestureHandlerRootView style={errStyles.root}>
+      <AppErrorBoundary>
+        <ThemeProvider value={DarkTheme}>
+          <StatusBar style="light" />
+          <AppShell>
+            <Stack
+              screenOptions={{
+                headerShown: false,
+                contentStyle: { backgroundColor: 'transparent' },
+              }}>
+              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+            </Stack>
+          </AppShell>
+        </ThemeProvider>
+      </AppErrorBoundary>
+    </GestureHandlerRootView>
   );
 }
 
 const errStyles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: SakuraColors.bg,
+  },
   box: {
     flex: 1,
     backgroundColor: SakuraColors.bg,
@@ -95,17 +114,19 @@ const errStyles = StyleSheet.create({
     paddingTop: 60,
   },
   title: {
+    fontFamily: SakuraFonts.sansBold,
     color: SakuraColors.error,
     fontSize: 18,
-    fontWeight: '700',
     marginBottom: 12,
   },
   msg: {
+    fontFamily: SakuraFonts.sans,
     color: SakuraColors.ink,
     fontSize: 14,
     marginBottom: 12,
   },
   stack: {
+    fontFamily: SakuraFonts.sans,
     color: SakuraColors.inkDim,
     fontSize: 11,
   },

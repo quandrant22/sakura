@@ -78,6 +78,7 @@ interface SakuraWakeNative {
   isIgnoringBatteryOptimizations(): boolean;
   requestIgnoreBatteryOptimizations(): boolean;
   isBackgroundServiceRunning(): boolean;
+  setKeepScreenAwake(keepAwake: boolean): boolean;
   ttsFeedChunk(audioBase64: string, sampleRate: number, turnId: string | null, speed: number): boolean;
   ttsFinishTurn(turnId: string | null): boolean;
   ttsStop(): boolean;
@@ -241,6 +242,15 @@ export function isBackgroundServiceRunning(): boolean {
   if (!nativeWake || typeof nativeWake.isBackgroundServiceRunning !== 'function') return false;
   try {
     return Boolean(nativeWake.isBackgroundServiceRunning());
+  } catch {
+    return false;
+  }
+}
+
+export function setKeepScreenAwake(keepAwake: boolean): boolean {
+  if (!nativeWake || typeof nativeWake.setKeepScreenAwake !== 'function') return false;
+  try {
+    return Boolean(nativeWake.setKeepScreenAwake(keepAwake));
   } catch {
     return false;
   }

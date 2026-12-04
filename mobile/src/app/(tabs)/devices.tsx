@@ -2,6 +2,7 @@
  * Devices Screen — мультидевайс-сеть Сакуры и телеметрия устройств.
  */
 
+import * as Haptics from 'expo-haptics';
 import {
   Battery,
   BatteryCharging,
@@ -29,6 +30,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Device } from '../../api/types';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { SakuraColors } from '../../constants/colors';
+import { SakuraFonts, TABULAR_NUMS } from '../../constants/fonts';
 import { useDevicesStore } from '../../stores/useDevicesStore';
 
 export default function DevicesScreen() {
@@ -145,7 +147,12 @@ export default function DevicesScreen() {
           </View>
           <Pressable
             style={({ pressed }) => [styles.refreshButton, pressed && { opacity: 0.7 }]}
-            onPress={fetchDevices}>
+            onPress={() => {
+              try {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              } catch {}
+              void fetchDevices();
+            }}>
             <RefreshCw size={18} color={SakuraColors.inkDim} />
           </Pressable>
         </View>
@@ -195,8 +202,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   title: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 20,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
   refreshButton: {
@@ -241,11 +248,12 @@ const styles = StyleSheet.create({
     backgroundColor: SakuraColors.accentSoft,
   },
   deviceName: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 15.5,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
   deviceId: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 11.5,
     color: SakuraColors.inkDim,
   },
@@ -300,9 +308,10 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   statItem: {
+    fontFamily: SakuraFonts.sansMedium,
     color: SakuraColors.inkDim,
     fontSize: 12,
-    fontWeight: '500',
+    ...TABULAR_NUMS,
   },
   empty: {
     paddingVertical: 48,

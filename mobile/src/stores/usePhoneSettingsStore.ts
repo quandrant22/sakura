@@ -20,10 +20,10 @@ export const ACCENT_THEMES: Record<
   AccentThemeId,
   { name: string; accent: string; deep: string; soft: string }
 > = {
-  sakura: { name: 'Сакура', accent: '#FF6AE3', deep: '#3E0074', soft: 'rgba(255,106,227,0.16)' },
-  cyan: { name: 'Неон', accent: '#4FD8FF', deep: '#0E2E5C', soft: 'rgba(79,216,255,0.16)' },
-  violet: { name: 'Ночь', accent: '#A855F7', deep: '#2E1065', soft: 'rgba(168,85,247,0.16)' },
-  crimson: { name: 'Алый', accent: '#FF4D6D', deep: '#590D22', soft: 'rgba(255,77,109,0.16)' },
+  sakura: { name: 'Сакура', accent: '#FF64A4', deep: '#6E1A9E', soft: 'rgba(255,100,164,0.18)' },
+  cyan: { name: 'Кибер', accent: '#72EFFF', deep: '#0E2E5C', soft: 'rgba(114,239,255,0.16)' },
+  violet: { name: 'Мысль', accent: '#C584FF', deep: '#3E0074', soft: 'rgba(197,132,255,0.18)' },
+  crimson: { name: 'Коралл', accent: '#FF5C7A', deep: '#590D22', soft: 'rgba(255,92,122,0.16)' },
 };
 
 export interface PhoneSettings {

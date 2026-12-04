@@ -1,10 +1,12 @@
+import { WebView, type DomWebViewRef } from '@expo/dom-webview';
 import { Asset } from 'expo-asset';
 import { useFocusEffect } from 'expo-router';
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
-import { WebView, type DomWebViewRef } from '@expo/dom-webview';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import type { SakuraState } from '../../api/types';
 import orbHtml from '../../../assets/sakura_orb_reference.html';
+import { SakuraColors } from '../../constants/colors';
 
 export type CoreVisualState = SakuraState | 'offline';
 
@@ -19,14 +21,21 @@ interface VisualUpdate {
   audioLevel: number;
 }
 
+const MAX_RENDER_RECOVERIES = 4;
+
 const SakuraCoreBase: React.FC<SakuraCoreProps> = ({ state, audioLevel = 0, size = 128 }) => {
-  const [isFocused, setIsFocused] = useState(false);
+  const [isFocused, setIsFocused] = useState(true);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [htmlUri, setHtmlUri] = useState<string | null>(null);
   const [assetError, setAssetError] = useState<string | null>(null);
+  const [webViewKey, setWebViewKey] = useState(0);
+
   const webViewRef = useRef<DomWebViewRef>(null);
   const webViewReady = useRef(false);
+  const recoveryCount = useRef(0);
   const latestUpdate = useRef<VisualUpdate>({ state, audioLevel });
+  const latestActive = useRef(true);
+  const orbOpacity = useSharedValue(0);
 
   useFocusEffect(
     useCallback(() => {
@@ -45,43 +54,72 @@ const SakuraCoreBase: React.FC<SakuraCoreProps> = ({ state, audioLevel = 0, size
   useEffect(() => {
     let cancelled = false;
     const asset = Asset.fromModule(orbHtml);
-    void asset.downloadAsync().then(() => {
-      if (!asset.localUri) throw new Error('The embedded Sakura HTML asset has no local URI');
-      if (!cancelled) setHtmlUri(`${asset.localUri}?embed=1`);
-    }).catch((error: unknown) => {
-      console.error('[SakuraCore] Failed to load the embedded orb renderer', error);
-      if (!cancelled) setAssetError(error instanceof Error ? error.message : String(error));
-    });
+    void asset
+      .downloadAsync()
+      .then(() => {
+        if (!asset.localUri) throw new Error('The embedded Sakura HTML asset has no local URI');
+        if (!cancelled) setHtmlUri(`${asset.localUri}?embed=1`);
+      })
+      .catch((error: unknown) => {
+        console.error('[SakuraCore] Failed to load the embedded orb renderer', error);
+        if (!cancelled) setAssetError(error instanceof Error ? error.message : String(error));
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
   const sendVisualUpdate = useCallback((update: VisualUpdate) => {
-    const stateName = update.state === 'offline' ? 'idle' : update.state;
-    const level = Number.isFinite(update.audioLevel)
-      ? Math.max(0, Math.min(1, update.audioLevel))
-      : 0;
+    const level =
+      Number.isFinite(update.audioLevel) && update.audioLevel > 0.001
+        ? Math.max(0, Math.min(1, update.audioLevel))
+        : null;
     webViewRef.current?.injectJavaScript(
-      `window.setSakuraState(${JSON.stringify(stateName)},${level});true;`
+      `window.setSakuraState&&window.setSakuraState(${JSON.stringify(update.state)},${level === null ? 'null' : level.toFixed(3)});true;`
     );
   }, []);
 
-  const handleMessage = useCallback((event: { nativeEvent: { data: string } }) => {
-    if (event.nativeEvent.data !== 'sakura-ready') return;
-    webViewReady.current = true;
-    sendVisualUpdate(latestUpdate.current);
-  }, [sendVisualUpdate]);
+  const sendPaused = useCallback((paused: boolean) => {
+    webViewRef.current?.injectJavaScript(
+      `window.setSakuraPaused&&window.setSakuraPaused(${paused ? 'true' : 'false'});true;`
+    );
+  }, []);
 
   const active = isFocused && appActive;
+  latestActive.current = active;
+
+  const handleMessage = useCallback(
+    (event: { nativeEvent: { data: string } }) => {
+      if (event.nativeEvent.data !== 'sakura-ready') return;
+      webViewReady.current = true;
+      recoveryCount.current = 0;
+      sendVisualUpdate(latestUpdate.current);
+      sendPaused(!latestActive.current);
+      orbOpacity.value = withTiming(1, { duration: 280 });
+    },
+    [orbOpacity, sendPaused, sendVisualUpdate]
+  );
+
+  // Pause/resume rAF smoothly without destroying WebView (eliminates tab-switch lag & flashes)
   useEffect(() => {
-    if (!active) webViewReady.current = false;
-  }, [active]);
+    if (webViewReady.current) {
+      sendPaused(!active);
+      if (active) {
+        sendVisualUpdate(latestUpdate.current);
+      }
+    }
+  }, [active, sendPaused, sendVisualUpdate]);
 
   useEffect(() => {
     latestUpdate.current = { state, audioLevel };
-    if (active && webViewReady.current) sendVisualUpdate({ state, audioLevel });
+    if (active && webViewReady.current) {
+      sendVisualUpdate({ state, audioLevel });
+    }
   }, [active, audioLevel, sendVisualUpdate, state]);
+
+  const animatedOrbStyle = useAnimatedStyle(() => ({
+    opacity: orbOpacity.value,
+  }));
 
   if (assetError) {
     return (
@@ -92,28 +130,35 @@ const SakuraCoreBase: React.FC<SakuraCoreProps> = ({ state, audioLevel = 0, size
   }
 
   return (
-    <View style={[styles.wrap, { width: size, height: size }]}>
-      {active && htmlUri ? (
-        <WebView
-          ref={webViewRef}
-          source={{ uri: htmlUri }}
-          style={styles.webView}
-          containerStyle={styles.webViewContainer}
-          onMessage={handleMessage}
-          onRenderProcessGone={({ nativeEvent }) => {
-            const error = new Error(
-              `Embedded orb renderer process ${nativeEvent.didCrash ? 'crashed' : 'was terminated'}`
-            );
-            console.error('[SakuraCore] Embedded renderer stopped', error);
-            setAssetError(error.message);
-          }}
-          scrollEnabled={false}
-          showsHorizontalScrollIndicator={false}
-          showsVerticalScrollIndicator={false}
-          originWhitelist={['file://*']}
-        />
-      ) : assetError ? (
-        <Text style={styles.errorText}>Не удалось загрузить орб</Text>
+    <View style={[styles.wrap, { width: size, height: size }]} pointerEvents="none">
+      {htmlUri ? (
+        <Animated.View style={[styles.webViewFill, animatedOrbStyle]}>
+          <WebView
+            key={webViewKey}
+            ref={webViewRef}
+            source={{ uri: htmlUri }}
+            style={styles.webView}
+            containerStyle={styles.webViewContainer}
+            onMessage={handleMessage}
+            onRenderProcessGone={({ nativeEvent }) => {
+              console.warn(
+                `[SakuraCore] Embedded renderer ${nativeEvent.didCrash ? 'crashed' : 'terminated'} — recovering`
+              );
+              webViewReady.current = false;
+              orbOpacity.value = 0;
+              if (recoveryCount.current < MAX_RENDER_RECOVERIES) {
+                recoveryCount.current += 1;
+                setWebViewKey((k) => k + 1);
+              } else {
+                setAssetError('Рендер Орба перезапущен слишком много раз');
+              }
+            }}
+            scrollEnabled={false}
+            showsHorizontalScrollIndicator={false}
+            showsVerticalScrollIndicator={false}
+            originWhitelist={['file://*']}
+          />
+        </Animated.View>
       ) : null}
     </View>
   );
@@ -125,27 +170,32 @@ const styles = StyleSheet.create({
   wrap: {
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
-    backgroundColor: '#000000',
+    overflow: 'visible',
+    backgroundColor: 'transparent',
+  },
+  webViewFill: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: 'transparent',
   },
   webViewContainer: {
     width: '100%',
     height: '100%',
-    backgroundColor: '#000000',
+    backgroundColor: 'transparent',
   },
   webView: {
     width: '100%',
     height: '100%',
-    backgroundColor: '#000000',
+    backgroundColor: 'transparent',
   },
   error: {
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#000000',
+    backgroundColor: 'transparent',
   },
   errorText: {
-    color: '#FFF4FA',
-    fontSize: 10,
+    color: SakuraColors.inkDim,
+    fontSize: 11,
     textAlign: 'center',
   },
 });

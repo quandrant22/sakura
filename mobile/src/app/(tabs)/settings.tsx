@@ -46,6 +46,7 @@ import {
 import { normalizeWords } from '../../api/secure/pairing';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { SakuraColors } from '../../constants/colors';
+import { SakuraFonts, TABULAR_NUMS } from '../../constants/fonts';
 import {
   DEFAULT_SERVER_URL,
   DEFAULT_WS_TOKEN,
@@ -925,9 +926,10 @@ const styles = StyleSheet.create({
     borderColor: SakuraColors.line,
   },
   chipText: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 12,
-    fontWeight: '700',
     color: SakuraColors.inkDim,
+    ...TABULAR_NUMS,
   },
   themeRow: {
     flexDirection: 'row',
@@ -951,25 +953,25 @@ const styles = StyleSheet.create({
     borderRadius: 5,
   },
   themeName: {
+    fontFamily: SakuraFonts.sansSemi,
     fontSize: 12.5,
-    fontWeight: '600',
     color: SakuraColors.inkDim,
   },
   ymInfoText: {
+    fontFamily: SakuraFonts.sansSemi,
     fontSize: 12,
     color: SakuraColors.online,
-    fontWeight: '600',
   },
   ymCheckBtn: {
-    backgroundColor: '#FFCC00',
+    backgroundColor: '#FFDB4D',
     borderRadius: 12,
     paddingVertical: 10,
     alignItems: 'center',
   },
   ymCheckText: {
+    fontFamily: SakuraFonts.sansBold,
     color: '#14101c',
     fontSize: 13.5,
-    fontWeight: '800',
   },
   statusBadge: {
     flexDirection: 'row',

@@ -1,8 +1,10 @@
 /**
- * Типографика «Сакура»:
- * - Orbitron — латиница (SAKURA, Noise IK, CPU/RAM) и цифры (таймер, время, статистика).
- * - Inter — русский текст и основной интерфейс (в Orbitron нет кириллицы).
+ * Типографика «Liquid Obsidian & Neural Sakura»:
+ * - Orbitron — бренд SAKURA, латиница HUD, счётчики, таймеры (tabular-nums).
+ * - Inter — кириллица и весь основной интерфейс.
  */
+
+import type { TextStyle } from 'react-native';
 
 export const SakuraFonts = {
   display: 'Orbitron_700Bold',
@@ -15,3 +17,7 @@ export const SakuraFonts = {
   sansSemi: 'Inter_600SemiBold',
   sansBold: 'Inter_700Bold',
 } as const;
+
+export const TABULAR_NUMS: TextStyle = {
+  fontVariant: ['tabular-nums'],
+};

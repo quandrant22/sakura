@@ -6,6 +6,7 @@
 
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -42,8 +43,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FullPlayerModal } from '../../components/music/FullPlayerModal';
+import { LiveEqualizer } from '../../components/music/LiveEqualizer';
 import { SakuraColors } from '../../constants/colors';
-import { SakuraFonts } from '../../constants/fonts';
+import { SakuraFonts, TABULAR_NUMS } from '../../constants/fonts';
 import {
   WaveDiversity,
   WaveMood,
@@ -96,8 +98,11 @@ function BottomProgressLineBase({
 
   return (
     <View style={styles.progressBg}>
-      <View
-        style={[styles.progressFill, { width: `${progressPct}%`, backgroundColor: accent }]}
+      <LinearGradient
+        colors={[accent, SakuraColors.purple, SakuraColors.cyan]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 0 }}
+        style={[styles.progressFill, { width: `${progressPct}%` }]}
       />
     </View>
   );
@@ -114,7 +119,7 @@ function BottomTimeLabelBase({
   const positionMs = useMusicProgressStore((s) => s.positionMs);
   const durationMs = useMusicProgressStore((s) => s.durationMs) || fallbackDurationMs;
   return (
-    <Text style={styles.playerArtist} numberOfLines={1}>
+    <Text style={[styles.playerArtist, TABULAR_NUMS]} numberOfLines={1}>
       {artist} · {fmtTime(positionMs)} / {fmtTime(durationMs)}
     </Text>
   );
@@ -125,6 +130,7 @@ interface TrackRowProps {
   item: YandexTrack;
   index: number;
   isCurrent: boolean;
+  isPlaying: boolean;
   isCached: boolean;
   isCaching: boolean;
   isLiked: boolean;
@@ -138,6 +144,7 @@ function TrackRowBase({
   item,
   index,
   isCurrent,
+  isPlaying,
   isCached,
   isCaching,
   isLiked,
@@ -154,19 +161,26 @@ function TrackRowBase({
         pressed && { opacity: 0.8 },
       ]}
       onPress={() => onPress(index)}>
-      {item.coverUrl ? (
-        <Image
-          source={{ uri: item.coverUrl }}
-          style={styles.trackCover}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-          recyclingKey={item.id}
-        />
-      ) : (
-        <View style={[styles.trackCover, styles.coverStub]}>
-          <Disc3 size={18} color={SakuraColors.inkDim} />
-        </View>
-      )}
+      <View style={styles.trackCoverWrap}>
+        {item.coverUrl ? (
+          <Image
+            source={{ uri: item.coverUrl }}
+            style={styles.trackCover}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            recyclingKey={item.id}
+          />
+        ) : (
+          <View style={[styles.trackCover, styles.coverStub]}>
+            <Disc3 size={18} color={SakuraColors.inkDim} />
+          </View>
+        )}
+        {isCurrent && (
+          <View style={styles.trackEqOverlay}>
+            <LiveEqualizer active={isPlaying} color={accent} height={14} />
+          </View>
+        )}
+      </View>
 
       <View style={styles.trackMeta}>
         <Text style={[styles.trackTitle, isCurrent && { color: accent }]} numberOfLines={1}>
@@ -178,7 +192,7 @@ function TrackRowBase({
         </Text>
       </View>
 
-      <Text style={styles.trackDur}>{fmtTime(item.durationMs)}</Text>
+      <Text style={[styles.trackDur, TABULAR_NUMS]}>{fmtTime(item.durationMs)}</Text>
 
       <Pressable
         hitSlop={8}
@@ -424,6 +438,7 @@ export default function MusicScreen() {
         item={item}
         index={index}
         isCurrent={currentTrackId === item.id}
+        isPlaying={currentTrackId === item.id && isPlaying}
         isCached={Boolean(cachedMap[item.id])}
         isCaching={Boolean(cachingIds[item.id])}
         isLiked={Boolean(likedIds[item.id] ?? item.liked)}
@@ -435,6 +450,7 @@ export default function MusicScreen() {
     ),
     [
       currentTrackId,
+      isPlaying,
       cachedMap,
       cachingIds,
       likedIds,
@@ -1016,18 +1032,24 @@ export default function MusicScreen() {
                 </Pressable>
 
                 <Pressable
-                  style={[styles.playMiniBtn, { backgroundColor: accent }]}
+                  style={[styles.playMiniBtn, { borderColor: accent + '88', overflow: 'hidden' }]}
                   onPress={(e) => {
                     e.stopPropagation();
                     haptic();
                     void togglePlayPause();
                   }}>
+                  <LinearGradient
+                    colors={[accent, SakuraColors.accentDeep]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={StyleSheet.absoluteFill}
+                  />
                   {isLoading ? (
-                    <ActivityIndicator size="small" color="#fff" />
+                    <ActivityIndicator size="small" color="#FFF4FA" />
                   ) : isPlaying ? (
-                    <Pause size={17} color="#fff" fill="#fff" />
+                    <Pause size={17} color="#FFF4FA" fill="#FFF4FA" />
                   ) : (
-                    <Play size={17} color="#fff" fill="#fff" />
+                    <Play size={17} color="#FFF4FA" fill="#FFF4FA" />
                   )}
                 </Pressable>
 
@@ -1371,11 +1393,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: SakuraColors.line,
   },
+  trackCoverWrap: {
+    position: 'relative',
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
   trackCover: {
     width: 44,
     height: 44,
     borderRadius: 10,
     backgroundColor: SakuraColors.panel2,
+  },
+  trackEqOverlay: {
+    position: 'absolute',
+    inset: 0,
+    backgroundColor: 'rgba(7, 5, 12, 0.56)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   coverStub: {
     alignItems: 'center',
@@ -1386,11 +1422,12 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   trackTitle: {
+    fontFamily: SakuraFonts.sansBold,
     fontSize: 13.5,
-    fontWeight: '700',
     color: SakuraColors.ink,
   },
   trackArtist: {
+    fontFamily: SakuraFonts.sans,
     fontSize: 11.5,
     color: SakuraColors.inkDim,
   },

@@ -431,6 +431,7 @@
       .pc-wing { display: none; }
     }
 
+    html:has(body.mode-embed),
     body.mode-embed {
       position: fixed;
       inset: 0;
@@ -439,7 +440,7 @@
       height: 100dvh;
       min-height: 0;
       overflow: hidden;
-      background: #000000;
+      background: transparent !important;
     }
 
     body.mode-embed .header-badge,
@@ -457,17 +458,22 @@
       width: 100vw;
       height: 100vh;
       height: 100dvh;
+      background: transparent !important;
     }
 
     body.mode-embed .device-frame {
       width: 100%;
       height: 100%;
       border-radius: 0;
-      background: #000000;
+      background: transparent !important;
       box-shadow: none;
       transform: none;
       cursor: default;
       pointer-events: none;
+    }
+
+    body.mode-embed canvas.orb-view {
+      background: transparent !important;
     }
   </style>
 </head>
@@ -603,7 +609,10 @@
     const MANUAL_FRAME_MODE = query.get('manual') === '1';
     const CAPTURE_LOOP_MODE = query.get('capture') === '1';
     const QUERY_LOOP_SEC = Number.parseFloat(query.get('loopSec') || '');
-    if (EMBED_MODE) document.body.classList.add('mode-embed', 'mode-full');
+    if (EMBED_MODE) {
+      document.documentElement.style.background = 'transparent';
+      document.body.classList.add('mode-embed', 'mode-full');
+    }
 
     // =========================================================
     // 1. ЧАСЫ И ЖИВАЯ ТЕЛЕМЕТРИЯ
@@ -631,70 +640,140 @@
     }
 
     // =========================================================
-    // 2. СОСТОЯНИЯ (БЕЗ БЕШЕНОГО ВРАЩЕНИЯ!)
+    // 2. СОСТОЯНИЯ (1-в-1 с Desktop Sakura v1.0.0 Liquid Obsidian & Neural Sakura)
     // =========================================================
     const STATES = {
       idle: {
         label: 'Рядом, братик',
         code: '// IDLE',
         engine: 'STANDBY',
-        dot: '#ff85b8',
-        rotSpeed: 0.12,     // спокойное благородное вращение
+        dot: '#ff64a4',
+        targetFps: 30,
+        rotSpeed: 0.12,
         driftSpeed: 0.16,
         pulseSpeed: 1.2,
-        synapseBoost: 0.42,
+        synapseBoost: 0.44,
         waveAmp: 0.025,
         audioSim: 0.06,
         petalSpeed: 0.15,
-        aod: 0.0
+        aod: 0.0,
+        bloom: 0.46,
+        coreInner: [255, 184, 224],
+        coreMid:   [255, 100, 164],
+        coreOuter: [197, 132, 255],
+        synMain:   [255, 133, 184],
+        synAlt:    [114, 239, 255],
+        nodeMain:  [255, 206, 234],
+        nodeAlt:   [164, 245, 255],
+        ringA:     [255, 162, 214],
+        ringB:     [114, 239, 255]
       },
       listening: {
         label: 'Слушаю тебя…',
         code: '// RX VOICE',
         engine: 'LISTENING',
-        dot: '#72efff',
-        rotSpeed: 0.16,     // почти та же скорость, никакого вертолёта!
+        dot: '#ff5cb8',
+        targetFps: 60,
+        rotSpeed: 0.16,
         driftSpeed: 0.22,
         pulseSpeed: 2.0,
-        synapseBoost: 0.78,
-        waveAmp: 0.05,
-        audioSim: 0.56,
-        petalSpeed: 0.18,
-        aod: 0.0
+        synapseBoost: 0.80,
+        waveAmp: 0.052,
+        audioSim: 0.44,
+        petalSpeed: 0.19,
+        aod: 0.0,
+        bloom: 0.54,
+        coreInner: [255, 170, 235],
+        coreMid:   [255, 76, 175],
+        coreOuter: [114, 239, 255],
+        synMain:   [255, 110, 208],
+        synAlt:    [114, 239, 255],
+        nodeMain:  [255, 212, 244],
+        nodeAlt:   [152, 246, 255],
+        ringA:     [255, 120, 212],
+        ringB:     [114, 239, 255]
       },
       thinking: {
         label: 'Плету ответ…',
         code: '// GEMINI',
         engine: 'THINKING',
-        dot: '#c584ff',
-        rotSpeed: 0.18,     // спокойная собранность, работают нейро-волны!
+        dot: '#72efff',
+        targetFps: 60,
+        rotSpeed: 0.18,
         driftSpeed: 0.26,
-        pulseSpeed: 2.8,    // быстрые импульсы по синапсам вместо кручения
-        synapseBoost: 0.95,
-        waveAmp: 0.045,
+        pulseSpeed: 2.8,
+        synapseBoost: 0.96,
+        waveAmp: 0.048,
         audioSim: 0.18,
-        petalSpeed: 0.20,
-        aod: 0.0
+        petalSpeed: 0.21,
+        aod: 0.0,
+        bloom: 0.54,
+        coreInner: [218, 242, 255],
+        coreMid:   [114, 239, 255],
+        coreOuter: [197, 132, 255],
+        synMain:   [197, 132, 255],
+        synAlt:    [114, 239, 255],
+        nodeMain:  [215, 180, 255],
+        nodeAlt:   [172, 248, 255],
+        ringA:     [197, 132, 255],
+        ringB:     [114, 239, 255]
       },
       speaking: {
         label: 'Говорю с тобой ✦',
         code: '// TX VOICE',
         engine: 'SPEAKING',
-        dot: '#ffd4ea',
+        dot: '#ff85b8',
+        targetFps: 60,
         rotSpeed: 0.17,
         driftSpeed: 0.24,
-        pulseSpeed: 2.4,
-        synapseBoost: 0.85,
-        waveAmp: 0.07,
-        audioSim: 0.78,
-        petalSpeed: 0.20,
-        aod: 0.0
+        pulseSpeed: 2.45,
+        synapseBoost: 0.88,
+        waveAmp: 0.072,
+        audioSim: 0.68,
+        petalSpeed: 0.21,
+        aod: 0.0,
+        bloom: 0.58,
+        coreInner: [255, 230, 246],
+        coreMid:   [255, 133, 184],
+        coreOuter: [197, 132, 255],
+        synMain:   [255, 148, 206],
+        synAlt:    [206, 152, 255],
+        nodeMain:  [255, 236, 248],
+        nodeAlt:   [224, 188, 255],
+        ringA:     [255, 166, 214],
+        ringB:     [197, 132, 255]
+      },
+      offline: {
+        label: 'Нет связи',
+        code: '// OFFLINE',
+        engine: 'OFFLINE',
+        dot: '#7a6e88',
+        targetFps: 12,
+        rotSpeed: 0.05,
+        driftSpeed: 0.06,
+        pulseSpeed: 0.55,
+        synapseBoost: 0.18,
+        waveAmp: 0.008,
+        audioSim: 0.0,
+        petalSpeed: 0.05,
+        aod: 0.62,
+        bloom: 0.18,
+        coreInner: [165, 152, 184],
+        coreMid:   [122, 110, 136],
+        coreOuter: [72, 62, 88],
+        synMain:   [130, 118, 146],
+        synAlt:    [98, 88, 116],
+        nodeMain:  [175, 164, 192],
+        nodeAlt:   [126, 116, 144],
+        ringA:     [134, 122, 150],
+        ringB:     [96, 86, 112]
       },
       alert: {
         label: 'Пульс за 110! ♥',
         code: '// ALERT',
         engine: 'PRIORITY',
         dot: '#ff5c7a',
+        targetFps: 60,
         rotSpeed: 0.18,
         driftSpeed: 0.25,
         pulseSpeed: 3.4,
@@ -702,13 +781,24 @@
         waveAmp: 0.08,
         audioSim: 0.40,
         petalSpeed: 0.22,
-        aod: 0.0
+        aod: 0.0,
+        bloom: 0.52,
+        coreInner: [255, 188, 178],
+        coreMid:   [255, 92, 122],
+        coreOuter: [255, 150, 96],
+        synMain:   [255, 118, 136],
+        synAlt:    [255, 165, 120],
+        nodeMain:  [255, 198, 180],
+        nodeAlt:   [255, 146, 156],
+        ringA:     [255, 120, 140],
+        ringB:     [255, 175, 125]
       },
       aod: {
         label: 'Спящий контур',
         code: '// AoD',
         engine: 'SLEEP',
         dot: '#7a4962',
+        targetFps: 1,
         rotSpeed: 0.04,
         driftSpeed: 0.05,
         pulseSpeed: 0.5,
@@ -716,13 +806,44 @@
         waveAmp: 0.0,
         audioSim: 0.0,
         petalSpeed: 0.04,
-        aod: 1.0
+        aod: 1.0,
+        bloom: 0.14,
+        coreInner: [165, 110, 140],
+        coreMid:   [122, 73, 98],
+        coreOuter: [70, 42, 58],
+        synMain:   [130, 82, 108],
+        synAlt:    [95, 72, 100],
+        nodeMain:  [175, 125, 152],
+        nodeAlt:   [120, 98, 126],
+        ringA:     [130, 82, 108],
+        ringB:     [96, 76, 104]
       }
     };
 
     let currentState = 'idle';
     let externalAudioLevel = null;
-    const live = { ...STATES.idle, audio: 0 };
+    let isPaused = false;
+    let rafId = null;
+    const cloneRgb = (c) => [c[0], c[1], c[2]];
+    const live = {
+      ...STATES.idle,
+      audio: 0,
+      coreInner: cloneRgb(STATES.idle.coreInner),
+      coreMid:   cloneRgb(STATES.idle.coreMid),
+      coreOuter: cloneRgb(STATES.idle.coreOuter),
+      synMain:   cloneRgb(STATES.idle.synMain),
+      synAlt:    cloneRgb(STATES.idle.synAlt),
+      nodeMain:  cloneRgb(STATES.idle.nodeMain),
+      nodeAlt:   cloneRgb(STATES.idle.nodeAlt),
+      ringA:     cloneRgb(STATES.idle.ringA),
+      ringB:     cloneRgb(STATES.idle.ringB)
+    };
+    const lerpRgb = (cur, tgt, k) => {
+      cur[0] += (tgt[0] - cur[0]) * k;
+      cur[1] += (tgt[1] - cur[1]) * k;
+      cur[2] += (tgt[2] - cur[2]) * k;
+    };
+    const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a.toFixed(3)})`;
 
     // =========================================================
     // 3. 3D-МАТЕМАТИКА И HDR BLOOM
@@ -789,7 +910,7 @@
       return (randomSeed - 1) / 2147483646;
     }
 
-    const SWARM_COUNT = 180;
+    const SWARM_COUNT = EMBED_MODE ? 156 : 180;
     const swarmNodes = [];
     for (let i = 0; i < SWARM_COUNT; i++) {
       const phi = Math.acos(1 - (2 * (i + 0.5)) / SWARM_COUNT);
@@ -920,32 +1041,49 @@
     }
     document.getElementById('btn-mic').addEventListener('click', toggleMic);
 
-    const stateOrder = ['idle', 'listening', 'thinking', 'speaking', 'alert', 'aod'];
+    const stateOrder = ['idle', 'listening', 'thinking', 'speaking', 'offline', 'alert', 'aod'];
 
     function setState(name, audioLevel = null) {
-      if (name === 'offline') name = 'idle';
       if (!STATES[name]) return;
       currentState = name;
-      externalAudioLevel = Number.isFinite(audioLevel)
+      // Treat <= 0.001 or null as organic fallback so real voice RMS boosts smoothly without freezing idle/sim
+      externalAudioLevel = Number.isFinite(audioLevel) && audioLevel > 0.001
         ? Math.max(0, Math.min(1, audioLevel))
         : null;
       stateOrder.forEach(state => document.body.classList.remove(`state-${state}`));
       document.body.classList.add(`state-${name}`);
 
-      document.querySelectorAll('.ctrl-btn[data-state]').forEach(b => {
-        b.classList.toggle('active', b.dataset.state === name);
-      });
-
-      const cfg = STATES[name];
-      document.getElementById('status-text').textContent = cfg.label;
-      document.getElementById('status-code').textContent = cfg.code;
-      document.getElementById('pc-engine').textContent = cfg.engine;
-
-      const dot = document.getElementById('status-dot');
-      dot.style.background = cfg.dot;
-      dot.style.boxShadow = `0 0 10px ${cfg.dot}`;
+      if (!EMBED_MODE) {
+        document.querySelectorAll('.ctrl-btn[data-state]').forEach(b => {
+          b.classList.toggle('active', b.dataset.state === name);
+        });
+        const cfg = STATES[name];
+        document.getElementById('status-text').textContent = cfg.label;
+        document.getElementById('status-code').textContent = cfg.code;
+        document.getElementById('pc-engine').textContent = cfg.engine;
+        const dot = document.getElementById('status-dot');
+        dot.style.background = cfg.dot;
+        dot.style.boxShadow = `0 0 10px ${cfg.dot}`;
+      }
     }
     window.setSakuraState = setState;
+
+    function setPaused(paused) {
+      const next = Boolean(paused);
+      if (isPaused === next) return;
+      isPaused = next;
+      if (isPaused) {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (!MANUAL_FRAME_MODE && rafId === null) {
+        lastTime = performance.now();
+        lastPaintTime = 0;
+        rafId = requestAnimationFrame(render);
+      }
+    }
+    window.setSakuraPaused = setPaused;
 
     document.querySelectorAll('.ctrl-btn[data-state]').forEach(btn => {
       btn.addEventListener('click', () => setState(btn.dataset.state));
@@ -985,6 +1123,7 @@
     // =========================================================
     const lerp = (a, b, k) => a + (b - a) * k;
     let lastTime = performance.now();
+    let lastPaintTime = 0;
 
     // Накопленные углы — гарантируют идеально плавную смену режимов без бешеного кручения
     let orbRotY = 0;
@@ -1013,11 +1152,22 @@
       live.waveAmp      = lerp(live.waveAmp,      target.waveAmp, k);
       live.petalSpeed   = lerp(live.petalSpeed,   target.petalSpeed, k);
       live.aod          = lerp(live.aod,          target.aod, k);
+      live.bloom        = lerp(live.bloom,        target.bloom, k);
+
+      lerpRgb(live.coreInner, target.coreInner, k);
+      lerpRgb(live.coreMid,   target.coreMid,   k);
+      lerpRgb(live.coreOuter, target.coreOuter, k);
+      lerpRgb(live.synMain,   target.synMain,   k);
+      lerpRgb(live.synAlt,    target.synAlt,    k);
+      lerpRgb(live.nodeMain,  target.nodeMain,  k);
+      lerpRgb(live.nodeAlt,   target.nodeAlt,   k);
+      lerpRgb(live.ringA,     target.ringA,     k);
+      lerpRgb(live.ringB,     target.ringB,     k);
 
       // Голосовая волна
       let rawAudio = 0;
       if (externalAudioLevel !== null) {
-        rawAudio = externalAudioLevel;
+        rawAudio = Math.min(1, externalAudioLevel * 1.15);
       } else if (micEnabled && analyser) {
         analyser.getByteFrequencyData(micData);
         let sum = 0;
@@ -1030,7 +1180,7 @@
         const wave = 0.5 + 0.5 * (Math.sin(audioPhaseA) * 0.45 + Math.sin(audioPhaseB) * 0.35 + Math.cos(audioPhaseC) * 0.2);
         rawAudio = wave * target.audioSim;
       }
-      live.audio = lerp(live.audio, rawAudio, 1 - Math.exp(-dt * 12));
+      live.audio = lerp(live.audio, rawAudio, 1 - Math.exp(-dt * 14));
 
       // Плавное накопление фаз (без скачков и без «рулетки»)
       if (CAPTURE_LOOP_MODE) {
@@ -1051,55 +1201,54 @@
         nodePhase += dt * 0.55;
       }
 
-      // Чистый AMOLED чёрный фон
+      // Прозрачный фон в embed-режиме (бесшовно парит над авророй AppShell) / AMOLED чёрный в standalone
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      if (EMBED_MODE) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      } else {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const cx = viewW * 0.5;
       const cy = viewH * 0.5;
       const minDim = Math.min(viewW, viewH);
-      const baseR = minDim * (0.215 + Math.sin(pulsePhase) * 0.007 + live.audio * 0.026);
-      const aodFade = 1 - live.aod * 0.86;
+      const baseR = minDim * (0.23 + Math.sin(pulsePhase) * 0.008 + live.audio * 0.032);
+      const aodFade = 1 - live.aod * 0.72;
 
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
 
-      // Мягкое сердце внутри сферы (без выжженного белого пятна в центре)
-      const coreG = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseR * 1.12);
-      if (currentState === 'alert') {
-        coreG.addColorStop(0.0, `rgba(255, 175, 165, ${(0.24 + live.audio * 0.18) * aodFade})`);
-        coreG.addColorStop(0.34, `rgba(255, 78, 120, ${(0.18 + live.audio * 0.14) * aodFade})`);
-        coreG.addColorStop(0.72, `rgba(255, 150, 90, ${0.06 * aodFade})`);
-      } else {
-        coreG.addColorStop(0.0, `rgba(255, 178, 220, ${(0.22 + live.audio * 0.16) * aodFade})`);
-        coreG.addColorStop(0.32, `rgba(255, 96, 170, ${(0.16 + live.audio * 0.14) * aodFade})`);
-        coreG.addColorStop(0.70, `rgba(114, 235, 255, ${0.07 * aodFade})`);
-      }
+      // Мягкое сердце внутри сферы (цвета Liquid Obsidian & Neural Sakura)
+      const coreG = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseR * 1.18);
+      coreG.addColorStop(0.0, rgba(live.coreInner, (0.26 + live.audio * 0.20) * aodFade));
+      coreG.addColorStop(0.34, rgba(live.coreMid,   (0.18 + live.audio * 0.16) * aodFade));
+      coreG.addColorStop(0.72, rgba(live.coreOuter, 0.08 * aodFade));
       coreG.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = coreG;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseR * 1.12, 0, Math.PI * 2);
+      ctx.arc(cx, cy, baseR * 1.18, 0, Math.PI * 2);
       ctx.fill();
 
-      // Проецируем ВСЕ 180 узлов 3D-сферы (сохраняем и 3D-координаты для точной сетки по всему орбу!)
-      const proj = [];
+      // Проецируем узлы 3D-сферы
+      const proj = new Array(SWARM_COUNT);
       for (let i = 0; i < SWARM_COUNT; i++) {
         const n = swarmNodes[i];
-        const wave = Math.sin(n.phi * 4.0 - pulsePhase + n.phase) * (live.waveAmp + live.audio * 0.11);
+        const wave = Math.sin(n.phi * 4.0 - pulsePhase + n.phase) * (live.waveAmp + live.audio * 0.12);
         const r = baseR * (n.shell + wave);
         const rotationDirection = n.shell > 0.85 ? 1 : -1;
         const th = n.theta + driftPhase * (CAPTURE_LOOP_MODE ? rotationDirection : rotationDirection * (n.shell > 0.85 ? 0.6 : 0.45));
         const ph = n.phi + Math.sin(nodePhase + n.phase) * 0.05;
 
-        const x0 = r * Math.sin(ph) * Math.cos(th);
+        const sinPh = Math.sin(ph);
+        const x0 = r * sinPh * Math.cos(th);
         const y0 = r * Math.cos(ph);
-        const z0 = r * Math.sin(ph) * Math.sin(th);
+        const z0 = r * sinPh * Math.sin(th);
 
         const p = rot3D(x0, y0, z0, orbRotX, orbRotY, 0);
         const s = 420 / (420 - p.z);
-        proj.push({
+        proj[i] = {
           x: cx + p.x * s,
           y: cy + p.y * s,
           rx: p.x, ry: p.y, rz: p.z,
@@ -1107,14 +1256,19 @@
           cyan: n.cyan,
           size: n.size,
           phase: n.phase
-        });
+        };
       }
 
-      // СОЕДИНЕНИЯ НА ВЕСЬ ОРБ (3D-дистанция между ВСЕМИ 180 узлами!)
-      const linkDist3D = baseR * 0.44;
+      // Оптимизированные 3D-синапсы (батчинг по 4 корзинам прозрачности -> ~4 stroke() вместо ~400!)
+      const linkDist3D = baseR * 0.43;
       const linkDistSq = linkDist3D * linkDist3D;
-      ctx.lineWidth = 0.8;
+      const invLinkDist = 1 / linkDist3D;
+      const inv2BaseR = 1 / (2 * baseR);
+      const synAlphaScale = (0.20 + live.synapseBoost * 0.46) * aodFade;
+      ctx.lineWidth = 0.85;
 
+      const mainPaths = [[], [], []];
+      const altPaths  = [[], [], []];
       for (let i = 0; i < SWARM_COUNT; i++) {
         const a = proj[i];
         for (let j = i + 1; j < SWARM_COUNT; j++) {
@@ -1123,60 +1277,63 @@
           const dy = a.ry - b.ry;
           const dz = a.rz - b.rz;
           const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= linkDistSq) continue;
 
-          if (d2 < linkDistSq) {
-            const strength = 1 - Math.sqrt(d2) / linkDist3D;
-            const avgZ = (a.rz + b.rz) * 0.5;
-            const depth = Math.max(0.18, (avgZ + baseR) / (2 * baseR));
+          const strength = 1 - Math.sqrt(d2) * invLinkDist;
+          const depth = Math.max(0.18, ((a.rz + b.rz) * 0.5 + baseR) * inv2BaseR);
+          const neuralWave = 0.5 + 0.5 * Math.sin(((a.ry + b.ry) / baseR) * 3.2 - pulsePhase * 2);
+          const waveBoost = currentState === 'idle' || currentState === 'offline' ? 0.85 : (0.55 + neuralWave * 0.75);
+          const alpha = strength * synAlphaScale * depth * waveBoost;
+          if (alpha <= 0.03) continue;
 
-            // Бегущая волна импульса по синапсам (особенно в "Думает" и "Говорит")
-            const neuralWave = 0.5 + 0.5 * Math.sin(((a.ry + b.ry) / baseR) * 3.2 - pulsePhase * 2);
-            const waveBoost = currentState === 'idle' ? 0.85 : (0.55 + neuralWave * 0.75);
+          const bucket = alpha < 0.16 ? 0 : (alpha < 0.34 ? 1 : 2);
+          const useAlt = (a.cyan && b.cyan) || (currentState === 'thinking' && neuralWave > 0.65);
+          const targetArr = useAlt ? altPaths[bucket] : mainPaths[bucket];
+          targetArr.push(a.x, a.y, b.x, b.y);
+        }
+      }
 
-            const alpha = strength * (0.20 + live.synapseBoost * 0.46) * depth * waveBoost * aodFade;
-            if (alpha > 0.025) {
-              if (currentState === 'alert') {
-                ctx.strokeStyle = `rgba(255, 130, 120, ${alpha})`;
-              } else if (currentState === 'thinking' && neuralWave > 0.72) {
-                ctx.strokeStyle = `rgba(170, 235, 255, ${alpha * 1.15})`;
-              } else {
-                const isCyan = (a.cyan && b.cyan) || currentState === 'listening';
-                ctx.strokeStyle = isCyan
-                  ? `rgba(122, 240, 255, ${alpha})`
-                  : `rgba(255, 145, 205, ${alpha})`;
-              }
-              ctx.beginPath();
-              ctx.moveTo(a.x, a.y);
-              ctx.lineTo(b.x, b.y);
-              ctx.stroke();
-            }
+      const bucketAlphas = [0.11, 0.25, 0.46];
+      for (let b = 0; b < 3; b++) {
+        const mp = mainPaths[b];
+        if (mp.length) {
+          ctx.strokeStyle = rgba(live.synMain, bucketAlphas[b] * aodFade);
+          ctx.beginPath();
+          for (let k = 0; k < mp.length; k += 4) {
+            ctx.moveTo(mp[k], mp[k + 1]);
+            ctx.lineTo(mp[k + 2], mp[k + 3]);
           }
+          ctx.stroke();
+        }
+        const ap = altPaths[b];
+        if (ap.length) {
+          ctx.strokeStyle = rgba(live.synAlt, bucketAlphas[b] * aodFade);
+          ctx.beginPath();
+          for (let k = 0; k < ap.length; k += 4) {
+            ctx.moveTo(ap[k], ap[k + 1]);
+            ctx.lineTo(ap[k + 2], ap[k + 3]);
+          }
+          ctx.stroke();
         }
       }
 
       // Светящиеся узлы-частицы
-      for (const p of proj) {
+      for (let i = 0; i < SWARM_COUNT; i++) {
+        const p = proj[i];
         const depth = Math.max(0.18, (p.rz + baseR * 1.1) / (2.2 * baseR));
         const twinkle = 0.72 + 0.28 * Math.sin(pulsePhase * 2 + p.phase);
-        const rad = p.size * p.s * (minDim / 380) * (0.8 + live.audio * 0.4);
-        const alpha = depth * twinkle * (live.aod > 0.5 ? 0.28 : 0.92);
+        const rad = p.size * p.s * (minDim / 370) * (0.82 + live.audio * 0.45);
+        const alpha = depth * twinkle * (live.aod > 0.5 ? 0.36 : 0.92);
 
-        if (currentState === 'alert') {
-          ctx.fillStyle = `rgba(255, 180, 150, ${alpha})`;
-        } else {
-          const isCyan = p.cyan || currentState === 'listening';
-          ctx.fillStyle = isCyan
-            ? `rgba(172, 246, 255, ${alpha})`
-            : `rgba(255, 198, 230, ${alpha})`;
-        }
+        ctx.fillStyle = rgba(p.cyan ? live.nodeAlt : live.nodeMain, alpha);
         ctx.beginPath();
         ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
         ctx.fill();
       }
 
       // Две тонкие плавные 3D-орбиты вокруг сферы
-      ctx.lineWidth = 0.9;
-      ctx.strokeStyle = `rgba(255, 178, 220, ${0.32 * (1 - live.aod * 0.35)})`;
+      ctx.lineWidth = 0.95;
+      ctx.strokeStyle = rgba(live.ringA, 0.34 * aodFade);
       ctx.beginPath();
       for (let i = 0; i <= 72; i++) {
         const ang = (i / 72) * Math.PI * 2;
@@ -1187,7 +1344,7 @@
       }
       ctx.stroke();
 
-      ctx.strokeStyle = `rgba(120, 238, 255, ${0.24 * (1 - live.aod * 0.5)})`;
+      ctx.strokeStyle = rgba(live.ringB, 0.26 * aodFade);
       ctx.beginPath();
       for (let i = 0; i <= 72; i++) {
         const ang = (i / 72) * Math.PI * 2;
@@ -1235,8 +1392,8 @@
         drawSakuraPetal(ctx, p, minDim);
       }
 
-      // Настоящий HDR Bloom (умеренный, чтобы синапсы и орбиты в центре не выжигались)
-      bloom.apply(canvas, ctx, 0.46 * (1 - live.aod * 0.72));
+      // Умеренный HDR Bloom (адаптивная интенсивность по состоянию)
+      bloom.apply(canvas, ctx, live.bloom * aodFade);
     }
 
     function advanceFrame(dt) {
@@ -1248,11 +1405,24 @@
     window.advanceFrame = advanceFrame;
 
     function render(now) {
-      const dt = Math.max(0, Math.min((now - lastTime) / 1000, 0.05));
+      if (isPaused) {
+        rafId = null;
+        return;
+      }
+      if (EMBED_MODE) {
+        const targetFps = (STATES[currentState] && STATES[currentState].targetFps) || 30;
+        const minInterval = 1000 / targetFps;
+        if (lastPaintTime > 0 && now - lastPaintTime < minInterval - 1.5) {
+          rafId = requestAnimationFrame(render);
+          return;
+        }
+        lastPaintTime = now;
+      }
+      const dt = Math.max(0, Math.min((now - lastTime) / 1000, 0.08));
       lastTime = now;
       advanceFrame(dt);
 
-      if (!MANUAL_FRAME_MODE) requestAnimationFrame(render);
+      if (!MANUAL_FRAME_MODE) rafId = requestAnimationFrame(render);
     }
 
     function notifyEmbedReady(attempt = 0) {
@@ -1264,7 +1434,7 @@
     }
 
     if (EMBED_MODE) notifyEmbedReady();
-    if (!MANUAL_FRAME_MODE) requestAnimationFrame(render);
+    if (!MANUAL_FRAME_MODE) rafId = requestAnimationFrame(render);
   </script>
 </body>
 </html>
