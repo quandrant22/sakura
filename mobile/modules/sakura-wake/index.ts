@@ -38,6 +38,30 @@ export interface TtsAudioLevelEvent {
   level: number;
 }
 
+export interface NativeVpsMessageEvent {
+  json: string;
+}
+
+export interface NativeConnectionStateEvent {
+  state: 'disconnected' | 'connecting' | 'connected' | 'pairing_required' | 'error';
+  connected: boolean;
+  secure: boolean;
+  transport: 'noise' | 'ws' | null;
+  latencyMs: number | null;
+  master: boolean | null;
+  reason: string | null;
+  url?: string;
+  deviceId?: string;
+}
+
+export interface NativeServerKeyRotatedEvent {
+  pub: string;
+}
+
+export interface NativeDeviceIdAssignedEvent {
+  deviceId: string;
+}
+
 export interface NativeTransportConfigPayload {
   url?: string;
   token?: string;
@@ -75,6 +99,11 @@ interface SakuraWakeNative {
   ackWatchRequest(reqId: string): boolean;
   syncTransportConfig(config: NativeTransportConfigPayload): boolean;
   setJsForegroundActive(active: boolean): boolean;
+  isNativeTransportSupported(): boolean;
+  nativeSendJson(json: string): boolean;
+  getNativeConnectionState(): NativeConnectionStateEvent;
+  nativeReconnect(): boolean;
+  nativeDisconnect(): boolean;
   isIgnoringBatteryOptimizations(): boolean;
   requestIgnoreBatteryOptimizations(): boolean;
   isBackgroundServiceRunning(): boolean;
@@ -99,6 +128,10 @@ interface SakuraWakeNative {
   addListener(eventName: 'onNfcTap', listener: (ev: NfcTapEvent) => void): { remove: () => void };
   addListener(eventName: 'onTtsState', listener: (ev: TtsStateEvent) => void): { remove: () => void };
   addListener(eventName: 'onTtsAudioLevel', listener: (ev: TtsAudioLevelEvent) => void): { remove: () => void };
+  addListener(eventName: 'onNativeVpsMessage', listener: (ev: NativeVpsMessageEvent) => void): { remove: () => void };
+  addListener(eventName: 'onNativeConnectionState', listener: (ev: NativeConnectionStateEvent) => void): { remove: () => void };
+  addListener(eventName: 'onNativeServerKeyRotated', listener: (ev: NativeServerKeyRotatedEvent) => void): { remove: () => void };
+  addListener(eventName: 'onNativeDeviceIdAssigned', listener: (ev: NativeDeviceIdAssignedEvent) => void): { remove: () => void };
 }
 
 const nativeWake =
@@ -218,6 +251,81 @@ export function setJsForegroundActive(active: boolean): boolean {
   } catch {
     return false;
   }
+}
+
+export function isNativeTransportSupported(): boolean {
+  if (Platform.OS !== 'android' || !nativeWake || typeof nativeWake.isNativeTransportSupported !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(nativeWake.isNativeTransportSupported());
+  } catch {
+    return false;
+  }
+}
+
+export function nativeSendJson(json: string): boolean {
+  if (!nativeWake || typeof nativeWake.nativeSendJson !== 'function') return false;
+  try {
+    return Boolean(nativeWake.nativeSendJson(json));
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeConnectionState(): NativeConnectionStateEvent | null {
+  if (!nativeWake || typeof nativeWake.getNativeConnectionState !== 'function') return null;
+  try {
+    return nativeWake.getNativeConnectionState();
+  } catch {
+    return null;
+  }
+}
+
+export function nativeReconnect(): boolean {
+  if (!nativeWake || typeof nativeWake.nativeReconnect !== 'function') return false;
+  try {
+    return Boolean(nativeWake.nativeReconnect());
+  } catch {
+    return false;
+  }
+}
+
+export function nativeDisconnect(): boolean {
+  if (!nativeWake || typeof nativeWake.nativeDisconnect !== 'function') return false;
+  try {
+    return Boolean(nativeWake.nativeDisconnect());
+  } catch {
+    return false;
+  }
+}
+
+export function addNativeVpsMessageListener(
+  listener: (ev: NativeVpsMessageEvent) => void
+): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onNativeVpsMessage', listener);
+}
+
+export function addNativeConnectionStateListener(
+  listener: (ev: NativeConnectionStateEvent) => void
+): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onNativeConnectionState', listener);
+}
+
+export function addNativeServerKeyRotatedListener(
+  listener: (ev: NativeServerKeyRotatedEvent) => void
+): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onNativeServerKeyRotated', listener);
+}
+
+export function addNativeDeviceIdAssignedListener(
+  listener: (ev: NativeDeviceIdAssignedEvent) => void
+): { remove: () => void } {
+  if (!nativeWake) return { remove: () => {} };
+  return nativeWake.addListener('onNativeDeviceIdAssigned', listener);
 }
 
 export function isIgnoringBatteryOptimizations(): boolean {

@@ -580,20 +580,14 @@ export default function MusicScreen() {
                 { id: 'wave' as MusicTab, label: 'Волна' },
                 {
                   id: 'liked' as MusicTab,
-                  label:
-                    likedTotal > 0 || likedTracks.length > 0
-                      ? `Лайки (${likedTotal || likedTracks.length})`
-                      : 'Лайки',
+                  label: 'Лайки',
                 },
                 {
                   id: 'playlists' as MusicTab,
-                  label: playlists.length > 0 ? `Плейлисты (${playlists.length})` : 'Плейлисты',
+                  label: 'Плейлисты',
                 },
-                { id: 'search' as MusicTab, label: 'Поиск и Чарт' },
-                {
-                  id: 'cache' as MusicTab,
-                  label: cachedTracks.length > 0 ? `Кэш (${cachedTracks.length})` : 'Кэш',
-                },
+                { id: 'search' as MusicTab, label: 'Поиск' },
+                { id: 'cache' as MusicTab, label: 'Кэш' },
               ].map((item) => {
                 const active = tab === item.id;
                 return (
@@ -1073,18 +1067,49 @@ export default function MusicScreen() {
                 setTab('wave');
                 void startMyWave();
               }}>
-              <View style={styles.waveIconCircle}>
+              <LinearGradient
+                pointerEvents="none"
+                colors={['rgba(46, 26, 56, 0.96)', 'rgba(24, 15, 36, 0.98)', 'rgba(14, 10, 24, 0.99)']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+              />
+              <LinearGradient
+                pointerEvents="none"
+                colors={['rgba(255, 204, 77, 0.16)', 'rgba(255, 100, 164, 0.10)', 'rgba(0, 0, 0, 0)']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+              />
+              <LinearGradient
+                pointerEvents="none"
+                colors={['rgba(255,204,77,0)', 'rgba(255,220,130,0.45)', 'rgba(255,100,164,0)']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.waveSpecular}
+              />
+              <LinearGradient
+                colors={['#FFD260', '#FF64A4']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.waveIconCircle}>
                 {isLoading ? (
-                  <ActivityIndicator size="small" color="#14101c" />
+                  <ActivityIndicator size="small" color="#0B0814" />
                 ) : (
-                  <Radio size={20} color="#14101c" />
+                  <Radio size={19} color="#0B0814" />
                 )}
+              </LinearGradient>
+              <View style={{ flex: 1, gap: 1 }}>
+                <Text style={styles.waveTitle} numberOfLines={1}>
+                  Включить «Мою волну»
+                </Text>
+                <Text style={styles.waveSub} numberOfLines={1}>
+                  Персональный поток Яндекс.Музыки
+                </Text>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.waveTitle}>Включить «Мою волну»</Text>
-                <Text style={styles.waveSub}>Бесконечный персональный поток Яндекса</Text>
+              <View style={styles.wavePlayBadge}>
+                <Play size={15} color="#FFD260" fill="#FFD260" />
               </View>
-              <Play size={18} color="#14101c" fill="#14101c" />
             </Pressable>
           )}
         </View>
@@ -1509,31 +1534,51 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bottomWavePill: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    backgroundColor: '#FFCC00',
-    borderRadius: 18,
-    paddingHorizontal: 14,
+    borderRadius: 20,
+    paddingHorizontal: 13,
     paddingVertical: 11,
     marginBottom: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 204, 77, 0.36)',
+    overflow: 'hidden',
+    elevation: 6,
+  },
+  waveSpecular: {
+    position: 'absolute',
+    top: 0,
+    left: 18,
+    right: 18,
+    height: 1,
   },
   waveIconCircle: {
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: 'rgba(255,255,255,0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   waveTitle: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#14101c',
+    fontFamily: SakuraFonts.sansBold,
+    fontSize: 14,
+    color: SakuraColors.ink,
   },
   waveSub: {
+    fontFamily: SakuraFonts.sansMedium,
     fontSize: 11.5,
-    fontWeight: '600',
-    color: 'rgba(20,16,28,0.75)',
+    color: SakuraColors.inkDim,
+  },
+  wavePlayBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255, 210, 96, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 210, 96, 0.42)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

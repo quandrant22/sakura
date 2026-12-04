@@ -188,28 +188,25 @@ export default function CoreHubScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       {/* Парящая стеклянная шапка */}
       <View style={styles.topBar}>
-        <View style={styles.brandChip}>
+        <Pressable
+          style={styles.brandChip}
+          onPress={() => {
+            haptic();
+            router.push('/(tabs)/settings' as any);
+          }}>
           <LinearGradient
             pointerEvents="none"
-            colors={['rgba(28, 20, 44, 0.85)', 'rgba(13, 9, 22, 0.90)']}
+            colors={['rgba(28, 20, 44, 0.88)', 'rgba(13, 9, 22, 0.92)']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={StyleSheet.absoluteFill}
           />
-          <SakuraLogo size={18} />
+          <SakuraLogo size={17} />
           <Text style={styles.brandText} numberOfLines={1} allowFontScaling={false}>
             SAKURA
           </Text>
-          <View style={styles.dividerV} />
           <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
-          <Text
-            style={styles.stateMicro}
-            numberOfLines={1}
-            ellipsizeMode="tail"
-            allowFontScaling={false}>
-            {isConnected ? stateTheme.label : linkState === 'connecting' ? 'Связь…' : 'Оффлайн'}
-          </Text>
-        </View>
+        </Pressable>
 
         <View style={styles.topActions}>
           <Pressable
@@ -222,7 +219,7 @@ export default function CoreHubScreen() {
             ]}
             onPress={toggleWakeWord}>
             <Ear
-              size={14}
+              size={13}
               color={
                 wakeStatus === 'listening'
                   ? SakuraColors.online
@@ -232,17 +229,15 @@ export default function CoreHubScreen() {
               }
             />
             <Text
+              numberOfLines={1}
+              allowFontScaling={false}
               style={[
                 styles.pillBtnText,
                 {
                   color: settings.wake_word_enabled ? SakuraColors.cyan : SakuraColors.inkDim,
                 },
               ]}>
-              {wakeStatus === 'listening'
-                ? 'Сакура'
-                : wakeStatus === 'unsupported'
-                ? 'Вейк APK'
-                : 'Вейк'}
+              {wakeStatus === 'listening' ? 'Сакура' : 'Вейк'}
             </Text>
           </Pressable>
 
@@ -261,11 +256,13 @@ export default function CoreHubScreen() {
             ]}
             onPress={toggleVoiceMode}>
             {settings.voiceRepliesEnabled ? (
-              <Volume2 size={14} color={accent} />
+              <Volume2 size={13} color={accent} />
             ) : (
-              <VolumeX size={14} color={SakuraColors.inkDim} />
+              <VolumeX size={13} color={SakuraColors.inkDim} />
             )}
             <Text
+              numberOfLines={1}
+              allowFontScaling={false}
               style={[
                 styles.pillBtnText,
                 { color: settings.voiceRepliesEnabled ? accent : SakuraColors.inkDim },
@@ -276,7 +273,7 @@ export default function CoreHubScreen() {
         </View>
       </View>
 
-      {/* Стеклянные чипы-индикаторы экосистемы (VPS • Noise E2E, ПК, Часы, Фон 24/7) */}
+      {/* Единая воздушная строка статуса экосистемы (VPS · ПК · Часы · 24/7) */}
       <View style={styles.ecoRow}>
         <Pressable
           style={[
@@ -288,9 +285,9 @@ export default function CoreHubScreen() {
             router.push('/(tabs)/settings' as any);
           }}>
           <View style={[styles.ecoDot, { backgroundColor: dotColor }]} />
-          <Lock size={11} color={isConnected ? (linkInfo.secure ? SakuraColors.online : SakuraColors.cyan) : SakuraColors.inkDim} />
-          <Text style={[styles.ecoText, isConnected && { color: SakuraColors.ink }]}>
-            {isConnected ? (linkInfo.secure ? 'VPS • Noise E2E' : 'VPS • WSS') : 'VPS • Оффлайн'}
+          <Lock size={10.5} color={isConnected ? (linkInfo.secure ? SakuraColors.online : SakuraColors.cyan) : SakuraColors.inkDim} />
+          <Text allowFontScaling={false} numberOfLines={1} style={[styles.ecoText, isConnected && { color: SakuraColors.ink }]}>
+            {isConnected ? 'VPS' : 'Оффлайн'}
           </Text>
         </Pressable>
 
@@ -301,9 +298,9 @@ export default function CoreHubScreen() {
             router.push('/(tabs)/devices' as any);
           }}>
           <View style={[styles.ecoDot, { backgroundColor: pcOnline ? SakuraColors.cyan : SakuraColors.offline }]} />
-          <Monitor size={11} color={pcOnline ? SakuraColors.cyan : SakuraColors.inkDim} />
-          <Text style={[styles.ecoText, pcOnline && { color: SakuraColors.ink }]}>
-            {pcOnline ? 'ПК' : 'ПК off'}
+          <Monitor size={10.5} color={pcOnline ? SakuraColors.cyan : SakuraColors.inkDim} />
+          <Text allowFontScaling={false} numberOfLines={1} style={[styles.ecoText, pcOnline && { color: SakuraColors.ink }]}>
+            ПК
           </Text>
         </Pressable>
 
@@ -316,8 +313,10 @@ export default function CoreHubScreen() {
                 router.push('/(tabs)/settings' as any);
               }}>
               <View style={[styles.ecoDot, { backgroundColor: watchBt ? SakuraColors.accent : SakuraColors.offline }]} />
-              <Watch size={11} color={watchBt ? SakuraColors.accent : SakuraColors.inkDim} />
-              <Text style={[styles.ecoText, watchBt && { color: SakuraColors.ink }]}>Часы</Text>
+              <Watch size={10.5} color={watchBt ? SakuraColors.accent : SakuraColors.inkDim} />
+              <Text allowFontScaling={false} numberOfLines={1} style={[styles.ecoText, watchBt && { color: SakuraColors.ink }]}>
+                Часы
+              </Text>
             </Pressable>
 
             <Pressable
@@ -327,8 +326,8 @@ export default function CoreHubScreen() {
                 router.push('/(tabs)/settings' as any);
               }}>
               <View style={[styles.ecoDot, { backgroundColor: bg247 ? SakuraColors.online : SakuraColors.warn }]} />
-              <ShieldCheck size={11} color={bg247 ? SakuraColors.online : SakuraColors.warn} />
-              <Text style={[styles.ecoText, TABULAR_NUMS, bg247 && { color: SakuraColors.ink }]}>
+              <ShieldCheck size={10.5} color={bg247 ? SakuraColors.online : SakuraColors.warn} />
+              <Text allowFontScaling={false} numberOfLines={1} style={[styles.ecoText, TABULAR_NUMS, bg247 && { color: SakuraColors.ink }]}>
                 24/7
               </Text>
             </Pressable>
@@ -375,7 +374,7 @@ export default function CoreHubScreen() {
       {/* Сцена Ядра */}
       <View style={styles.coreStage}>
         <View style={styles.orbCenter}>
-          <SakuraCore state={visualState} audioLevel={activeAudioLevel} size={258} />
+          <SakuraCore state={visualState} audioLevel={activeAudioLevel} size={268} />
           <View style={styles.coreMeta}>
             <Text style={[styles.orbKana, { color: stateTheme.color }]}>{stateTheme.kana}</Text>
             <Text style={styles.orbTitle}>
@@ -402,12 +401,13 @@ export default function CoreHubScreen() {
                 haptic();
                 router.push('/(tabs)/chat' as any);
               }}>
-              <GlassCard style={[styles.replyPreviewCard, { borderLeftColor: accent }]} accent="pink">
+              <GlassCard style={styles.replyPreviewCard} accent="pink">
+                <View style={[styles.replyLeftBar, { backgroundColor: accent }]} />
                 <View style={styles.replyHeader}>
                   <Text style={[styles.replyBadge, { color: accent }]}>Последний ответ</Text>
                   <Text style={styles.replyLink}>В чат →</Text>
                 </View>
-                <Text style={styles.replyPreviewText} numberOfLines={4}>
+                <Text style={styles.replyPreviewText} numberOfLines={3}>
                   {lastReply}
                 </Text>
               </GlassCard>
@@ -475,9 +475,14 @@ export default function CoreHubScreen() {
                   ]}>
                   <Mic size={20} color={isRecording ? '#07050C' : accent} />
                 </View>
-                <Text style={styles.pttText}>
+                <Text
+                  style={styles.pttText}
+                  numberOfLines={1}
+                  allowFontScaling={false}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.86}>
                   {isRecording
-                    ? 'Говори… отпусти чтобы отправить'
+                    ? 'Говори… отпусти для отправки'
                     : isSending
                     ? 'Сакура думает…'
                     : 'Удерживай, чтобы сказать'}
@@ -512,33 +517,25 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   brandChip: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    minWidth: 0,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 7.5,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: SakuraColors.lineStrong,
     overflow: 'hidden',
+    flexShrink: 0,
   },
   brandText: {
     fontFamily: SakuraFonts.display,
     flexShrink: 0,
-    fontSize: 11.5,
+    fontSize: 12,
     lineHeight: 15,
     color: SakuraColors.ink,
-    letterSpacing: 0.7,
-    paddingHorizontal: 3,
+    letterSpacing: 1.0,
     includeFontPadding: false,
-  },
-  dividerV: {
-    width: 1,
-    height: 12,
-    flexShrink: 0,
-    backgroundColor: SakuraColors.lineStrong,
   },
   statusDot: {
     width: 7,
@@ -546,41 +543,36 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
     flexShrink: 0,
   },
-  stateMicro: {
-    fontFamily: SakuraFonts.sansSemi,
-    flexShrink: 1,
-    minWidth: 0,
-    fontSize: 10.5,
-    color: SakuraColors.inkDim,
-  },
   pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7.5,
     borderRadius: 999,
     borderWidth: 1,
     borderTopColor: SakuraColors.glassHighlight,
+    flexShrink: 0,
   },
   pillBtnText: {
     fontFamily: SakuraFonts.sansBold,
     fontSize: 11.5,
+    includeFontPadding: false,
   },
   ecoRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+    gap: 7,
     paddingHorizontal: 14,
     paddingTop: 2,
-    paddingBottom: 4,
+    paddingBottom: 2,
   },
   ecoChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
+    gap: 4.5,
+    paddingHorizontal: 10,
     paddingVertical: 4.5,
     borderRadius: 999,
     backgroundColor: 'rgba(18, 13, 29, 0.78)',
@@ -588,14 +580,15 @@ const styles = StyleSheet.create({
     borderColor: SakuraColors.line,
   },
   ecoDot: {
-    width: 5.5,
-    height: 5.5,
-    borderRadius: 3,
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
   },
   ecoText: {
-    fontFamily: SakuraFonts.sansMedium,
+    fontFamily: SakuraFonts.sansSemi,
     fontSize: 10.5,
     color: SakuraColors.inkDim,
+    includeFontPadding: false,
   },
   banner: {
     flexDirection: 'row',
@@ -661,9 +654,18 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   replyPreviewCard: {
-    gap: 6,
-    paddingVertical: 13,
-    borderLeftWidth: 2.5,
+    gap: 5,
+    paddingVertical: 12,
+    paddingLeft: 18,
+    paddingRight: 15,
+  },
+  replyLeftBar: {
+    position: 'absolute',
+    left: 0,
+    top: 16,
+    bottom: 16,
+    width: 2.5,
+    borderRadius: 2,
   },
   replyHeader: {
     flexDirection: 'row',
@@ -704,9 +706,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
+    gap: 11,
     paddingVertical: 12,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     borderRadius: 24,
     borderWidth: 1.2,
     overflow: 'hidden',
@@ -719,16 +721,19 @@ const styles = StyleSheet.create({
     height: 1,
   },
   pttIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   pttText: {
     fontFamily: SakuraFonts.sansBold,
-    fontSize: 14.5,
+    fontSize: 14,
     color: SakuraColors.ink,
+    flexShrink: 1,
+    includeFontPadding: false,
   },
 });

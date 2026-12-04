@@ -56,7 +56,7 @@ class AppErrorBoundary extends Component<
 }
 
 export default function RootLayout() {
-  useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     Orbitron_500Medium,
     Orbitron_600SemiBold,
     Orbitron_700Bold,
@@ -66,21 +66,35 @@ export default function RootLayout() {
     Inter_600SemiBold,
     Inter_700Bold,
   });
+  const fontsReady = fontsLoaded || Boolean(fontError);
 
   const keepScreenAwake = usePhoneSettingsStore((s) => s.keepScreenAwake);
 
   useEffect(() => {
     console.log('[SakuraMobile] RootLayout mounted');
-    void SplashScreen.hideAsync().catch(() => {});
     startWatchBridge();
     return () => stopWatchBridge();
   }, []);
+
+  useEffect(() => {
+    if (fontsReady) {
+      void SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [fontsReady]);
 
   useEffect(() => {
     if (Platform.OS === 'android') {
       setKeepScreenAwake(keepScreenAwake);
     }
   }, [keepScreenAwake]);
+
+  if (!fontsReady) {
+    return (
+      <View style={errStyles.root}>
+        <StatusBar style="light" />
+      </View>
+    );
+  }
 
   return (
     <GestureHandlerRootView style={errStyles.root}>

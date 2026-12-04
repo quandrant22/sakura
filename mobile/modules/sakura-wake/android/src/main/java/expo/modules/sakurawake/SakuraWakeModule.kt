@@ -39,6 +39,10 @@ private const val EVENT_STATE = "onWakeState"
 private const val EVENT_MEDIA = "onMediaAction"
 private const val EVENT_TTS_STATE = "onTtsState"
 private const val EVENT_TTS_LEVEL = "onTtsAudioLevel"
+private const val EVENT_NATIVE_VPS_MSG = "onNativeVpsMessage"
+private const val EVENT_NATIVE_CONN_STATE = "onNativeConnectionState"
+private const val EVENT_NATIVE_SERVER_KEY = "onNativeServerKeyRotated"
+private const val EVENT_NATIVE_DEVICE_ID = "onNativeDeviceIdAssigned"
 private const val MODEL_ASSET_DIR = "vosk-model-small-ru-0.22"
 private const val SAMPLE_RATE = 16000
 
@@ -66,6 +70,10 @@ class SakuraWakeModule : Module() {
       EVENT_MEDIA,
       EVENT_TTS_STATE,
       EVENT_TTS_LEVEL,
+      EVENT_NATIVE_VPS_MSG,
+      EVENT_NATIVE_CONN_STATE,
+      EVENT_NATIVE_SERVER_KEY,
+      EVENT_NATIVE_DEVICE_ID,
       "onWatchRequest",
       "onWatchTelemetry",
       "onNfcTap"
@@ -100,6 +108,26 @@ class SakuraWakeModule : Module() {
       SakuraTtsPlayer.onAudioLevel = { level ->
         try {
           sendEvent(EVENT_TTS_LEVEL, mapOf("level" to level.toDouble()))
+        } catch (_: Exception) {}
+      }
+      SakuraNativeTransport.onMessageForJs = { json ->
+        try {
+          sendEvent(EVENT_NATIVE_VPS_MSG, mapOf("json" to json))
+        } catch (_: Exception) {}
+      }
+      SakuraNativeTransport.onConnectionStateForJs = { snap ->
+        try {
+          sendEvent(EVENT_NATIVE_CONN_STATE, snap)
+        } catch (_: Exception) {}
+      }
+      SakuraNativeTransport.onServerKeyRotatedForJs = { newPub ->
+        try {
+          sendEvent(EVENT_NATIVE_SERVER_KEY, mapOf("pub" to newPub))
+        } catch (_: Exception) {}
+      }
+      SakuraNativeTransport.onDeviceIdAssignedForJs = { deviceId ->
+        try {
+          sendEvent(EVENT_NATIVE_DEVICE_ID, mapOf("deviceId" to deviceId))
         } catch (_: Exception) {}
       }
     }
@@ -152,6 +180,27 @@ class SakuraWakeModule : Module() {
     Function("setJsForegroundActive") { active: Boolean ->
       SakuraWatchBridge.jsForegroundActive = active
       SakuraNativeTransport.setJsForegroundActive(ctx, active)
+      true
+    }
+
+    Function("isNativeTransportSupported") {
+      true
+    }
+
+    Function("nativeSendJson") { json: String ->
+      SakuraNativeTransport.sendJsonFromJs(json)
+    }
+
+    Function("getNativeConnectionState") {
+      SakuraNativeTransport.getConnectionStateSnapshot()
+    }
+
+    Function("nativeReconnect") {
+      SakuraNativeTransport.reconnectNow(ctx, "js_manual")
+    }
+
+    Function("nativeDisconnect") {
+      SakuraNativeTransport.disconnectManually()
       true
     }
 
@@ -329,6 +378,10 @@ class SakuraWakeModule : Module() {
       SakuraMediaBus.actionListener = null
       SakuraTtsPlayer.onSpeakingChange = null
       SakuraTtsPlayer.onAudioLevel = null
+      SakuraNativeTransport.onMessageForJs = null
+      SakuraNativeTransport.onConnectionStateForJs = null
+      SakuraNativeTransport.onServerKeyRotatedForJs = null
+      SakuraNativeTransport.onDeviceIdAssignedForJs = null
       try {
         SakuraNativeTransport.setJsForegroundActive(ctx, false)
       } catch (_: Exception) {}

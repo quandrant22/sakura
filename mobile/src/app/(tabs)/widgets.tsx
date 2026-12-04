@@ -374,7 +374,12 @@ export default function WidgetsAndRemoteScreen() {
                 void sendMessage('Какие пары или дела у меня сегодня?', 'text');
                 router.push('/(tabs)/chat' as any);
               }}>
-              <Text style={[styles.widgetActionText, { color: accent }]}>Подробнее в чате →</Text>
+              <Text
+                style={[styles.widgetActionText, { color: accent }]}
+                numberOfLines={1}
+                allowFontScaling={false}>
+                Открыть чат →
+              </Text>
             </Pressable>
           </GlassCard>
 
@@ -396,7 +401,9 @@ export default function WidgetsAndRemoteScreen() {
                       ]}
                     />
                   </View>
-                  <Text style={styles.barVal}>{activePc.stats.cpu ?? '—'}%</Text>
+                  <Text style={styles.barVal} numberOfLines={1} allowFontScaling={false}>
+                    {activePc.stats.cpu != null ? `${Math.round(activePc.stats.cpu)}%` : '—'}
+                  </Text>
                 </View>
                 <View style={styles.barRow}>
                   <Text style={styles.barLabel}>RAM</Text>
@@ -408,7 +415,9 @@ export default function WidgetsAndRemoteScreen() {
                       ]}
                     />
                   </View>
-                  <Text style={styles.barVal}>{activePc.stats.ram ?? '—'}%</Text>
+                  <Text style={styles.barVal} numberOfLines={1} allowFontScaling={false}>
+                    {activePc.stats.ram != null ? `${Math.round(activePc.stats.ram)}%` : '—'}
+                  </Text>
                 </View>
                 <View style={styles.barRow}>
                   <Text style={styles.barLabel}>GPU</Text>
@@ -423,9 +432,9 @@ export default function WidgetsAndRemoteScreen() {
                       ]}
                     />
                   </View>
-                  <Text style={styles.barVal}>
+                  <Text style={styles.barVal} numberOfLines={1} allowFontScaling={false}>
                     {activePc.stats.gpu !== null && activePc.stats.gpu !== undefined
-                      ? `${activePc.stats.gpu}%`
+                      ? `${Math.round(activePc.stats.gpu)}%`
                       : '—'}
                   </Text>
                 </View>
@@ -762,9 +771,10 @@ const styles = StyleSheet.create({
   },
   barVal: {
     fontFamily: SakuraFonts.sansBold,
-    width: 32,
+    minWidth: 36,
+    flexShrink: 0,
     textAlign: 'right',
-    fontSize: 10.5,
+    fontSize: 11,
     color: SakuraColors.ink,
     ...TABULAR_NUMS,
   },

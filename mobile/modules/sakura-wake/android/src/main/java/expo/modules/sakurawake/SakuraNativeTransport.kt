@@ -100,10 +100,10 @@ object SakuraNativeTransport {
   private var started = false
 
   @Volatile
-  private var jsForegroundActive = false
+  private var intentionalDisconnect = false
 
   @Volatile
-  private var forceNativeTakeoverUntilMs = 0L
+  private var jsForegroundActive = false
 
   @Volatile
   private var config: TransportConfig = TransportConfig()
@@ -122,7 +122,17 @@ object SakuraNativeTransport {
     private set
 
   @Volatile
-  private var isRegistered: Boolean = false
+  var isRegistered: Boolean = false
+    private set
+
+  @Volatile
+  private var linkStateStr: String = "disconnected"
+
+  @Volatile
+  private var lastReason: String? = null
+
+  @Volatile
+  private var lastMasterFlag: Boolean? = null
 
   @Volatile
   private var lastRxElapsedMs: Long = 0L
@@ -132,6 +142,19 @@ object SakuraNativeTransport {
 
   @Volatile
   private var registerSentAtMs: Long = 0L
+
+  // Single Native Transport bidirectional callbacks into React Native JS (SakuraWakeModule)
+  @Volatile
+  var onMessageForJs: ((String) -> Unit)? = null
+
+  @Volatile
+  var onConnectionStateForJs: ((Map<String, Any?>) -> Unit)? = null
+
+  @Volatile
+  var onServerKeyRotatedForJs: ((String) -> Unit)? = null
+
+  @Volatile
+  var onDeviceIdAssignedForJs: ((String) -> Unit)? = null
 
   private var reconnectDelayMs = INITIAL_BACKOFF_MS
   private var reconnectFuture: ScheduledFuture<*>? = null
@@ -150,12 +173,13 @@ object SakuraNativeTransport {
     appContext = appCtx
     synchronized(stateLock) {
       loadConfigLocked(appCtx)
+      intentionalDisconnect = false
       if (!started) {
         started = true
         registerNetworkCallback(appCtx)
         Log.i(TAG, "SakuraNativeTransport started (hasConfig=${config.canConnect}, jsFg=$jsForegroundActive)")
       }
-      if (shouldHoldConnectionLocked()) {
+      if (shouldHoldConnectionLocked() && activeWs == null && !isConnected) {
         scheduleConnectLocked(delayMs = 150L, reason = "service_start")
       }
     }
@@ -167,13 +191,18 @@ object SakuraNativeTransport {
       unregisterNetworkCallback()
       cancelTimersLocked()
       closeSocketLocked("service_stop")
+      setLinkStateLocked("disconnected", null)
     }
   }
 
   fun syncConfig(context: Context, map: Map<String, Any?>) {
     val appCtx = context.applicationContext
     appContext = appCtx
+    val snapshotToEmit: Map<String, Any?>?
     synchronized(stateLock) {
+      if (config.url.isBlank()) {
+        loadConfigLocked(appCtx)
+      }
       val prev = config
       val next = TransportConfig(
         url = (map["url"] as? String)?.trim() ?: prev.url,
@@ -189,7 +218,11 @@ object SakuraNativeTransport {
       )
       config = next
       saveConfigLocked(appCtx, next)
-      Log.i(TAG, "Synced native transport config (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
+      if (!started) {
+        started = true
+        registerNetworkCallback(appCtx)
+      }
+      intentionalDisconnect = false
 
       val connChanged = prev.url != next.url ||
         prev.token != next.token ||
@@ -197,43 +230,162 @@ object SakuraNativeTransport {
         prev.devicePrivB64 != next.devicePrivB64 ||
         prev.serverPubB64 != next.serverPubB64
 
-      if (started && shouldHoldConnectionLocked() && (connChanged || !isConnected)) {
+      if (connChanged) {
+        Log.i(TAG, "Synced native transport config CHANGED (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
+      } else {
+        Log.d(TAG, "Synced native transport config unchanged (connected=$isConnected, registered=$isRegistered)")
+      }
+
+      if (!next.canConnect) {
+        closeSocketLocked("missing_credentials")
+        setLinkStateLocked(
+          if (next.url.isBlank()) "disconnected" else "pairing_required",
+          if (next.url.isBlank()) "Укажите адрес сервера" else "Выполните спаривание (/pair в Telegram)"
+        )
+      } else if (connChanged) {
         closeSocketLocked("config_changed")
         reconnectDelayMs = INITIAL_BACKOFF_MS
-        scheduleConnectLocked(delayMs = 200L, reason = "config_sync")
+        scheduleConnectLocked(delayMs = 150L, reason = "config_sync")
+      } else if (activeWs == null && !isConnected) {
+        reconnectDelayMs = INITIAL_BACKOFF_MS
+        scheduleConnectLocked(delayMs = 150L, reason = "config_ensure_connected")
       }
+      snapshotToEmit = buildConnectionStateSnapshotLocked()
+    }
+    if (snapshotToEmit != null) {
+      emitConnectionStateAsync(snapshotToEmit)
     }
   }
 
   /**
    * Called by JS on AppState change (active vs background/inactive).
-   * - Foreground active: native yields VPS session cleanly so JS UI owns "phone" with zero 4000 collisions.
-   * - Background / screen off: native immediately brings up the 24/7 OkHttp+Noise IK connection.
+   * Single Native Transport 24/7: NEVER closes the persistent VPS socket on foreground/background switch!
+   * Simply updates popup suppression flag and pushes current state snapshot immediately to JS.
    */
   fun setJsForegroundActive(context: Context, active: Boolean) {
     appContext = context.applicationContext
+    val snapshotToEmit: Map<String, Any?>?
     synchronized(stateLock) {
-      if (jsForegroundActive == active) return
+      val changed = jsForegroundActive != active
       jsForegroundActive = active
-      Log.i(TAG, "JS foreground state changed -> $active")
-      if (active) {
-        forceNativeTakeoverUntilMs = 0L
-        cancelTimersLocked()
-        closeSocketLocked("yield_to_js_foreground")
-      } else {
-        loadConfigLocked(context.applicationContext)
-        if (started && config.canConnect) {
-          reconnectDelayMs = INITIAL_BACKOFF_MS
-          scheduleConnectLocked(delayMs = 350L, reason = "js_backgrounded")
-        }
+      if (changed) {
+        Log.i(TAG, "JS foreground state changed -> $active (keeping single native VPS socket alive, registered=$isRegistered)")
       }
+      if (active) {
+        if (config.url.isBlank()) {
+          loadConfigLocked(context.applicationContext)
+        }
+        if (shouldHoldConnectionLocked() && activeWs == null && !isConnected) {
+          reconnectDelayMs = INITIAL_BACKOFF_MS
+          scheduleConnectLocked(delayMs = 100L, reason = "js_foreground_ensure")
+        }
+        snapshotToEmit = buildConnectionStateSnapshotLocked()
+      } else {
+        snapshotToEmit = null
+      }
+    }
+    if (snapshotToEmit != null) {
+      emitConnectionStateAsync(snapshotToEmit)
+    }
+  }
+
+  fun getConnectionStateSnapshot(): Map<String, Any?> = synchronized(stateLock) {
+    buildConnectionStateSnapshotLocked()
+  }
+
+  fun sendJsonFromJs(rawJson: String): Boolean {
+    val ws: WebSocket?
+    val ch: SakuraSecureChannel?
+    val ready: Boolean
+    synchronized(stateLock) {
+      ws = activeWs
+      ch = activeChannel
+      ready = isConnected && isRegistered
+    }
+    if (ws == null || !ready) return false
+    return try {
+      if (ch != null) {
+        for (frame in ch.sealText(rawJson)) {
+          if (!ws.send(frame.toByteString())) return false
+        }
+        true
+      } else {
+        ws.send(rawJson)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Native WS sendJsonFromJs failed: ${e.message}")
+      false
+    }
+  }
+
+  fun reconnectNow(context: Context, reason: String = "js_manual"): Boolean {
+    val appCtx = context.applicationContext
+    appContext = appCtx
+    synchronized(stateLock) {
+      if (config.url.isBlank()) loadConfigLocked(appCtx)
+      if (!config.canConnect) return false
+      if (!started) {
+        started = true
+        registerNetworkCallback(appCtx)
+      }
+      intentionalDisconnect = false
+      cancelTimersLocked()
+      closeSocketLocked(reason)
+      reconnectDelayMs = INITIAL_BACKOFF_MS
+      scheduleConnectLocked(delayMs = 100L, reason = reason)
+      return true
+    }
+  }
+
+  fun disconnectManually() {
+    synchronized(stateLock) {
+      intentionalDisconnect = true
+      cancelTimersLocked()
+      closeSocketLocked("manual_disconnect")
+      setLinkStateLocked("disconnected", null)
     }
   }
 
   private fun shouldHoldConnectionLocked(): Boolean {
-    if (!started || !config.canConnect) return false
-    if (!jsForegroundActive) return true
-    return SystemClock.elapsedRealtime() < forceNativeTakeoverUntilMs
+    return started && !intentionalDisconnect && config.canConnect
+  }
+
+  private fun buildConnectionStateSnapshotLocked(): Map<String, Any?> {
+    val isNoise = activeChannel != null || config.hasNoiseKeys
+    val transport: String? = when {
+      linkStateStr == "connected" || linkStateStr == "connecting" -> if (isNoise) "noise" else "ws"
+      else -> null
+    }
+    return mapOf(
+      "state" to linkStateStr,
+      "connected" to (isConnected && isRegistered),
+      "secure" to (transport == "noise"),
+      "transport" to transport,
+      "latencyMs" to lastLatencyMs,
+      "master" to lastMasterFlag,
+      "reason" to lastReason,
+      "url" to config.url,
+      "deviceId" to config.deviceId
+    )
+  }
+
+  private fun setLinkStateLocked(state: String, reason: String?) {
+    val changed = linkStateStr != state || lastReason != reason
+    linkStateStr = state
+    lastReason = reason
+    if (changed) {
+      val snap = buildConnectionStateSnapshotLocked()
+      emitConnectionStateAsync(snap)
+    }
+  }
+
+  private fun emitConnectionStateAsync(snap: Map<String, Any?>) {
+    val cb = onConnectionStateForJs ?: return
+    try {
+      cb.invoke(snap)
+    } catch (e: Exception) {
+      Log.w(TAG, "onConnectionStateForJs callback error: ${e.message}")
+    }
   }
 
   private fun loadConfigLocked(context: Context) {
@@ -390,6 +542,10 @@ object SakuraNativeTransport {
       closeSocketLocked("reconnect")
       gen = connGen.incrementAndGet()
       cfg = config
+      setLinkStateLocked(
+        "connecting",
+        if (cfg.hasNoiseKeys) "Рукопожатие Noise IK…" else "Подключение к серверу…"
+      )
     }
 
     if (!cfg.canConnect) return
@@ -547,6 +703,9 @@ object SakuraNativeTransport {
                   appContext?.let { saveConfigLocked(it, config) }
                 }
                 Log.i(TAG, "Rotated persisted Noise server public key")
+                try {
+                  onServerKeyRotatedForJs?.invoke(newPub)
+                } catch (_: Exception) {}
               }
               continue
             }
@@ -624,17 +783,27 @@ object SakuraNativeTransport {
     when (type) {
       "registered" -> {
         val elapsed = (SystemClock.elapsedRealtime() - registerSentAtMs).coerceAtLeast(1L)
+        var assignedChanged: String? = null
         synchronized(stateLock) {
           if (gen != connGen.get()) return
           isRegistered = true
           lastLatencyMs = elapsed.toInt()
+          lastMasterFlag = if (msg.has("master")) msg.optBoolean("master") else null
           val assignedId = msg.optString("device_id", "").trim()
           if (assignedId.isNotBlank() && assignedId != config.deviceId) {
             config = config.copy(deviceId = assignedId)
             appContext?.let { saveConfigLocked(it, config) }
+            assignedChanged = assignedId
           }
+          val reason = if (lastMasterFlag == false) "Нет прав master (проверьте MASTER_DEVICES)" else null
+          setLinkStateLocked("connected", reason)
           startHeartbeatLocked(gen)
           publishWatchTelemetryLocked(vpsOnline = true)
+        }
+        assignedChanged?.let { id ->
+          try {
+            onDeviceIdAssignedForJs?.invoke(id)
+          } catch (_: Exception) {}
         }
         registerWaiters.values.forEach { it.countDown() }
         Log.i(TAG, "Native VPS session REGISTERED (latency=${elapsed}ms, gen=$gen)")
@@ -647,34 +816,41 @@ object SakuraNativeTransport {
       }
 
       "devices" -> {
-        val arr = msg.optJSONArray("devices") ?: return
-        devicesCache.clear()
-        for (i in 0 until arr.length()) {
-          val dev = arr.optJSONObject(i) ?: continue
-          val id = dev.optString("id")
-          if (id.isNotBlank()) devicesCache[id] = dev
-        }
-        synchronized(stateLock) { publishWatchTelemetryLocked(vpsOnline = true) }
-      }
-
-      "device_update" -> {
-        val dev = msg.optJSONObject("device") ?: return
-        val id = dev.optString("id")
-        if (id.isNotBlank()) {
-          devicesCache[id] = dev
+        val arr = msg.optJSONArray("devices")
+        if (arr != null) {
+          devicesCache.clear()
+          for (i in 0 until arr.length()) {
+            val dev = arr.optJSONObject(i) ?: continue
+            val id = dev.optString("id")
+            if (id.isNotBlank()) devicesCache[id] = dev
+          }
           synchronized(stateLock) { publishWatchTelemetryLocked(vpsOnline = true) }
         }
       }
 
-      "tts_chunk" -> {
-        val ctx = appContext ?: return
-        if (!config.voiceRepliesEnabled) return
-        val audio = msg.optString("audio", "")
-        if (audio.isNotBlank()) {
-          val sr = msg.optInt("sample_rate", 24000)
-          val turnId = msg.optString("turn_id", "").ifBlank { null }
-          SakuraTtsPlayer.feedChunk(ctx, audio, sr, turnId, config.ttsSpeed)
+      "device_update" -> {
+        val dev = msg.optJSONObject("device")
+        if (dev != null) {
+          val id = dev.optString("id")
+          if (id.isNotBlank()) {
+            devicesCache[id] = dev
+            synchronized(stateLock) { publishWatchTelemetryLocked(vpsOnline = true) }
+          }
         }
+      }
+
+      "tts_chunk" -> {
+        val ctx = appContext
+        if (ctx != null && config.voiceRepliesEnabled) {
+          val audio = msg.optString("audio", "")
+          if (audio.isNotBlank()) {
+            val sr = msg.optInt("sample_rate", 24000)
+            val turnId = msg.optString("turn_id", "").ifBlank { null }
+            SakuraTtsPlayer.feedChunk(ctx, audio, sr, turnId, config.ttsSpeed)
+          }
+        }
+        // Handled natively by SakuraTtsPlayer (emits onTtsState/onTtsAudioLevel to JS) — never forward raw PCM base64 over JS bridge!
+        return
       }
 
       "tts_end" -> {
@@ -698,8 +874,8 @@ object SakuraNativeTransport {
       }
 
       "chat_message" -> {
-        val m = msg.optJSONObject("message") ?: return
-        if (m.optString("role") == "assistant") {
+        val m = msg.optJSONObject("message")
+        if (m != null && m.optString("role") == "assistant") {
           val text = m.optString("text", "").trim()
           if (text.isNotBlank()) {
             clearAllWatchReplyTimeouts()
@@ -714,12 +890,13 @@ object SakuraNativeTransport {
       }
 
       "notification" -> {
-        val ctx = appContext ?: return
-        if (!config.notificationsEnabled) return
-        val body = msg.optString("body").ifBlank { msg.optString("text").ifBlank { msg.optString("message") } }.trim()
-        val title = msg.optString("title", "Сакура").ifBlank { "Сакура" }
-        if (body.isNotBlank()) {
-          SakuraNotifications.showPopup(ctx, title, body, "(tabs)/chat", null)
+        val ctx = appContext
+        if (ctx != null && config.notificationsEnabled && !jsForegroundActive) {
+          val body = msg.optString("body").ifBlank { msg.optString("text").ifBlank { msg.optString("message") } }.trim()
+          val title = msg.optString("title", "Сакура").ifBlank { "Сакура" }
+          if (body.isNotBlank()) {
+            SakuraNotifications.showPopup(ctx, title, body, "(tabs)/chat", null)
+          }
         }
       }
 
@@ -741,6 +918,16 @@ object SakuraNativeTransport {
           SakuraLinkServer.sendError(reqId, errMsg.take(64))
           SakuraClanService.releaseProcessingWakeLock("vps_error")
         }
+      }
+    }
+
+    // Forward every decrypted JSON message (except tts_chunk) to React Native JS UI if attached
+    val jsCb = onMessageForJs
+    if (jsCb != null) {
+      try {
+        jsCb.invoke(msg.toString())
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed forwarding VPS message type=$type to JS: ${e.message}")
       }
     }
   }
@@ -808,16 +995,26 @@ object SakuraNativeTransport {
       publishWatchTelemetryLocked(vpsOnline = false)
 
       if (!shouldHoldConnectionLocked()) {
-        Log.i(TAG, "Native WS closed ($code: $reason) — staying idle (jsFg=$jsForegroundActive)")
+        setLinkStateLocked("disconnected", null)
+        Log.i(TAG, "Native WS closed ($code: $reason) — staying idle")
         return
       }
 
       // Auth / pairing errors cannot be solved by tight retry loop
       if (code == 4408 || code == 4412 || code == 4401) {
         Log.w(TAG, "Native WS auth/pairing close ($code: $reason) — backing off 60s")
+        val state = if (code == 4401) "error" else "pairing_required"
+        val msg = when (code) {
+          4408 -> "Ключ устройства отозван — выполните /pair"
+          4412 -> "Сервер требует защищённый канал (/pair)"
+          else -> "Неверный токен доступа (4401)"
+        }
+        setLinkStateLocked(state, msg)
         scheduleConnectLocked(delayMs = 60_000L, reason = "auth_$code")
         return
       }
+
+      setLinkStateLocked("disconnected", reason.ifBlank { "Переподключение…" })
 
       // Code 4000 ("replaced") uses controlled backoff instead of permanently dying
       val delay = if (code == 4000) {
@@ -970,8 +1167,7 @@ object SakuraNativeTransport {
       loadConfigLocked(context)
       if (!config.canConnect) return false
       if (isRegistered && activeWs != null) return true
-      // Temporarily allow native takeover even if JS was flagged foreground (because JS failed 500ms ACK)
-      forceNativeTakeoverUntilMs = SystemClock.elapsedRealtime() + 60_000L
+      intentionalDisconnect = false
       latch = CountDownLatch(1)
       registerWaiters[waiterId] = latch
       if (!started) started = true

@@ -213,8 +213,8 @@ const styles = StyleSheet.create({
   assistantLeftBar: {
     position: 'absolute',
     left: 0,
-    top: 6,
-    bottom: 6,
+    top: 14,
+    bottom: 14,
     width: 2.5,
     borderRadius: 2,
     backgroundColor: SakuraColors.accent,

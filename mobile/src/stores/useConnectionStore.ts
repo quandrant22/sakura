@@ -105,8 +105,9 @@ function bindConnectionLifecycle() {
       if (sig === lastNetworkSig) return;
       const hadPrev = lastNetworkSig !== '';
       lastNetworkSig = sig;
-      if (hadPrev && ev.isConnected && AppState.currentState === 'active') {
-        // Wi-Fi <-> 4G/5G switch while foreground: kill half-open socket immediately
+      if (hadPrev && ev.isConnected && AppState.currentState === 'active' && !sakuraClient.isUsingNativeTransport()) {
+        // Wi-Fi <-> 4G/5G switch while foreground (non-Android / JS WS fallback only;
+        // on Android, SakuraNativeTransport already handles ConnectivityManager.NetworkCallback natively)
         sakuraClient.ensureAlive(`net_switch:${ev.type}`, true);
       }
     });

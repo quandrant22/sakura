@@ -526,9 +526,11 @@ export function startWatchBridge() {
     if (message?.role === 'assistant' && typeof message.text === 'string') {
       coreState = 'speaking';
       void push();
-      void sendWatchReply(message.text.slice(0, 600)).catch((error: unknown) => {
-        console.error('[SakuraWatch] Failed to send reply', error);
-      });
+      if (!sakuraClient.isUsingNativeTransport()) {
+        void sendWatchReply(message.text.slice(0, 600)).catch((error: unknown) => {
+          console.error('[SakuraWatch] Failed to send reply', error);
+        });
+      }
     }
   });
 
@@ -536,7 +538,9 @@ export function startWatchBridge() {
     if (typeof payload?.text === 'string' && payload.text.trim()) {
       coreState = 'speaking';
       void push();
-      void sendWatchReply(payload.text.slice(0, 600)).catch(() => {});
+      if (!sakuraClient.isUsingNativeTransport()) {
+        void sendWatchReply(payload.text.slice(0, 600)).catch(() => {});
+      }
     }
   });
 

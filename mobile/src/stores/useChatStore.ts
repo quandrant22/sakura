@@ -102,7 +102,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({ sakuraState: speaking ? 'speaking' : 'idle', ...(speaking ? {} : { ttsAudioLevel: 0 }) });
       },
       onDuckMusic: (duck) => {
-        void useMusicStore.getState().duckVolume(duck);
+        if (!duck || usePhoneSettingsStore.getState().duckMusicOnVoice) {
+          void useMusicStore.getState().duckVolume(duck);
+        }
       },
       onAudioLevel: (level) => {
         set({ ttsAudioLevel: level });
@@ -244,6 +246,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
 
     sakuraClient.on<any>('tts_chunk', (payload) => {
+      // On Android Single Native Transport, SakuraNativeTransport feeds SakuraTtsPlayer directly (0 double TTS!)
+      if (sakuraClient.isUsingNativeTransport()) return;
       const s = usePhoneSettingsStore.getState();
       if (!s.voiceRepliesEnabled) return;
       if (payload?.audio) {
@@ -261,12 +265,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ? { messages: state.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m)) }
           : state
       );
-      void ttsPlayer.finishTurn({
-        enabled: s.voiceRepliesEnabled,
-        speed: s.ttsSpeed,
-        duckMusic: s.duckMusicOnVoice,
-        turnId: payload?.turn_id,
-      });
+      if (!sakuraClient.isUsingNativeTransport()) {
+        void ttsPlayer.finishTurn({
+          enabled: s.voiceRepliesEnabled,
+          speed: s.ttsSpeed,
+          duckMusic: s.duckMusicOnVoice,
+          turnId: payload?.turn_id,
+        });
+      }
       if (!s.voiceRepliesEnabled) {
         set({ sakuraState: 'idle', ttsAudioLevel: 0 });
       }

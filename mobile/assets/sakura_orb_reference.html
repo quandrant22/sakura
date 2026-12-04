@@ -467,7 +467,8 @@
       border-radius: 0;
       background: transparent !important;
       box-shadow: none;
-      transform: none;
+      transform: none !important;
+      transition: none !important;
       cursor: default;
       pointer-events: none;
     }
@@ -1099,15 +1100,27 @@
     const bloom = new BloomPipeline();
     let viewW = 450, viewH = 450, dpr = 1;
 
+    const deviceFrameEl = document.getElementById('device-frame');
     function resize() {
-      const rect = document.getElementById('device-frame').getBoundingClientRect();
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      viewW = rect.width;
-      viewH = rect.height;
-      canvas.width = Math.round(viewW * dpr);
-      canvas.height = Math.round(viewH * dpr);
+      const rect = deviceFrameEl.getBoundingClientRect();
+      const nextW = Math.max(1, Math.round(rect.width || window.innerWidth || 450));
+      const nextH = Math.max(1, Math.round(rect.height || window.innerHeight || 450));
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetCw = Math.round(nextW * nextDpr);
+      const targetCh = Math.round(nextH * nextDpr);
+      if (nextW === viewW && nextH === viewH && nextDpr === dpr && canvas.width === targetCw && canvas.height === targetCh) {
+        return;
+      }
+      dpr = nextDpr;
+      viewW = nextW;
+      viewH = nextH;
+      canvas.width = targetCw;
+      canvas.height = targetCh;
     }
     window.addEventListener('resize', resize);
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => resize()).observe(deviceFrameEl);
+    }
     resize();
 
     document.getElementById('btn-mode').addEventListener('click', function () {
@@ -1142,6 +1155,7 @@
     const TAU = Math.PI * 2;
 
     function renderFrame(dt) {
+      if (EMBED_MODE) resize();
       const target = STATES[currentState];
       const k = 1 - Math.exp(-dt * 4.0);
 
@@ -1214,7 +1228,8 @@
       const cx = viewW * 0.5;
       const cy = viewH * 0.5;
       const minDim = Math.min(viewW, viewH);
-      const baseR = minDim * (0.23 + Math.sin(pulsePhase) * 0.008 + live.audio * 0.032);
+      const baseScale = EMBED_MODE ? 0.305 : 0.23;
+      const baseR = minDim * (baseScale + Math.sin(pulsePhase) * 0.008 + live.audio * 0.032);
       const aodFade = 1 - live.aod * 0.72;
 
       ctx.save();

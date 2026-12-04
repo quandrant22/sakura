@@ -43,7 +43,7 @@ function CustomTabBar({ state, descriptors, navigation, accent }: any) {
   const isVisibleTabFocused = visibleRoutes.some((r: any) => r.name === activeRouteName);
 
   const pillX = useSharedValue(0);
-  const slotWidth = barWidth > 0 ? (barWidth - 12) / visibleRoutes.length : 0;
+  const slotWidth = barWidth > 0 ? (barWidth - 8) / visibleRoutes.length : 0;
 
   useEffect(() => {
     setActiveTabRoute(activeRouteName);
@@ -104,7 +104,7 @@ function CustomTabBar({ state, descriptors, navigation, accent }: any) {
             style={[
               styles.activeSlider,
               {
-                width: slotWidth - 6,
+                width: slotWidth,
                 borderColor: accent + '55',
               },
               sliderStyle,
@@ -165,7 +165,10 @@ function CustomTabBar({ state, descriptors, navigation, accent }: any) {
                   { color },
                   isFocused && styles.tabLabelActive,
                 ]}
-                numberOfLines={1}>
+                numberOfLines={1}
+                allowFontScaling={false}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}>
                 {label}
               </Text>
             </Pressable>
@@ -247,9 +250,9 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     marginHorizontal: 10,
-    paddingHorizontal: 6,
-    paddingVertical: 7,
-    borderRadius: 26,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+    borderRadius: 24,
     borderWidth: 1,
     borderColor: SakuraColors.lineStrong,
     overflow: 'hidden',
@@ -264,30 +267,34 @@ const styles = StyleSheet.create({
   },
   activeSlider: {
     position: 'absolute',
-    top: 6,
-    bottom: 6,
-    left: 9,
-    borderRadius: 19,
+    top: 5,
+    bottom: 5,
+    left: 4,
+    borderRadius: 18,
     borderWidth: 1,
     overflow: 'hidden',
   },
   tabItem: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
-    paddingVertical: 4,
+    paddingHorizontal: 1,
+    paddingVertical: 5,
     zIndex: 2,
   },
   iconWrap: {
-    height: 22,
+    height: 21,
     alignItems: 'center',
     justifyContent: 'center',
   },
   tabLabel: {
     fontFamily: SakuraFonts.sansMedium,
-    fontSize: 10.5,
-    letterSpacing: 0.1,
+    fontSize: 9.8,
+    letterSpacing: -0.1,
+    includeFontPadding: false,
+    textAlign: 'center',
   },
   tabLabelActive: {
     fontFamily: SakuraFonts.sansBold,

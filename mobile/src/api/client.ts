@@ -4,6 +4,20 @@
  * так и fallback на token WebSocket (если на сервере SECURE_CHANNEL=off).
  */
 
+import {
+  addNativeConnectionStateListener,
+  addNativeDeviceIdAssignedListener,
+  addNativeServerKeyRotatedListener,
+  addNativeVpsMessageListener,
+  getNativeConnectionState,
+  isNativeTransportSupported,
+  nativeDisconnect,
+  nativeReconnect,
+  nativeSendJson,
+  startWatchBackgroundService,
+  syncNativeTransportConfig,
+  type NativeConnectionStateEvent,
+} from '../../modules/sakura-wake';
 import { CLOSE_TEXT, connectNoiseIK, NoiseSocket, SecureError, xxPair } from './secure/client';
 import { generateKeypair, publicFromPrivate } from './secure/noise';
 import { b64u, fingerprint, parseQrUri, unb64u, wordsToPsk } from './secure/pairing';
@@ -50,6 +64,8 @@ export interface ConnectConfig {
 export class SakuraClient {
   private ws: WebSocket | null = null;
   private noiseWs: NoiseSocket | null = null;
+  private usingNativeTransport = false;
+  private nativeBridgeBound = false;
   private config: ConnectConfig = { url: '', token: '', deviceId: 'phone' };
   private seq = 0;
   private pendingRequests = new Map<string, PendingRequest>();
@@ -88,6 +104,10 @@ export class SakuraClient {
 
   public getLinkInfo(): LinkInfo {
     return this.linkInfo;
+  }
+
+  public isUsingNativeTransport(): boolean {
+    return this.usingNativeTransport;
   }
 
   public setTelemetryProvider(provider: () => Promise<SystemTelemetry>): void {
@@ -130,8 +150,79 @@ export class SakuraClient {
     }
   }
 
+  private bindNativeBridge(): void {
+    if (this.nativeBridgeBound) return;
+    this.nativeBridgeBound = true;
+
+    addNativeVpsMessageListener((ev) => {
+      if (!this.usingNativeTransport || !ev?.json) return;
+      this.noteRx();
+      try {
+        const msg = JSON.parse(ev.json);
+        this.handleIncomingObj(msg);
+      } catch {}
+    });
+
+    addNativeConnectionStateListener((snap) => {
+      if (!this.usingNativeTransport || !snap) return;
+      this.applyNativeState(snap);
+    });
+
+    addNativeServerKeyRotatedListener((ev) => {
+      if (!ev?.pub) return;
+      try {
+        const newFp = fingerprint(unb64u(ev.pub));
+        this.config.serverPubB64 = ev.pub;
+        for (const cb of this.serverKeyListeners) {
+          try {
+            cb(ev.pub, newFp);
+          } catch {}
+        }
+      } catch {}
+    });
+
+    addNativeDeviceIdAssignedListener((ev) => {
+      const assignedId = (ev?.deviceId || '').trim();
+      if (!assignedId || assignedId === this.config.deviceId) return;
+      this.config.deviceId = assignedId;
+      for (const cb of this.deviceIdListeners) {
+        try {
+          cb(assignedId);
+        } catch {}
+      }
+    });
+  }
+
+  private applyNativeState(snap: NativeConnectionStateEvent): void {
+    const prevState = this.linkInfo.state;
+    if (typeof snap.latencyMs === 'number' && Number.isFinite(snap.latencyMs)) {
+      this.lastLatencyMs = snap.latencyMs;
+    }
+    if (snap.deviceId && snap.deviceId !== this.config.deviceId) {
+      this.config.deviceId = snap.deviceId;
+    }
+    const nextState: LinkState =
+      snap.state === 'connected' ||
+      snap.state === 'connecting' ||
+      snap.state === 'pairing_required' ||
+      snap.state === 'error'
+        ? snap.state
+        : 'disconnected';
+
+    if (prevState === 'connected' && nextState !== 'connected') {
+      this.rejectAllPending('disconnected', snap.reason || 'Соединение разорвано');
+    }
+
+    this.setLinkInfo({
+      state: nextState,
+      secure: Boolean(snap.secure),
+      transport: snap.transport ?? null,
+      master: typeof snap.master === 'boolean' ? snap.master : this.linkInfo.master,
+      reason: snap.reason ?? null,
+    });
+  }
+
   public connect(cfg: ConnectConfig): void {
-    this.disconnectSilent();
     this.config = {
       ...cfg,
       url: cfg.url.trim(),
@@ -143,12 +234,14 @@ export class SakuraClient {
     this.replacedRetries = 0;
 
     if (!this.config.url) {
+      this.disconnectSilent();
       this.setLinkInfo({ state: 'disconnected', transport: null, secure: false, reason: 'Укажите адрес сервера' });
       return;
     }
 
     const hasKeys = Boolean(this.config.devicePrivB64 && this.config.serverPubB64);
     if (!hasKeys && !this.config.token) {
+      this.disconnectSilent();
       this.setLinkInfo({
         state: 'pairing_required',
         transport: null,
@@ -158,6 +251,28 @@ export class SakuraClient {
       return;
     }
 
+    // Single Native Transport 24/7 on Android: NEVER open a second JS WebSocket/Noise session!
+    if (isNativeTransportSupported()) {
+      this.usingNativeTransport = true;
+      this.disconnectSilent();
+      this.bindNativeBridge();
+      startWatchBackgroundService();
+      syncNativeTransportConfig({
+        url: this.config.url,
+        token: this.config.token,
+        deviceId: this.config.deviceId,
+        devicePrivB64: this.config.devicePrivB64 ?? null,
+        serverPubB64: this.config.serverPubB64 ?? null,
+      });
+      const snap = getNativeConnectionState();
+      if (snap) {
+        this.applyNativeState(snap);
+      }
+      return;
+    }
+
+    this.usingNativeTransport = false;
+    this.disconnectSilent();
     void this.doConnect();
   }
 
@@ -182,17 +297,37 @@ export class SakuraClient {
   public disconnect(): void {
     this.intentionalClose = true;
     this.disconnectSilent();
+    if (this.usingNativeTransport) {
+      nativeDisconnect();
+    }
     this.setLinkInfo({ state: 'disconnected', transport: null, secure: false, reason: null });
   }
 
   /**
-   * Called on AppState -> active or Wi-Fi <-> 4G/5G network switch to kill stale zombie
-   * sockets immediately or verify liveness via Noise ping / status probe.
+   * Called on AppState -> active or Wi-Fi <-> 4G/5G network switch.
+   * In Single Native Transport mode on Android, simply syncs the already-open native state
+   * with ZERO extra Noise handshakes unless explicitly forced or disconnected.
    */
   public ensureAlive(reason = 'resume', forceReconnect = false): void {
     if (this.intentionalClose || !this.config.url) return;
     const hasKeys = Boolean(this.config.devicePrivB64 && this.config.serverPubB64);
     if (!hasKeys && !this.config.token) return;
+
+    if (this.usingNativeTransport) {
+      this.bindNativeBridge();
+      if (forceReconnect) {
+        nativeReconnect();
+        return;
+      }
+      const snap = getNativeConnectionState();
+      if (snap) {
+        this.applyNativeState(snap);
+        if (snap.state === 'disconnected' || snap.state === 'error') {
+          nativeReconnect();
+        }
+      }
+      return;
+    }
 
     if (forceReconnect) {
       this.replacedRetries = 0;
@@ -465,7 +600,7 @@ export class SakuraClient {
       system_info: telemetry,
       features: ['voice.playback', 'notifications'],
     };
-    if (!this.noiseWs && this.config.token) {
+    if (!this.noiseWs && !(this.usingNativeTransport && this.linkInfo.secure) && this.config.token) {
       payload.token = this.config.token;
     }
     this.registerStartedAt = Date.now();
@@ -601,6 +736,10 @@ export class SakuraClient {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'registered') {
+      if (this.usingNativeTransport) {
+        // Native transport already manages connection state, heartbeat & device_id
+        return;
+      }
       if (this.registerStartedAt > 0) {
         this.lastLatencyMs = Math.max(1, Date.now() - this.registerStartedAt);
       }
@@ -670,6 +809,13 @@ export class SakuraClient {
   }
 
   private sendRaw(obj: any): boolean {
+    if (this.usingNativeTransport) {
+      try {
+        return nativeSendJson(JSON.stringify(obj));
+      } catch {
+        return false;
+      }
+    }
     if (this.noiseWs) {
       return this.noiseWs.sendJson(obj);
     }
@@ -700,7 +846,7 @@ export class SakuraClient {
       device_id: this.config.deviceId,
       ...payload,
     };
-    if (!this.noiseWs && this.config.token) {
+    if (!this.noiseWs && !(this.usingNativeTransport && this.linkInfo.secure) && this.config.token) {
       fullPayload.token = this.config.token;
     }
 
@@ -823,7 +969,7 @@ export class SakuraClient {
       speak,
       ...(contextEnvelope ? { context_envelope: contextEnvelope } : {}),
     };
-    if (!this.noiseWs && this.config.token) {
+    if (!this.noiseWs && !(this.usingNativeTransport && this.linkInfo.secure) && this.config.token) {
       payload.token = this.config.token;
     }
     const ok = this.sendRaw(payload);
