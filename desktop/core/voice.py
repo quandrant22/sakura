@@ -546,8 +546,11 @@ class Player:
             if faded_cable:
                 self._cable_buf.extend(faded_cable)
 
-            self._ended = True
             self._finish_response()
+            if self._buf:
+                # Хвост fade-out (10 мс) доиграет и тихо завершится без ложного underrun
+                self._started = True
+                self._ended = True
 
     def buffer_bytes(self) -> int:
         with self._lock:

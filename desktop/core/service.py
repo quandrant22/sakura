@@ -55,7 +55,7 @@ SETTINGS_KEYS = frozenset(DEFAULT_SETTINGS) | {"autostart", "game_processes", "w
                                                "game_presence_default", "game_presence", "stage_enabled",
                                                "stage_subtitles_always", "game_not_processes", "game_autoclip",
                                                "game_duck", "wake_word_enabled", "watch_gesture_enabled",
-                                               "watch_gesture_target", "mic_routing_mode"}
+                                               "watch_gesture_target", "mic_routing_mode", "headphones_mode"}
 # Встроенный сценарий «Фокус» на сервере.
 FOCUS_SCENARIO_ID = "focus"
 
@@ -124,7 +124,9 @@ class CoreService:
         if saved is not None:
             app_launch.PREFS["yandex_music"] = bool(saved)
         out = dict(DEFAULT_SETTINGS)
-        out.update({k: v for k, v in self.settings.items().items() if k in SETTINGS_KEYS})
+        items = self.settings.items()
+        out.update({k: v for k, v in items.items() if k in SETTINGS_KEYS})
+        out["headphones_mode"] = bool(items["headphones_mode"]) if "headphones_mode" in items else bool(config.HEADPHONES_MODE)
         out["music_accessibility"] = app_launch.PREFS.get("yandex_music", True)
         out["device_id"] = config.DEVICE_ID
         out["extension_id"] = os.getenv("SAKURA_EXTENSION_ID", "")
@@ -334,7 +336,11 @@ class CoreService:
 
     async def cmd_stop_speaking(self, msg: dict):
         # «стоп»: озвучка прерывается, встроенные плееры — на паузу.
-        self.agent.player.interrupt()
+        interrupt = getattr(self.agent, "interrupt_speech", None)
+        if callable(interrupt):
+            interrupt()
+        else:
+            self.agent.player.interrupt()
         self.agent.set_state("idle")
         if self.media is not None:
             self.media.audio.stop_all()
@@ -345,7 +351,11 @@ class CoreService:
         hearing = self.agent.hearing
         if not hearing.mic_enabled:
             raise ApiError("mic_off", "микрофон выключен")
-        self.agent.player.interrupt()
+        interrupt = getattr(self.agent, "interrupt_speech", None)
+        if callable(interrupt):
+            interrupt()
+        else:
+            self.agent.player.interrupt()
         hearing.open_followup()
         self.agent.set_state("listening")
 
@@ -639,6 +649,9 @@ class CoreService:
             m = str(items["stt_model"] or "").strip().lower()
             if m:
                 config.GIGAAM_MODEL = m
+        if "headphones_mode" in items:
+            config.HEADPHONES_MODE = bool(items["headphones_mode"])
+            log.info("[voice] режим звука: %s", "наушники (VAD barge-in)" if config.HEADPHONES_MODE else "колонки (защита от эха)")
         agent = getattr(self, "_agent", None)
         hearing = getattr(agent, "hearing", None)
         if hearing is not None:

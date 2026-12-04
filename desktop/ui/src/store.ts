@@ -83,6 +83,8 @@ export interface AppState {
   listApps(): Promise<string[]>;
   previewScenario(text: string): Promise<void>;
   toggleMic(): Promise<void>;
+  /** Переключить режим звука: Наушники (VAD barge-in) / Колонки (защита от эха). */
+  toggleHeadphonesMode(): Promise<void>;
   /** «Говорить сейчас» без слова «Сакура» (короткий клик по ядру). */
   listenNow(): Promise<void>;
   /** Мгновенно остановить озвучку Сакуры (barge-in по клику на Орб). */
@@ -533,6 +535,28 @@ export function createAppStore(client: CoreClient) {
           const r = await client.call<{ mic: boolean }>("mic_toggle");
           const st = get().settings;
           if (st) set({ settings: { ...st, mic_enabled: r.mic } });
+        } catch (e) {
+          set({ toast: { text: errorText(e), level: "error" } });
+        }
+      },
+
+      async toggleHeadphonesMode() {
+        const cur = Boolean(get().settings?.headphones_mode ?? true);
+        const next = !cur;
+        try {
+          const r = await client.call<{ settings: Settings }>("settings_set", {
+            key: "headphones_mode",
+            value: next,
+          });
+          if (r?.settings) set({ settings: r.settings });
+          set({
+            toast: {
+              text: next
+                ? "Режим: Наушники (естественное перебивание голосом)"
+                : "Режим: Колонки (защита от эха и заиканий)",
+              level: "info",
+            },
+          });
         } catch (e) {
           set({ toast: { text: errorText(e), level: "error" } });
         }

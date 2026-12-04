@@ -882,8 +882,15 @@ class Hearing(threading.Thread):
 
                                 if consecutive_barge_frames >= getattr(config, "VAD_BARGE_IN_FRAMES", 8):
                                     log.info("[hearing] Естественный Barge-in VAD! Обнаружена речь пользователя во время реплики Сакуры.")
-                                    self.agent.player.interrupt()
+                                    try:
+                                        self._interrupt_agent_speech()
+                                    except Exception:  # noqa: BLE001
+                                        pass
                                     self._mute_until = 0.0
+                                    try:
+                                        self.agent.bus.emit("barge_in")
+                                    except Exception:  # noqa: BLE001
+                                        pass
                                     stop_rec.Reset()
                                     consecutive_barge_frames = 0
 
@@ -968,11 +975,18 @@ class Hearing(threading.Thread):
         except Exception as e:
             log.error(f"Слух упал: {e}")
 
+    def _interrupt_agent_speech(self):
+        fn = getattr(self.agent, "interrupt_speech", None)
+        if callable(fn):
+            fn()
+        else:
+            self.agent.player.interrupt()
+
     def _barge_in(self):
         """«Стоп» во время озвучки: остановить речь и очередь ответа, снять хвост глушения."""
         log.info("[hearing] перебивание: «стоп» во время озвучки")
         try:
-            self.agent.player.interrupt()
+            self._interrupt_agent_speech()
         except Exception:  # noqa: BLE001
             pass
         self._mute_until = 0.0

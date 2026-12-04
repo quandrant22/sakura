@@ -229,4 +229,32 @@ describe("store", () => {
     ]);
     expect(store.getState().gameMode).toBe(true);
   });
+
+  test("toggleHeadphonesMode переключает режим наушников/колонок через settings_set", async () => {
+    const c = new ScriptClient();
+    const store = createAppStore(c);
+    store.getState().init();
+    c.emit({
+      type: "settings",
+      settings: { quick_prompts: [], language: "ru", theme: "sakura-night", headphones_mode: true },
+    });
+    c.call = async (type, payload) => {
+      c.calls.push({ type, payload });
+      return {
+        settings: {
+          quick_prompts: [],
+          language: "ru",
+          theme: "sakura-night",
+          headphones_mode: Boolean(payload?.value),
+        },
+      } as never;
+    };
+    await store.getState().toggleHeadphonesMode();
+    expect(c.calls.at(-1)).toEqual({
+      type: "settings_set",
+      payload: { key: "headphones_mode", value: false },
+    });
+    expect(store.getState().settings?.headphones_mode).toBe(false);
+    expect(store.getState().toast?.text).toContain("Колонки");
+  });
 });

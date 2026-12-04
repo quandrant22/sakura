@@ -1,5 +1,5 @@
-// Настройки → «Голос»: чувствительность слова «Сакура», клавиша «говорить» (push-to-talk), таблица замен.
-import { Plus, X } from "lucide-react";
+// Настройки → «Голос»: режим наушников/колонок, чувствительность слова «Сакура», клавиша «говорить» (push-to-talk), таблица замен.
+import { Headphones, Plus, Volume2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { bridge } from "../bridge";
@@ -37,8 +37,47 @@ export function VoiceSection() {
     if (!ok && combo) { setMsg(`Сочетание ${combo} занято или неверно`); return; }
     await set("hotkey_talk", combo);
   };
+  const headphones = Boolean(s?.headphones_mode ?? true);
   return (
     <div className="px-4 pb-3 text-sm">
+      <div className="grid grid-cols-[220px_1fr] items-center gap-4 border-b border-line py-3">
+        <div>
+          <div className="text-ink">Режим вывода звука</div>
+          <div className="text-xs text-ink-dim">
+            {headphones
+              ? "Наушники: естественное перебивание голосом (VAD) и короткий хвост 0.1 с"
+              : "Колонки: защита от эха и заиканий (хвост 0.7 с, стоп-слова работают)"}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={!headphones}
+            onClick={() => void set("headphones_mode", false, "Включён режим колонок")}
+            className={
+              "flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors " +
+              (!headphones
+                ? "border-accent/50 bg-accent/15 text-ink"
+                : "border-line bg-panel2 text-ink-dim hover:text-ink")
+            }
+          >
+            <Volume2 size={14} /> Колонки
+          </button>
+          <button
+            type="button"
+            aria-pressed={headphones}
+            onClick={() => void set("headphones_mode", true, "Включён режим наушников")}
+            className={
+              "flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors " +
+              (headphones
+                ? "border-accent/50 bg-accent/15 text-ink"
+                : "border-line bg-panel2 text-ink-dim hover:text-ink")
+            }
+          >
+            <Headphones size={14} /> Наушники
+          </button>
+        </div>
+      </div>
       <div className="grid grid-cols-[220px_1fr] items-center gap-4 border-b border-line py-3">
         <div>
           <div className="text-ink">Вейк-ворд «Сакура»</div>

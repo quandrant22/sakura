@@ -257,6 +257,9 @@ class Agent:
         self._state       = "idle"
         self._state_since = time.monotonic()
         self._turn_gen    = 0
+        self._active_tts_turn: str | None = None
+        self._interrupted_tts_turns: list[str] = []
+        self._tts_suppressed_until: float = 0.0
         self._seen_kinds: set = set()  # типы сообщений сервера, уже записанные в лог
         self._state_lock  = threading.Lock()
         self.player  = Player(config.TTS_RATE)
@@ -296,6 +299,24 @@ class Agent:
     def set_state(self, state: str):
         # Публичное имя для hearing.py / presence.py
         self._set_state(state)
+
+    def interrupt_speech(self, *, suppress_sec: float = 1.5):
+        """Прервать текущую озвучку и отбросить запоздалые чанки этого же хода."""
+        from contextlib import nullcontext
+        lock = getattr(self, "_state_lock", None) or nullcontext()
+        with lock:
+            turn = getattr(self, "_active_tts_turn", None)
+            interrupted = getattr(self, "_interrupted_tts_turns", None)
+            if interrupted is None:
+                interrupted = []
+                self._interrupted_tts_turns = interrupted
+            if turn and turn not in interrupted:
+                interrupted.append(turn)
+                if len(interrupted) > 16:
+                    del interrupted[:-16]
+            self._active_tts_turn = None
+            self._tts_suppressed_until = time.monotonic() + max(0.0, suppress_sec)
+        self.player.interrupt()
 
     def submit_user_text(self, text: str, wake_detected_at: float | None = None,
                          timeline: dict | None = None, channel: str | None = None,
@@ -641,6 +662,8 @@ class Agent:
             try:
                 # ── Бинарный TTS-чанк (новый формат) ──────────────────────
                 if isinstance(raw, bytes):
+                    if time.monotonic() < getattr(self, "_tts_suppressed_until", 0.0):
+                        continue
                     self._set_state("speaking")
                     self.player.feed_binary(raw)
                     continue
@@ -689,6 +712,14 @@ class Agent:
                     spawn(self._vision_capture(data), name="vision-capture")
 
                 elif kind == "tts_chunk":
+                    turn_id = data.get("turn_id")
+                    if turn_id and turn_id in getattr(self, "_interrupted_tts_turns", ()):
+                        continue
+                    if not turn_id and time.monotonic() < getattr(self, "_tts_suppressed_until", 0.0):
+                        continue
+                    if turn_id:
+                        self._active_tts_turn = turn_id
+                        self._tts_suppressed_until = 0.0
                     # При первом чанке нового ответа — сбрасываем буфер
                     if self._state != "speaking":
                         self.player.interrupt()
@@ -696,6 +727,12 @@ class Agent:
                     self.player.feed(base64.b64decode(data["audio"]), data.get("sample_rate"), fmt="tts_chunk")
 
                 elif kind == "tts_end":
+                    turn_id = data.get("turn_id")
+                    if turn_id and turn_id in getattr(self, "_interrupted_tts_turns", ()):
+                        log.debug("[state] tts_end прерванного хода %s проигнорирован", turn_id)
+                        continue
+                    if turn_id and getattr(self, "_active_tts_turn", None) == turn_id:
+                        self._active_tts_turn = None
                     # idle — только когда буфер плеера доиграет
                     log.info(f"[state] tts_end получен (буфер {self.player.buffer_bytes()} байт)")
                     self.bus.emit("tts_end")
@@ -933,7 +970,7 @@ class Agent:
                 await _send_ack(R.failed("микрофон ПК выключен"))
                 return
             try:
-                self.player.interrupt()
+                self.interrupt_speech()
             except Exception:
                 pass
             hearing.open_followup()

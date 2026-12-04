@@ -1,10 +1,11 @@
 // Верхняя панель: стеклянный логотип SAKURA слева, сегментная панель доски в центре,
 // стеклянные кнопки уведомлений и окна справа; пустое место — перетаскивание окна.
 import { ActionCenter } from "./ControlSafety";
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Headphones, Minus, Square, Volume2, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { bridge } from "../bridge";
+import { useApp } from "../store";
 import { SakuraLogo } from "./SakuraLogo";
 
 /** center — содержимое центра (страницы доски на главной); пустое место остаётся перетаскиванием окна. */
@@ -32,6 +33,7 @@ export function TitleBar({ center }: { center?: ReactNode }) {
       {center ?? <div className="h-full flex-1" />}
 
       <div className="no-drag flex items-center gap-2.5">
+        <HeadphonesModeButton />
         <ActionCenter />
         <WinButton label="Свернуть" onClick={() => void bridge().window.minimize()}>
           <Minus size={17} />
@@ -45,6 +47,32 @@ export function TitleBar({ center }: { center?: ReactNode }) {
         </WinButton>
       </div>
     </header>
+  );
+}
+
+function HeadphonesModeButton() {
+  const headphones = useApp((s) => Boolean(s.settings?.headphones_mode ?? true));
+  const toggle = useApp((s) => s.toggleHeadphonesMode);
+  const label = headphones
+    ? "Режим наушников (естественное перебивание голосом) — нажми для режима колонок"
+    : "Режим колонок (защита от эха и заиканий) — нажми для режима наушников";
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={headphones}
+      title={label}
+      onClick={() => void toggle()}
+      className={
+        "liquid-pill flex h-[42px] items-center gap-2 rounded-2xl px-3 text-xs font-medium transition-all duration-200 active:scale-95 " +
+        (headphones
+          ? "border-accent/40 bg-accent/15 text-accent-light shadow-[0_0_16px_rgba(255,100,164,0.22)] hover:border-accent/60 hover:bg-accent/20"
+          : "text-ink-dim hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-ink")
+      }
+    >
+      {headphones ? <Headphones size={16} /> : <Volume2 size={16} />}
+      <span>{headphones ? "Наушники" : "Колонки"}</span>
+    </button>
   );
 }
 

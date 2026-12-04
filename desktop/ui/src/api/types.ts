@@ -76,6 +76,8 @@ export interface Settings {
   /** Папка, из которой агент браузера может загружать файлы (пусто — выключено). */
   browser_upload_dir?: string;
   mic_enabled?: boolean;
+  /** Режим наушников: True — естественный VAD barge-in; False — колонки (защита от эха и заиканий). */
+  headphones_mode?: boolean;
   core_ready?: boolean;
   [key: string]: unknown;
 }
