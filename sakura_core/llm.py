@@ -1583,13 +1583,38 @@ def _strip_leaked_tool_json(segment: str) -> str:
     return "".join(out)
 
 
+_MASTER_PUNCT_RE = re.compile(
+    r"(?<![А-Яа-яЁёA-Za-z0-9_-])мастер(?=[,!?.…])"
+)
+_MASTER_AFTER_DELIM_RE = re.compile(
+    r"([,;—–]\s+)мастер(?=(?:[,!?.…:;)]|\s*$))"
+)
+_MASTER_AFFECTION_RE = re.compile(
+    r"(?<![А-Яа-яЁёA-Za-z0-9_-])"
+    r"((?:мой|моего|моему|моим|дорогой|дорогого|дорогому|дорогим|"
+    r"любимый|любимого|любимому|любимым|милый|милого|милому|милым)\s+)"
+    r"мастер(а|у|ом|е)?(?![А-Яа-яЁёA-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+
+
+def _normalize_master_case(segment: str) -> str:
+    """Нормализовать обращение «мастер» -> «Мастер», не затрагивая термины (мастер-класс и т.п.)."""
+    if "мастер" not in segment:
+        return segment
+    segment = _MASTER_AFFECTION_RE.sub(lambda m: f"{m.group(1)}Мастер{m.group(2) or ''}", segment)
+    segment = _MASTER_PUNCT_RE.sub("Мастер", segment)
+    segment = _MASTER_AFTER_DELIM_RE.sub(r"\1Мастер", segment)
+    return segment
+
+
 def clean_reply(text: str) -> str:
-    """Убрать утечку внутренних JSON tool-call объектов вне markdown-блоков кода."""
+    """Убрать утечку внутренних JSON tool-call объектов и нормализовать обращение «Мастер»."""
     if not text:
         return ""
     parts = _FENCE_SPLIT_RE.split(text)
     cleaned_parts = [
-        part if i % 2 == 1 else _strip_leaked_tool_json(part)
+        part if i % 2 == 1 else _normalize_master_case(_strip_leaked_tool_json(part))
         for i, part in enumerate(parts)
     ]
     joined = "".join(cleaned_parts)
