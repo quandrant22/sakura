@@ -1,7 +1,7 @@
 Proverif 2.05. Cryptographic protocol verifier, by Bruno Blanchet, Vincent Cheval, and Marc Sylvestre
 model: xxpsk3_auth.pv (scripts/proverif_variants.py)
-commit: 3ccc9d7a680392ff71003e415015acec7fe7f715
-2026-11-03T09:20:30Z
+commit: 420c4c8d36bcf58f7abebdbcde81cef7748bebf3
+2026-12-19T10:34:36Z
 
 Linear part:
 exp(exp(gen,x),y) = exp(exp(gen,y),x)
@@ -1872,20 +1872,20 @@ Query not event(ClientPaired(words,x,s,e1,e2)) is false.
 --------------------------------------------------------------
 
 	Command being timed: "proverif /home/runner/work/_temp/pv/xxpsk3_auth.pv"
-	User time (seconds): 309.56
-	System time (seconds): 2.76
+	User time (seconds): 304.94
+	System time (seconds): 2.37
 	Percent of CPU this job got: 99%
-	Elapsed (wall clock) time (h:mm:ss or m:ss): 5:12.36
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 5:07.36
 	Average shared text size (kbytes): 0
 	Average unshared data size (kbytes): 0
 	Average stack size (kbytes): 0
 	Average total size (kbytes): 0
-	Maximum resident set size (kbytes): 2607656
+	Maximum resident set size (kbytes): 2607716
 	Average resident set size (kbytes): 0
-	Major (requiring I/O) page faults: 2
-	Minor (reclaiming a frame) page faults: 1232964
+	Major (requiring I/O) page faults: 5
+	Minor (reclaiming a frame) page faults: 1232956
 	Voluntary context switches: 21
-	Involuntary context switches: 2229
+	Involuntary context switches: 847
 	Swaps: 0
 	File system inputs: 0
 	File system outputs: 696
