@@ -14,6 +14,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -34,7 +35,7 @@ enum class PinchWakeMode(val prefValue: String, val badge: String) {
 
   companion object {
     fun fromPref(raw: String?): PinchWakeMode =
-      entries.firstOrNull { it.prefValue == raw } ?: SCREEN
+      entries.firstOrNull { it.prefValue == raw } ?: ALWAYS
   }
 }
 
@@ -42,53 +43,142 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   private var sensorManager: SensorManager? = null
   private var linearAccel: Sensor? = null
   private var gyroscope: Sensor? = null
+  private var offbodySensor: Sensor? = null
+  private var offbodyRegistered = false
+  private var onBody = true
+  private var isCharging = false
   private var wakeLock: PowerManager.WakeLock? = null
   private var sensorsRegistered = false
-  private var screenReceiverRegistered = false
+  private var stateReceiverRegistered = false
 
   private var detector: DoublePinchDetector? = null
+  private var useMl = true
+  private val mlWs = PinchMlModel.Workspace()
+  private val mlAx = FloatArray(PinchMlModel.WINDOW_SIZE)
+  private val mlAy = FloatArray(PinchMlModel.WINDOW_SIZE)
+  private val mlAz = FloatArray(PinchMlModel.WINDOW_SIZE)
+  private val mlGx = FloatArray(PinchMlModel.WINDOW_SIZE)
+  private val mlGy = FloatArray(PinchMlModel.WINDOW_SIZE)
+  private val mlGz = FloatArray(PinchMlModel.WINDOW_SIZE)
+  private var lastGx = 0f
+  private var lastGy = 0f
+  private var lastGz = 0f
+  private var mlHead = 0
+  private var mlCount = 0
+  private var mlStep = 0
+  private var mlStreak = 0
+  private var mlLastFireMs = 0L
+  private var mlLastLogMs = 0L
 
-  private val screenReceiver = object : BroadcastReceiver() {
+  private fun resetMlBuffer() {
+    mlHead = 0
+    mlCount = 0
+    mlStep = 0
+    mlStreak = 0
+  }
+
+  private val stateReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (getMode(this@SakuraPinchSensorService) != PinchWakeMode.SCREEN) return
       when (intent.action) {
-        Intent.ACTION_SCREEN_ON -> registerSensors()
-        Intent.ACTION_SCREEN_OFF -> unregisterSensors()
+        Intent.ACTION_POWER_CONNECTED -> {
+          isCharging = true
+          evaluateState()
+        }
+        Intent.ACTION_POWER_DISCONNECTED -> {
+          isCharging = false
+          evaluateState()
+        }
+        Intent.ACTION_SCREEN_ON,
+        Intent.ACTION_SCREEN_OFF -> evaluateState()
       }
     }
   }
+
+  private var sensorThread: android.os.HandlerThread? = null
+  private var sensorHandler: android.os.Handler? = null
 
   override fun onCreate() {
     super.onCreate()
     SakuraLinkClient.hydrateFromPrefs(applicationContext)
     ensureChannel()
-    startForegroundCompat()
     sensorManager = getSystemService(SensorManager::class.java)
     linearAccel = sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
     gyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    offbodySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT)
+    isCharging = readIsCharging()
+    registerOffbodySensor()
     val filter = IntentFilter().apply {
       addAction(Intent.ACTION_SCREEN_ON)
       addAction(Intent.ACTION_SCREEN_OFF)
+      addAction(Intent.ACTION_POWER_CONNECTED)
+      addAction(Intent.ACTION_POWER_DISCONNECTED)
     }
-    ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
-    screenReceiverRegistered = true
+    ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    stateReceiverRegistered = true
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val mode = getMode(this)
-    if (configuring || !SakuraLinkClient.latestTelemetry.watchGestureEnabled ||
-        intent?.action == ACTION_STOP || mode == PinchWakeMode.OFF) {
+    if (!startForegroundCompat()) {
       stopSelfCleanly()
       return START_NOT_STICKY
     }
-    startForegroundCompat()
+    isCharging = readIsCharging()
+    val mode = getMode(this)
+    val gestureEnabled = SakuraLinkClient.latestTelemetry.watchGestureEnabled
+    Log.i("SakuraWatch", "PinchService start: mode=$mode gesture=$gestureEnabled configuring=$configuring onBody=$onBody charging=$isCharging action=${intent?.action}")
+    if (configuring || !gestureEnabled || intent?.action == ACTION_STOP || mode == PinchWakeMode.OFF) {
+      runtimeStatus = if (configuring) "CONFIGURING" else if (!gestureEnabled) "DISABLED" else "OFF"
+      stopSelfCleanly()
+      return START_NOT_STICKY
+    }
+    registerOffbodySensor()
     applyMode(mode)
     return START_STICKY
+  }
+
+  private fun readIsCharging(): Boolean {
+    return try {
+      val bm = getSystemService(BatteryManager::class.java)
+      if (bm != null && bm.isCharging) return true
+      val sticky = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+      val status = sticky?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+      val plugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+      status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun registerOffbodySensor() {
+    if (offbodyRegistered) return
+    val mgr = sensorManager ?: return
+    val s = offbodySensor ?: return
+    if (mgr.registerListener(this, s, SensorManager.SENSOR_DELAY_NORMAL)) {
+      offbodyRegistered = true
+    }
+  }
+
+  private fun unregisterOffbodySensor() {
+    if (!offbodyRegistered) return
+    val mgr = sensorManager ?: return
+    offbodySensor?.let { mgr.unregisterListener(this, it) }
+    offbodyRegistered = false
+  }
+
+  private fun evaluateState() {
+    if (configuring || !SakuraLinkClient.latestTelemetry.watchGestureEnabled) {
+      runtimeStatus = if (configuring) "CONFIGURING" else "DISABLED"
+      releaseWakeLock()
+      unregisterSensors()
+      return
+    }
+    applyMode(getMode(this))
   }
 
   private fun applyMode(mode: PinchWakeMode) {
     when (mode) {
       PinchWakeMode.OFF -> {
+        runtimeStatus = "OFF"
         releaseWakeLock()
         unregisterSensors()
         stopSelfCleanly()
@@ -96,11 +186,32 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
       PinchWakeMode.SCREEN -> {
         releaseWakeLock()
         val pm = getSystemService(PowerManager::class.java)
-        if (pm?.isInteractive == true) registerSensors() else unregisterSensors()
+        val shouldListen = pm?.isInteractive == true && onBody && !isCharging
+        runtimeStatus = when {
+          isCharging -> "CHARGING"
+          !onBody -> "OFF_WRIST"
+          pm?.isInteractive != true -> "SCREEN_OFF"
+          else -> "ACTIVE"
+        }
+        if (shouldListen) registerSensors() else unregisterSensors()
       }
       PinchWakeMode.ALWAYS -> {
-        registerSensors()
-        if (sensorsRegistered) acquireWakeLock() else releaseWakeLock()
+        val shouldListen = onBody && !isCharging
+        if (shouldListen) {
+          registerSensors()
+          if (sensorsRegistered) {
+            runtimeStatus = "ACTIVE"
+            acquireWakeLock()
+          } else {
+            runtimeStatus = "UNAVAILABLE"
+            releaseWakeLock()
+          }
+        } else {
+          runtimeStatus = if (isCharging) "CHARGING" else "OFF_WRIST"
+          Log.i("SakuraWatch", "Pinch IMU paused (status=$runtimeStatus, onBody=$onBody, charging=$isCharging)")
+          releaseWakeLock()
+          unregisterSensors()
+        }
       }
     }
   }
@@ -126,17 +237,45 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     val mgr = sensorManager ?: return
     val accel = linearAccel
     val gyro = gyroscope
-    if (accel == null || gyro == null || !mgr.registerListener(this, gyro, 10_000) ||
-        !mgr.registerListener(this, accel, 10_000)) {
-      mgr.unregisterListener(this)
+    val ht = sensorThread ?: android.os.HandlerThread("SakuraPinchImu").apply {
+      start()
+      sensorThread = this
+      sensorHandler = android.os.Handler(looper)
+    }
+    val handler = sensorHandler ?: android.os.Handler(ht.looper).also { sensorHandler = it }
+    if (accel == null || gyro == null ||
+        !mgr.registerListener(this, gyro, 10_000, handler) ||
+        !mgr.registerListener(this, accel, 10_000, handler)) {
+      accel?.let { mgr.unregisterListener(this, it) }
+      gyro?.let { mgr.unregisterListener(this, it) }
       Log.w("SakuraWatch", "Pinch sensors unavailable")
       stopSelfCleanly()
       return
     }
-    val raw = getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE).getString(PROFILE, null)
-    detector = DoublePinchDetector(PinchProfile.decode(raw) ?: PinchProfile(), requireGyro = true) {
-      if (!configuring && SakuraLinkClient.latestTelemetry.watchGestureEnabled) {
-        SakuraGestureDispatcher.dispatchImuDoublePinch(applicationContext)
+    val prefs = getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
+    useMl = isMlEnabled(this)
+    resetMlBuffer()
+    if (useMl) {
+      Log.i("SakuraPinch", "Detector active: ML thr=${PinchMlModel.DEFAULT_THRESHOLD} win=${PinchMlModel.WINDOW_SIZE}")
+      detector = null
+    } else {
+      val raw = prefs.getString(PROFILE, null)
+      val profile = PinchProfile.decode(raw) ?: PinchProfile()
+      Log.i("SakuraPinch", "Detector active: classic custom=${raw != null} $profile")
+      detector = DoublePinchDetector(
+        profile = profile,
+        requireGyro = true,
+        preQuietMs = 260L,
+        isolationMs = 280L,
+        logger = { msg ->
+          if (msg.startsWith("Double pinch") || msg.startsWith("Burst cancel") || msg.startsWith("Peak")) {
+            Log.i("SakuraPinch", msg)
+          }
+        }
+      ) {
+        if (!configuring && onBody && !isCharging && SakuraLinkClient.latestTelemetry.watchGestureEnabled) {
+          SakuraGestureDispatcher.dispatchImuDoublePinch(applicationContext)
+        }
       }
     }
     sensorsRegistered = true
@@ -144,19 +283,74 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
 
   private fun unregisterSensors() {
     detector = null
+    resetMlBuffer()
     if (!sensorsRegistered) return
-    sensorManager?.unregisterListener(this)
+    val mgr = sensorManager
+    linearAccel?.let { mgr?.unregisterListener(this, it) }
+    gyroscope?.let { mgr?.unregisterListener(this, it) }
     sensorsRegistered = false
+    sensorThread?.quitSafely()
+    sensorThread = null
+    sensorHandler = null
   }
 
   override fun onSensorChanged(event: SensorEvent) {
-    val active = detector ?: return
+    if (event.sensor.type == Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT) {
+      val nowOnBody = (event.values.firstOrNull() ?: 1f) > 0.5f
+      if (nowOnBody != onBody) {
+        onBody = nowOnBody
+        Log.i("SakuraWatch", "Offbody state changed: onBody=$onBody")
+        evaluateState()
+      }
+      return
+    }
     val ms = event.timestamp / 1_000_000L
-    if (configuring || SystemClock.elapsedRealtime() - ms > 500L) {
-      active.reset()
+    val nowMs = SystemClock.elapsedRealtime()
+    if (configuring || !onBody || isCharging || nowMs - ms > 500L || nowMs < SakuraGestureDispatcher.hapticMuteUntilMs) {
+      detector?.reset()
+      resetMlBuffer()
       return
     }
     val v = event.values
+    if (useMl) {
+      when (event.sensor.type) {
+        Sensor.TYPE_GYROSCOPE -> {
+          lastGx = v[0]; lastGy = v[1]; lastGz = v[2]
+        }
+        Sensor.TYPE_LINEAR_ACCELERATION -> {
+          mlAx[mlHead] = v[0]; mlAy[mlHead] = v[1]; mlAz[mlHead] = v[2]
+          mlGx[mlHead] = lastGx; mlGy[mlHead] = lastGy; mlGz[mlHead] = lastGz
+          mlHead++
+          if (mlHead >= PinchMlModel.WINDOW_SIZE) mlHead = 0
+          if (mlCount < PinchMlModel.WINDOW_SIZE) {
+            mlCount++
+            return
+          }
+          mlStep++
+          if (mlStep < 3) return
+          mlStep = 0
+          val prob = PinchMlModel.predict(mlAx, mlAy, mlAz, mlGx, mlGy, mlGz, mlHead, mlWs)
+          if (prob >= PinchMlModel.DEFAULT_THRESHOLD) {
+            mlStreak++
+          } else {
+            mlStreak = 0
+          }
+          if (mlStreak >= 2 && ms - mlLastFireMs >= 1200L) {
+            mlLastFireMs = ms
+            mlStreak = 0
+            Log.i("SakuraPinch", "ML DOUBLE PINCH prob=${"%.3f".format(prob)} a=(${"%.1f".format(v[0])},${"%.1f".format(v[1])},${"%.1f".format(v[2])}) g=(${"%.2f".format(lastGx)},${"%.2f".format(lastGy)},${"%.2f".format(lastGz)})")
+            if (SakuraLinkClient.latestTelemetry.watchGestureEnabled) {
+              SakuraGestureDispatcher.dispatchImuDoublePinch(applicationContext)
+            }
+          } else if (prob >= 0.40f && ms - mlLastLogMs >= 500L) {
+            mlLastLogMs = ms
+            Log.i("SakuraPinch", "ML cand prob=${"%.3f".format(prob)} streak=$mlStreak g=(${"%.2f".format(lastGx)},${"%.2f".format(lastGy)},${"%.2f".format(lastGz)})")
+          }
+        }
+      }
+      return
+    }
+    val active = detector ?: return
     when (event.sensor.type) {
       Sensor.TYPE_GYROSCOPE -> active.onGyro(v[0], v[1], v[2], ms)
       Sensor.TYPE_LINEAR_ACCELERATION -> active.onLinearAccel(v[0], v[1], v[2], ms)
@@ -168,18 +362,20 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
 
   override fun onDestroy() {
     unregisterSensors()
+    unregisterOffbodySensor()
     releaseWakeLock()
-    if (screenReceiverRegistered) {
+    if (stateReceiverRegistered) {
       try {
-        unregisterReceiver(screenReceiver)
+        unregisterReceiver(stateReceiver)
       } catch (_: Exception) {}
-      screenReceiverRegistered = false
+      stateReceiverRegistered = false
     }
     super.onDestroy()
   }
 
   private fun stopSelfCleanly() {
     unregisterSensors()
+    unregisterOffbodySensor()
     releaseWakeLock()
     try {
       stopForeground(STOP_FOREGROUND_REMOVE)
@@ -206,7 +402,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     }
   }
 
-  private fun startForegroundCompat() {
+  private fun startForegroundCompat(): Boolean {
     val pi = PendingIntent.getActivity(
       this,
       4421,
@@ -221,14 +417,16 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
       .setShowWhen(false)
       .setContentIntent(pi)
       .build()
-    try {
+    return try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
       } else {
         startForeground(NOTIFICATION_ID, notif)
       }
+      true
     } catch (e: Exception) {
       Log.w("SakuraWatch", "Failed to promote pinch sensor service to foreground", e)
+      false
     }
   }
 
@@ -236,9 +434,24 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     private const val CHANNEL_ID = "sakura_pinch_sensor_v1"
     private const val NOTIFICATION_ID = 4421
     @Volatile var configuring = false
+    @Volatile var runtimeStatus: String = "IDLE"
+      private set
     const val PROFILE = "pinch_profile_v1"
     const val PREF_PINCH_MODE = "pinch_wake_mode_v2"
+    const val PREF_ML_ENABLED = "pinch_ml_enabled_v1"
     const val ACTION_STOP = "ru.sakura.mobile.wear.PINCH_SENSOR_STOP"
+
+    fun isMlEnabled(context: Context): Boolean =
+      context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
+        .getBoolean(PREF_ML_ENABLED, true)
+
+    fun setMlEnabled(context: Context, enabled: Boolean) {
+      context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
+        .edit()
+        .putBoolean(PREF_ML_ENABLED, enabled)
+        .apply()
+      if (!configuring) sync(context)
+    }
 
     fun getMode(context: Context): PinchWakeMode {
       val prefs = context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
@@ -255,7 +468,10 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
 
     fun sync(context: Context) {
       val intent = Intent(context, SakuraPinchSensorService::class.java)
-      if (!configuring && SakuraLinkClient.latestTelemetry.watchGestureEnabled && getMode(context) != PinchWakeMode.OFF) {
+      val mode = getMode(context)
+      val gesture = SakuraLinkClient.latestTelemetry.watchGestureEnabled
+      Log.i("SakuraWatch", "sync(): mode=$mode gesture=$gesture configuring=$configuring")
+      if (!configuring && gesture && mode != PinchWakeMode.OFF) {
         try {
           ContextCompat.startForegroundService(context, intent)
         } catch (_: Exception) {
