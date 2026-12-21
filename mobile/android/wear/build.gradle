@@ -11,8 +11,8 @@ android {
     applicationId 'ru.sakura.mobile'
     minSdk 30
     targetSdk rootProject.ext.targetSdkVersion
-    versionCode 23
-    versionName '2.4.2'
+    versionCode 24
+    versionName '2.5.0'
   }
 
   signingConfigs {

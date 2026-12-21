@@ -69,12 +69,48 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   private var mlStreak = 0
   private var mlLastFireMs = 0L
   private var mlLastLogMs = 0L
+  private var gyroMuteUntilMs = 0L
+  private var mlThreshold = DEFAULT_ML_THRESHOLD
+  private val eventLogger = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+    Thread(r, "SakuraPinchLog").apply { isDaemon = true }
+  }
 
   private fun resetMlBuffer() {
     mlHead = 0
     mlCount = 0
     mlStep = 0
     mlStreak = 0
+  }
+
+  private fun snapshotAndLogEvent(tsMs: Long, prob: Float, thr: Float) {
+    val n = PinchMlModel.WINDOW_SIZE
+    val sb = StringBuilder(n * 42)
+    val evId = System.currentTimeMillis()
+    for (i in 0 until n) {
+      var idx = mlHead + i
+      if (idx >= n) idx -= n
+      sb.append(evId).append(',').append(tsMs).append(',')
+        .append("%.3f".format(java.util.Locale.US, prob)).append(',')
+        .append("%.2f".format(java.util.Locale.US, thr)).append(',')
+        .append("%.3f".format(java.util.Locale.US, mlAx[idx])).append(',')
+        .append("%.3f".format(java.util.Locale.US, mlAy[idx])).append(',')
+        .append("%.3f".format(java.util.Locale.US, mlAz[idx])).append(',')
+        .append("%.3f".format(java.util.Locale.US, mlGx[idx])).append(',')
+        .append("%.3f".format(java.util.Locale.US, mlGy[idx])).append(',')
+        .append("%.3f".format(java.util.Locale.US, mlGz[idx])).append('\n')
+    }
+    val payload = sb.toString()
+    val ctx = applicationContext
+    eventLogger.execute {
+      try {
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        if (!dir.exists()) dir.mkdirs()
+        val f = java.io.File(dir, EVENTS_LOG_FILE)
+        if (f.exists() && f.length() > EVENTS_LOG_MAX_BYTES) return@execute
+        val header = if (!f.exists() || f.length() == 0L) "event_id,ts_ms,prob,thr,ax,ay,az,gx,gy,gz\n" else ""
+        f.appendText(header + payload)
+      } catch (_: Exception) {}
+    }
   }
 
   private val stateReceiver = object : BroadcastReceiver() {
@@ -254,9 +290,11 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     }
     val prefs = getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
     useMl = isMlEnabled(this)
+    mlThreshold = getMlThreshold(this)
     resetMlBuffer()
+    gyroMuteUntilMs = 0L
     if (useMl) {
-      Log.i("SakuraPinch", "Detector active: ML thr=${PinchMlModel.DEFAULT_THRESHOLD} win=${PinchMlModel.WINDOW_SIZE}")
+      Log.i("SakuraPinch", "Detector active: ML thr=$mlThreshold gyroLock=$GYRO_LOCKOUT_RAD_S win=${PinchMlModel.WINDOW_SIZE}")
       detector = null
     } else {
       val raw = prefs.getString(PROFILE, null)
@@ -316,8 +354,17 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
       when (event.sensor.type) {
         Sensor.TYPE_GYROSCOPE -> {
           lastGx = v[0]; lastGy = v[1]; lastGz = v[2]
+          val gSq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+          if (gSq > GYRO_LOCKOUT_SQ) {
+            gyroMuteUntilMs = nowMs + GYRO_LOCKOUT_MS
+            resetMlBuffer()
+          }
         }
         Sensor.TYPE_LINEAR_ACCELERATION -> {
+          if (nowMs < gyroMuteUntilMs) {
+            resetMlBuffer()
+            return
+          }
           mlAx[mlHead] = v[0]; mlAy[mlHead] = v[1]; mlAz[mlHead] = v[2]
           mlGx[mlHead] = lastGx; mlGy[mlHead] = lastGy; mlGz[mlHead] = lastGz
           mlHead++
@@ -330,7 +377,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
           if (mlStep < 3) return
           mlStep = 0
           val prob = PinchMlModel.predict(mlAx, mlAy, mlAz, mlGx, mlGy, mlGz, mlHead, mlWs)
-          if (prob >= PinchMlModel.DEFAULT_THRESHOLD) {
+          if (prob >= mlThreshold) {
             mlStreak++
           } else {
             mlStreak = 0
@@ -338,13 +385,14 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
           if (mlStreak >= 2 && ms - mlLastFireMs >= 1200L) {
             mlLastFireMs = ms
             mlStreak = 0
-            Log.i("SakuraPinch", "ML DOUBLE PINCH prob=${"%.3f".format(prob)} a=(${"%.1f".format(v[0])},${"%.1f".format(v[1])},${"%.1f".format(v[2])}) g=(${"%.2f".format(lastGx)},${"%.2f".format(lastGy)},${"%.2f".format(lastGz)})")
+            Log.i("SakuraPinch", "ML DOUBLE PINCH prob=${"%.3f".format(prob)} thr=$mlThreshold a=(${"%.1f".format(v[0])},${"%.1f".format(v[1])},${"%.1f".format(v[2])}) g=(${"%.2f".format(lastGx)},${"%.2f".format(lastGy)},${"%.2f".format(lastGz)})")
+            snapshotAndLogEvent(System.currentTimeMillis(), prob, mlThreshold)
             if (SakuraLinkClient.latestTelemetry.watchGestureEnabled) {
               SakuraGestureDispatcher.dispatchImuDoublePinch(applicationContext)
             }
           } else if (prob >= 0.40f && ms - mlLastLogMs >= 500L) {
             mlLastLogMs = ms
-            Log.i("SakuraPinch", "ML cand prob=${"%.3f".format(prob)} streak=$mlStreak g=(${"%.2f".format(lastGx)},${"%.2f".format(lastGy)},${"%.2f".format(lastGz)})")
+            Log.i("SakuraPinch", "ML cand prob=${"%.3f".format(prob)} thr=$mlThreshold streak=$mlStreak g=(${"%.2f".format(lastGx)},${"%.2f".format(lastGy)},${"%.2f".format(lastGz)})")
           }
         }
       }
@@ -364,6 +412,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     unregisterSensors()
     unregisterOffbodySensor()
     releaseWakeLock()
+    eventLogger.shutdown()
     if (stateReceiverRegistered) {
       try {
         unregisterReceiver(stateReceiver)
@@ -439,7 +488,39 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
     const val PROFILE = "pinch_profile_v1"
     const val PREF_PINCH_MODE = "pinch_wake_mode_v2"
     const val PREF_ML_ENABLED = "pinch_ml_enabled_v1"
+    const val PREF_ML_THRESHOLD = "pinch_ml_thr_v1"
+    const val DEFAULT_ML_THRESHOLD = 0.88f
+    private const val GYRO_LOCKOUT_RAD_S = 2.8f
+    private const val GYRO_LOCKOUT_SQ = GYRO_LOCKOUT_RAD_S * GYRO_LOCKOUT_RAD_S
+    private const val GYRO_LOCKOUT_MS = 700L
+    const val EVENTS_LOG_FILE = "pinch_events.csv"
+    private const val EVENTS_LOG_MAX_BYTES = 500_000L
+    val THRESHOLD_PRESETS = floatArrayOf(0.78f, 0.88f, 0.94f)
     const val ACTION_STOP = "ru.sakura.mobile.wear.PINCH_SENSOR_STOP"
+
+    fun getMlThreshold(context: Context): Float =
+      context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
+        .getFloat(PREF_ML_THRESHOLD, DEFAULT_ML_THRESHOLD)
+
+    fun setMlThreshold(context: Context, threshold: Float) {
+      context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
+        .edit()
+        .putFloat(PREF_ML_THRESHOLD, threshold)
+        .apply()
+      if (!configuring) sync(context)
+    }
+
+    fun nextMlThreshold(current: Float): Float = when {
+      current < 0.83f -> 0.88f
+      current < 0.91f -> 0.94f
+      else -> 0.78f
+    }
+
+    fun thresholdLabel(thr: Float): String = when {
+      thr < 0.83f -> "Мягкий (0.78)"
+      thr < 0.91f -> "Средний (0.88)"
+      else -> "Строгий (0.94)"
+    }
 
     fun isMlEnabled(context: Context): Boolean =
       context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)

@@ -145,6 +145,13 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
       SakuraPinchSensorService.setMlEnabled(this, !mlOn)
       menu()
     }
+    if (mlOn) {
+      val thr = SakuraPinchSensorService.getMlThreshold(this)
+      button("Порог: ${SakuraPinchSensorService.thresholdLabel(thr)}") {
+        SakuraPinchSensorService.setMlThreshold(this, SakuraPinchSensorService.nextMlThreshold(thr))
+        menu()
+      }
+    }
     button("Калибровка") { prepare() }
     button("Проверка движений") { testMovement(profile ?: PinchProfile()) }
     button("Телефон") { phone() }
@@ -256,6 +263,7 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     button("1. Щипки (30 сек)", true) { startCollect("pinch", 30_000L, "Мягкие двойные щипки раз в 2 сек") }
     button("2. Клавиатура (20 сек)") { startCollect("typing", 20_000L, "Печатай обычно на клавиатуре") }
     button("3. Рука / фон (20 сек)") { startCollect("idle", 20_000L, "Поправляй часы, двигай рукой") }
+    button("4. Ходьба / руль / быт (30 сек)") { startCollect("daily", 30_000L, "Ходьба, руль, двери, обычные дела") }
     if (f.exists() && f.length() > 0) {
       button("Очистить файл") {
         f.delete()
