@@ -162,7 +162,7 @@ VOSK_STT_RATE   = 16000
 # прямым путём model.forward + decoding.decode (см. core/hearing.py).
 # Откат на Vosk одной строкой в .env: STT_ENGINE=vosk
 STT_ENGINE    = os.getenv("STT_ENGINE", "gigaam").strip().lower()  # gigaam | vosk
-GIGAAM_MODEL  = os.getenv("GIGAAM_MODEL", "v2_ctc")
+GIGAAM_MODEL  = os.getenv("GIGAAM_MODEL", "v4_ctc")
 GIGAAM_DEVICE = os.getenv("GIGAAM_DEVICE", "cpu").strip().lower()  # НЕ cuda
 # Легаси-переключатель (старый .env): GIGAAM_ENABLED=0 тоже отключает GigaAM.
 GIGAAM_ENABLED = os.getenv("GIGAAM_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")

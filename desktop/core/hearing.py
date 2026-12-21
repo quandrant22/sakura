@@ -302,8 +302,37 @@ def _audio_seconds(audio) -> float:
         return 0.0
 
 
+def _is_v4_model(model_name: str) -> bool:
+    """Модель GigaAM v4 (ai-sage/GigaAM-v4 через HuggingFace transformers)."""
+    return (model_name or "").strip().lower().startswith("v4")
+
+
+def _giga_v4_revision(model_name: str) -> str:
+    """v4_ctc / v4_e2e_ctc → 'ctc', всё остальное v4* → 'rnnt'."""
+    low = (model_name or "").strip().lower()
+    return "ctc" if "ctc" in low else "rnnt"
+
+
+def _giga_v4_load_model(model_name: str, device: str = "cpu"):
+    """Загружает ai-sage/GigaAM-v4 через transformers (RU+EN dual-head)."""
+    from transformers import AutoModel
+    rev = _giga_v4_revision(model_name)
+    kwargs = {"revision": rev, "trust_remote_code": True}
+    try:
+        model = AutoModel.from_pretrained("ai-sage/GigaAM-v4", fp16_encoder=False, **kwargs)
+    except TypeError:
+        model = AutoModel.from_pretrained("ai-sage/GigaAM-v4", **kwargs)
+    if hasattr(model, "to"):
+        model = model.to(device)
+    if hasattr(model, "eval"):
+        model.eval()
+    return model
+
+
 def _load_gigaam_one(model_name: str, device: str):
-    """Загружает одну модель GigaAM. Исключение — если не вышло."""
+    """Загружает одну модель GigaAM (v2/v3 или v4). Исключение — если не вышло."""
+    if _is_v4_model(model_name):
+        return _giga_v4_load_model(model_name, device)
     with warnings.catch_warnings():
         # Глушим FutureWarning про weights_only (внутри torch.load
         # в gigaam) — безобиден, но засоряет вывод. Проверено.
@@ -482,6 +511,8 @@ class SpeechRecognizer:
         a = _np.ascontiguousarray(audio, dtype=_np.float32).ravel()
         if a.size == 0:
             return ""
+        if _is_v4_model(model_name):
+            return self._run_gigaam_v4(model, a, model_name)
         wav = torch.from_numpy(a).unsqueeze(0)
         length = torch.tensor([wav.shape[-1]])
         with torch.inference_mode():
@@ -498,6 +529,28 @@ class SpeechRecognizer:
         # но _add_smart_punctuation не трогает текст, где пунктуация уже есть.
         text = _post_process(text)
         return text
+
+    @staticmethod
+    def _run_gigaam_v4(model, audio_f32, model_name: str = "") -> str:
+        """Прямой инференс ai-sage/GigaAM-v4 (RU+EN dual-head) из памяти без ffmpeg."""
+        inner = getattr(model, "model", model)
+        want_raw = "raw" in (model_name or "").lower()
+        dev = getattr(inner, "_device", None)
+        if dev is None and hasattr(inner, "parameters"):
+            try:
+                dev = next(inner.parameters()).device
+            except StopIteration:
+                dev = torch.device("cpu")
+        wav = torch.from_numpy(audio_f32).unsqueeze(0).to(device=dev or "cpu", dtype=torch.float32)
+        lengths = torch.tensor([wav.shape[-1]], device=wav.device, dtype=torch.long)
+        with torch.inference_mode():
+            encoded, encoded_lengths = inner.forward(wav, lengths, None)
+            decoded = inner._decode(encoded, encoded_lengths, lengths, False)
+        key = "raw" if want_raw and "raw" in decoded else ("e2e" if "e2e" in decoded else next(iter(decoded), ""))
+        items = decoded.get(key) if key else None
+        text = items[0][0] if items and len(items) > 0 else ""
+        text = (text or "").strip()
+        return _post_process(text) if want_raw else text
 
     def _run_vosk(self, model, audio) -> str:
         """Распознаёт аудио через Vosk с пост-обработкой."""
