@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 
@@ -24,9 +25,10 @@ DEFAULT_SETTINGS = {
     "theme": "sakura-night",
     "voice_volume": 50,
     "cable_volume": 85,
-    "stt_model": "v2_ctc",
+    "stt_model": config.GIGAAM_MODEL if config.STT_ENGINE != "vosk" and config.GIGAAM_ENABLED else "vosk",
     # Зрение (docs/VISION.md): поглядывать без просьбы — только с разрешения.
     "vision_glance_allowed": False,
+    "computer_control_allowed": False,
     "vision_private": [],
     # Экран Сакуры (desktop/core/screens.py): монитор для зрения, рисования и оверлея; None — основной.
     "target_display": None,
@@ -82,6 +84,8 @@ class CoreService:
             from desktop.core.settings import Settings
             settings = Settings(os.path.join(config.DATA_DIR, "ui_settings.json"))
         self.settings = settings
+        self._stt_revision = 0
+        self._stt_lock = threading.Lock()
         if hands is None:
             from desktop.core import hands
         self.hands = hands
@@ -127,7 +131,9 @@ class CoreService:
         out = dict(DEFAULT_SETTINGS)
         items = self.settings.items()
         out.update({k: v for k, v in items.items() if k in SETTINGS_KEYS})
-        out["headphones_mode"] = bool(items["headphones_mode"]) if "headphones_mode" in items else bool(config.HEADPHONES_MODE)
+        out["headphones_mode"] = (
+            bool(items["headphones_mode"]) if "headphones_mode" in items else bool(config.HEADPHONES_MODE)
+        )
         out["music_accessibility"] = app_launch.PREFS.get("yandex_music", True)
         out["device_id"] = config.DEVICE_ID
         out["extension_id"] = os.getenv("SAKURA_EXTENSION_ID", "")
@@ -216,7 +222,11 @@ class CoreService:
             what = "Перезагружаю" if data.get("action") == "restart" else "Выключаю"
             seconds = int(data.get("seconds") or 0)
             self._emit({"type": "power_pending", "action": data.get("action"), "seconds": seconds})
-            msg = f"{what} компьютер через {seconds} секунд. Скажи «отмени», чтобы остановить." if seconds > 0 else f"{what} компьютер."
+            msg = (
+                f"{what} компьютер через {seconds} секунд. Скажи «отмени», чтобы остановить."
+                if seconds > 0
+                else f"{what} компьютер."
+            )
             self.chat.reply(msg, kind="proactive")
 
         elif event == "power_cancelled":
@@ -310,6 +320,7 @@ class CoreService:
         c("config_set", self.cmd_config_set)
         c("sound_test", self.cmd_sound_test)
         c("mic_level", self.cmd_mic_level)
+        c("stt_status", self.cmd_stt_status)
         c("secrets_set", self.cmd_secrets_set)
         c("extension_set", self.cmd_extension_set)
         c("browser_resume", self.cmd_browser_resume)
@@ -512,6 +523,13 @@ class CoreService:
         await asyncio.to_thread(lambda: (sd.play(wave, rate, device=device), sd.wait()))
         return {"ok": True}
 
+    async def cmd_stt_status(self, msg: dict):
+        hearing = getattr(self._agent, "hearing", None)
+        rec = getattr(hearing, "recognizer", None)
+        info = rec.diagnostics() if rec else {"active": "none", "reason": "распознавание ещё не готово"}
+        return {**info, "stream_ready": bool(getattr(hearing, "stream_ready", False)),
+                "mic_enabled": bool(getattr(hearing, "mic_enabled", False))}
+
     async def cmd_mic_level(self, msg: dict):
         """Уровень фона микрофона (dBFS) по оценке слуха — для индикатора в мастере."""
         hearing = getattr(self._agent, "hearing", None)
@@ -520,7 +538,7 @@ class CoreService:
                 "mic_enabled": bool(getattr(hearing, "mic_enabled", False))}
 
     async def cmd_companion_status(self, msg: dict):
-        from desktop.core.features import get_call_mode_manager, get_watch_along_manager, get_husk_agent_bridge
+        from desktop.core.features import get_call_mode_manager, get_husk_agent_bridge, get_watch_along_manager
         cm = get_call_mode_manager()
         wa = get_watch_along_manager()
         husk = get_husk_agent_bridge()
@@ -580,7 +598,10 @@ class CoreService:
             if path:
                 self._emit({"type": "clip_saved", "path": str(path)})
                 if self._agent and getattr(self._agent, "_state", "") not in ("speaking", "thinking"):
-                    self._agent.submit_user_text("[Геймплей]: Скажи коротко: «Момент заклипан, Мастер! Видео сохранено в папку Clips.»", source="clip")
+                    self._agent.submit_user_text(
+                        "[Геймплей]: Скажи коротко: «Момент заклипан, Мастер! Видео сохранено в папку Clips.»",
+                        source="clip",
+                    )
                 return {"text": f"Клип сохранён: {path.name}", "path": str(path)}
             return {"text": "Не удалось сохранить клип"}
         if kind == "clear_ink":
@@ -590,7 +611,10 @@ class CoreService:
             return {"text": "Чернила стёрты"}
         if kind == "draw_demo_ink":
             from desktop.core.features import get_ink_manager
-            get_ink_manager().draw("circle 400 300 200 200; arrow 250 150 380 280; text 400 520 Интерактивная зона Сакуры")
+
+            get_ink_manager().draw(
+                "circle 400 300 200 200; arrow 250 150 380 280; text 400 520 Интерактивная зона Сакуры"
+            )
             return {"text": "Нарисовала подсказку на экране"}
         if kind in ("toggle_game_mode", "toggle_companion_mode"):
             cur_active = self._games.manual_active if (hasattr(self, "_games") and self._games) else False
@@ -636,7 +660,17 @@ class CoreService:
         key = msg.get("key")
         if key not in SETTINGS_KEYS:
             raise ApiError("bad_request", f"нельзя менять настройку: {key}")
+        if key == "computer_control_allowed" and type(msg.get("value")) is not bool:
+            raise ApiError("bad_request", "нужно явное разрешение на управление")
+        if key == "stt_model" and msg.get("value") not in (
+            "vosk", "v2_ctc", "v3_ctc", "v3_e2e_ctc", "multilingual_ctc", "v4_ctc", "v4_rnnt",
+        ):
+            raise ApiError("bad_request", "неизвестная модель распознавания")
         self.settings.set(key, msg.get("value"))
+        if key == "computer_control_allowed" and not msg["value"]:
+            task = getattr(self._agent, "_window_task", None)
+            if task is not None:
+                task.cancelled = True
         self._apply_voice_settings()
         if key == "target_display":
             from desktop.core import screens
@@ -690,25 +724,32 @@ class CoreService:
                     want_engine, want_model = "vosk", config.GIGAAM_MODEL
                 else:
                     want_engine, want_model = "gigaam", m
-                changed = (
-                    want_engine != str(getattr(config, "STT_ENGINE", "gigaam")).strip().lower()
-                    or (want_engine == "gigaam" and want_model != str(getattr(config, "GIGAAM_MODEL", "v2_ctc")).strip().lower())
+                changed = want_engine != str(getattr(config, "STT_ENGINE", "gigaam")).strip().lower() or (
+                    want_engine == "gigaam"
+                    and want_model != str(getattr(config, "GIGAAM_MODEL", config.DEFAULT_GIGAAM_MODEL)).strip().lower()
                 )
                 config.STT_ENGINE = want_engine
                 if want_engine == "gigaam":
                     config.GIGAAM_MODEL = want_model
                 rec = getattr(hearing, "recognizer", None) if hearing is not None else None
                 if changed and rec is not None and callable(getattr(rec, "reload", None)):
-                    import threading as _th
+                    self._stt_revision += 1
+                    revision = self._stt_revision
+
                     def _do_reload(r=rec, eng=want_engine, mdl=want_model):
                         try:
-                            r.reload(engine=eng, model_name=mdl if eng == "gigaam" else None)
+                            with self._stt_lock:
+                                if revision == self._stt_revision:
+                                    r.reload(engine=eng, model_name=mdl if eng == "gigaam" else None)
                         except Exception as e:
                             log.warning("[STT] ошибка переключения модели на %s/%s: %s", eng, mdl, e)
-                    _th.Thread(target=_do_reload, daemon=True).start()
+                    threading.Thread(target=_do_reload, daemon=True).start()
         if "headphones_mode" in items:
             config.HEADPHONES_MODE = bool(items["headphones_mode"])
-            log.info("[voice] режим звука: %s", "наушники (VAD barge-in)" if config.HEADPHONES_MODE else "колонки (защита от эха)")
+            log.info(
+                "[voice] режим звука: %s",
+                "наушники (VAD barge-in)" if config.HEADPHONES_MODE else "колонки (защита от эха)",
+            )
         if hearing is not None:
             hearing.wake_sensitivity = str(items.get("wake_sensitivity") or "auto")
             hearing.wake_word_enabled = bool(items.get("wake_word_enabled", True))
@@ -943,6 +984,9 @@ class CoreService:
             if player is not None:
                 player.interrupt()
             browser_agent = getattr(agent, "browser_agent", None)
+            task = getattr(agent, "_window_task", None)
+            if task is not None:
+                task.cancelled = True
             if browser_agent is not None:
                 browser_agent.cancel_all()  # задачи в браузере тоже останавливаются
             try:
@@ -1072,12 +1116,18 @@ class CoreService:
         """Автозапуск подсистем Capri Companion Suite при старте ядра."""
         try:
             from desktop.core.features import (
-                get_husk_manager, get_ink_manager, get_clip_buffer,
-                get_care_manager, get_lookout_engine
+                get_care_manager,
+                get_clip_buffer,
+                get_husk_manager,
+                get_ink_manager,
+                get_lookout_engine,
             )
             # 1. Husk manager (тело для AI-агентов)
             husk = get_husk_manager()
-            husk.on_notify = lambda title, text: self._emit({"type": "notify", "text": f"{title}: {text}", "level": "info"})
+            husk.on_notify = lambda title, text: self._emit(
+                {"type": "notify", "text": f"{title}: {text}", "level": "info"}
+            )
+
             def _husk_say(text: str):
                 self._emit({"type": "notify", "text": text, "level": "info"})
                 if self._agent and getattr(self._agent, "_state", "") not in ("speaking", "thinking"):
@@ -1098,7 +1148,9 @@ class CoreService:
 
             # 4. Care manager -> периодические напоминания
             care = get_care_manager()
-            care.on_care_nudge = lambda k, msg: self._emit({"type": "notify", "text": f"Сакура: {msg}", "level": "info"})
+            care.on_care_nudge = lambda k, msg: self._emit(
+                {"type": "notify", "text": f"Сакура: {msg}", "level": "info"}
+            )
 
             # 5. Lookout engine
             lookout = get_lookout_engine()
@@ -1112,7 +1164,9 @@ class CoreService:
 
             def _send_game(msg: dict):
                 if self._agent is not None:
-                    self._agent.send_threadsafe({**msg, "device_id": config.DEVICE_ID, "token": config.WS_TOKEN.strip()})
+                    self._agent.send_threadsafe(
+                        {**msg, "device_id": config.DEVICE_ID, "token": config.WS_TOKEN.strip()}
+                    )
 
             self._games = GameDirector(self.settings, emit=self._emit, send_server=_send_game, bus=self.bus,
                                        clips=clips)
@@ -1127,11 +1181,17 @@ class CoreService:
 
             # 6. Call Mode & Watch Along loopback speech listener (захват речи друга из Discord/видео)
             from desktop.core.features import (
-                get_call_mode_manager, get_watch_along_manager, get_loopback_speech_listener
+                get_call_mode_manager,
+                get_loopback_speech_listener,
+                get_watch_along_manager,
             )
             cm = get_call_mode_manager()
-            cm.on_say_in_call = lambda text: self._emit({"type": "notify", "text": f"Сакура (в звонок): {text}", "level": "info"})
-            cm.on_notify = lambda title, text: self._emit({"type": "notify", "text": f"{title}: {text}", "level": "info"})
+            cm.on_say_in_call = lambda text: self._emit(
+                {"type": "notify", "text": f"Сакура (в звонок): {text}", "level": "info"}
+            )
+            cm.on_notify = lambda title, text: self._emit(
+                {"type": "notify", "text": f"{title}: {text}", "level": "info"}
+            )
 
             wa = get_watch_along_manager()
             wa.on_comment = lambda text: self._emit({"type": "notify", "text": f"Сакура: {text}", "level": "info"})
@@ -1160,7 +1220,7 @@ class CoreService:
                 speaker_label = speaker_name or "Друг"
 
                 # 1. Уведомление в UI с конкретным именем участника
-                resp = cm.process_caller_speech(text, speaker_name=speaker_label)
+                cm.process_caller_speech(text, speaker_name=speaker_label)
                 now = time.monotonic()
                 has_sakura = bool(re.search(r'\bсакур[а-я]*\b', clean))
 
@@ -1172,7 +1232,11 @@ class CoreService:
                             if is_master:
                                 prompt = f"[В звонке Discord говорит Мастер]: \"{text}\". Ответь Мастеру."
                             else:
-                                prompt = f"[В звонке Discord говорит {speaker_label}]: \"{text}\". Ответь {speaker_label} едко, с сарказмом и в характере Сакуры, коротко в 1 предложение, обратившись к нему по имени."
+                                prompt = (
+                                    f'[В звонке Discord говорит {speaker_label}]: "{text}". '
+                                    f"Ответь {speaker_label} едко, с сарказмом и в характере Сакуры, "
+                                    "коротко в 1 предложение, обратившись к нему по имени."
+                                )
                             self._agent.submit_user_text(prompt, source="call")
 
             loopback = get_loopback_speech_listener()
@@ -1184,7 +1248,10 @@ class CoreService:
                 loopback.recognizer = getattr(self._agent.hearing, "recognizer", None)
             loopback.start()
 
-            log.info("[companion] Все подсистемы Capri Suite (Husk, Ink, Clips, Care, Lookout, LoopbackSpeech) успешно запущены")
+            log.info(
+                "[companion] Все подсистемы Capri Suite (Husk, Ink, Clips, Care, Lookout, LoopbackSpeech) "
+                "успешно запущены"
+            )
         except Exception as e:
             log.warning("[companion] Ошибка инициализации подсистем: %s", e)
 

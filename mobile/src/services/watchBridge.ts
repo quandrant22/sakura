@@ -49,6 +49,7 @@ let lastJson = '';
 let snapshotSeq = 0;
 let unsubscribeMic: (() => void) | null = null;
 let gesturePending = false;
+let bridgeGeneration = 0;
 let lastBattery: { level: number; at: number } | null = null;
 
 async function ensureBluetoothConnectPermission(): Promise<void> {
@@ -207,9 +208,15 @@ async function push(force = false) {
 }
 
 async function handleGestureWake(request: Record<string, unknown>) {
+  const generation = bridgeGeneration;
+  const active = () => started && generation === bridgeGeneration;
   const settings = usePhoneSettingsStore.getState();
   const reqId = typeof request.req_id === 'string' ? request.req_id : null;
-  const fail = (message: string) => sendWatchError(reqId, message);
+  const fail = (message: string) => {
+    if (!active()) return;
+    console.warn('[SakuraWatch] gesture_wake fail:', reqId, message);
+    return sendWatchError(reqId, message);
+  };
   if (!settings.watch_gesture_enabled) return fail('Жест отключён на телефоне');
   if (gesturePending || useWakeControlStore.getState().micBusy) return fail('Микрофон занят');
   if (sakuraClient.getStatus() !== 'connected') return fail('Нет связи с VPS');
@@ -229,14 +236,16 @@ async function handleGestureWake(request: Record<string, unknown>) {
       const res = await sakuraClient.call('remote_command', {
         target, action: 'voice.listen_now', arg: 'watch_gesture', confirmed: true, await_result: true,
       }, 6000);
-      if (res.type !== 'remote_command_ok' || res.target !== target || res.status !== 'done' || res.ok !== true) {
+      if (!active()) return;
+      if (res.type !== 'remote_command_ok' || res.action !== 'voice.listen_now' ||
+          res.target !== target || res.status !== 'done' || res.ok !== true) {
         return fail('ПК не подтвердил включение микрофона');
       }
     } else if (target === 'phone') {
       if (AppState.currentState !== 'active') return fail('Откройте Сакуру на телефоне');
       const recorder = useVoiceRecorderStore.getState();
       await recorder.recordWithAutoSilence(undefined, undefined, () =>
-        started && AppState.currentState === 'active' && sakuraClient.getStatus() === 'connected' &&
+        active() && AppState.currentState === 'active' && sakuraClient.getStatus() === 'connected' &&
         usePhoneSettingsStore.getState().watch_gesture_enabled
       );
       const state = useVoiceRecorderStore.getState();
@@ -246,7 +255,7 @@ async function handleGestureWake(request: Record<string, unknown>) {
       return fail('Выберите микрофон на часах');
     }
     // Listening is a one-shot event. It must not be replayed as periodic telemetry after reconnect.
-    if (reqId) await sendWatchListening(reqId);
+    if (reqId && active()) await sendWatchListening(reqId);
   } catch (error: unknown) {
     const err = error as { code?: string; message?: string } | null;
     const known = ['offline', 'mic_rejected', 'mic_unconfirmed', 'busy'].includes(err?.code ?? '');
@@ -309,15 +318,29 @@ async function handleContextEnvelopeFromWatch(
     }
   } catch (err: any) {
     if (err?.code === 'unsupported') {
-      if (enriched.input.is_audio) {
-        await sakuraClient.sendVoiceAudio(
-          enriched.input.text_or_audio,
-          enriched.input.audio_mime || 'audio/mp4',
-          speak,
-          enriched
-        );
-      } else {
-        await sakuraClient.sendVoiceCommand(enriched.input.text_or_audio, 'voice', speak, enriched);
+      try {
+        if (enriched.input.is_audio) {
+          const slimEnv = { ...enriched, input: { ...enriched.input, text_or_audio: '' } };
+          await sakuraClient.sendVoiceAudio(
+            enriched.input.text_or_audio,
+            enriched.input.audio_mime || 'audio/mp4',
+            speak,
+            slimEnv
+          );
+        } else {
+          await sakuraClient.sendVoiceCommand(enriched.input.text_or_audio, 'voice', speak, enriched);
+        }
+      } catch (fbErr: any) {
+        console.error('[SakuraWatch] Fallback dispatch failed', fbErr);
+        const msg =
+          fbErr?.code === 'offline'
+            ? 'Нет связи с VPS'
+            : fbErr?.code === 'timeout'
+            ? 'VPS не ответил'
+            : 'Ошибка связи с VPS';
+        void sendWatchError(reqId, msg);
+        coreState = 'idle';
+        void push(true);
       }
     } else {
       console.error('[SakuraWatch] Failed to dispatch UserContextEnvelope', err);
@@ -617,6 +640,7 @@ export function stopWatchBridge() {
     setJsForegroundActive(false);
   }
   started = false;
+  bridgeGeneration++;
   lastBattery = null;
   lastJson = '';
   snapshotSeq++;
