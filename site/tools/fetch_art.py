@@ -71,6 +71,12 @@ ART = {
     "sanka": dict(commons="File:冨嶽三十六景 山下白雨-Storm below Mount Fuji (Sanka no haku u), from the series Thirty-six Views of Mount Fuji (Fugaku sanjūrokkei) MET DP141054.jpg",
                   artist="Кацусика Хокусай", title="Ливень у подножия Фудзи. Из серии «Тридцать шесть видов Фудзи»",
                   date="около 1830–1833", crop=(0.018, 0.024, 0.985, 0.982)),
+    "seba": dict(commons="File:Seba (titel op object) De 69 stations van de Kisokaido (serietitel) Kisokaido rokujukyu tsugi no uchi (serietitel op object), RP-P-1956-739.jpg",
+                 artist="Утагава Хиросигэ", title="Сэба. Из серии «Шестьдесят девять станций Кисокайдо»",
+                 date="около 1835–1838", crop=(0.022, 0.032, 0.985, 0.955)),
+    "fukagawa": dict(commons="File:「名所江戸百景 深川洲崎十万坪」-“Jūmantsubo Plain at Fukagawa Susaki,” from the series One Hundred Famous Views of Edo (Meisho Edo hyakkei, Fukagawa Susaki Jūmantsubo) MET DP121668.jpg",
+                     artist="Утагава Хиросигэ", title="Равнина Дзюманцубо в Фукагава Сусаки. Из серии «Сто знаменитых видов Эдо»",
+                     date="1857", crop=(0.056, 0.068, 0.942, 0.940)),
 }
 
 

@@ -33,6 +33,8 @@ FRAMES = {
     "semimaru": (0.5, 0.45, 1.0),
     "foxfires": (0.5, 0.62, 1.0),
     "sanka": (0.5, 0.48, 1.0),
+    "seba": (0.5, 0.50, 1.0),
+    "fukagawa": (0.5, 0.36, 1.0),
 }
 PLATE_CROPS = {
     "kumoi": (0.022, 0.025, 0.978, 0.968),
@@ -47,9 +49,11 @@ PLATE_CROPS = {
     "semimaru": (0.034, 0.028, 0.956, 0.975),
     "foxfires": (0.046, 0.034, 0.956, 0.970),
     "sanka": (0.018, 0.026, 0.972, 0.978),
+    "seba": (0.022, 0.032, 0.985, 0.955),
+    "fukagawa": (0.056, 0.068, 0.942, 0.940),
 }
 # что из каждой работы нужно сайту: пластины — в свитках, фоны — в разделах страницы
-PLATES = {"yasumasa", "mitsuoki", "utamaro", "moon-smoke", "yozakura", "semimaru", "foxfires", "sanka"}
+PLATES = {"yasumasa", "mitsuoki", "utamaro", "moon-smoke", "yozakura", "semimaru", "foxfires", "sanka", "seba", "fukagawa"}
 BACKDROPS = {"kumoi", "kanbara", "hirosaki", "mitsuoki"}
 BG_CROPS = dict(PLATE_CROPS, yozakura=(0.035, 0.03, 0.93, 0.95),   # без картуша справа
                 kanbara=(0.03, 0.17, 0.975, 0.955))                # без картуша сверху

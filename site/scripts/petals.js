@@ -49,7 +49,7 @@
         const dx = this.x - mouseX;
         const dy = this.y - mouseY;
         const dist = Math.sqrt(dx * dx + dy * dy);
-        if (dist < 140) {
+        if (dist > 0 && dist < 140) {
           const force = (1 - dist / 140) * 2;
           this.x += (dx / dist) * force;
           this.y += (dy / dist) * force;

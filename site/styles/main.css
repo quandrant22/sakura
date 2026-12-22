@@ -260,7 +260,7 @@ h1, h2, h3, p, li, figcaption { overflow-wrap: break-word; }
   background: linear-gradient(90deg, rgba(11, 9, 24, 0.75), rgba(11, 9, 24, 0.4), rgba(11, 9, 24, 0.75)),
               url("../media/images/art/emaki-band.jpg") center / cover no-repeat;
 }
-.seal-path { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px 16px; list-style: none; }
+.seal-path { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 28px 16px; list-style: none; }
 .seal-path a {
   display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; text-align: center;
   padding: 0 6px 6px; color: var(--text); text-decoration: none; border-radius: var(--radius-md);
