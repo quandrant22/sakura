@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" href="media/images/avatars/sakura-logo.png">
   <link rel="preload" href="styles/fonts/legend-serif-bold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="styles/fonts/legend-brush.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="styles/main.css?v=9">
+  <link rel="stylesheet" href="styles/main.css?v=10">
   <script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
@@ -687,7 +687,7 @@
       <div class="container">
         <div class="sphere-box">
           <div class="sphere-visual">
-            <canvas id="core-canvas" role="img" aria-label="Живая сфера духа Сакуры"></canvas>
+            <canvas id="core-canvas" data-orb-state="idle" role="img" aria-label="Живая 3D нейросфера духа Сакуры"></canvas>
             <div class="sphere-badge">
               <span class="status-dot" aria-hidden="true"></span>
               <span id="sim-state-text">Тихое дыхание</span>
@@ -697,26 +697,26 @@
 
           <div class="sphere-controls">
             <p class="section-kanji small" lang="ja" aria-hidden="true">魂</p>
-            <h2 class="section-title">Сфера Духа <span class="title-sub">SakuraCore</span></h2>
+            <h2 class="section-title">Сфера Духа <span class="title-sub">3D Neural Swarm</span></h2>
             <p class="sphere-desc">
-              Так дух выглядит на рабочем столе Мастера. Выберите его состояние и поведите ползунок — сфера отзовётся на силу голоса.
+              Актуальный облик ядра <em>Liquid Obsidian &amp; Neural Sakura</em>: 160-узловая 3D Fibonacci-сфера с бегущими синапсами, двумя наклонными орбитами и 14 лепестками сакуры — как на рабочем столе, телефоне и часах Мастера.
             </p>
 
             <div class="state-grid" role="group" aria-label="Состояние сферы">
               <button class="state-btn active" type="button" data-state="idle" aria-pressed="true">
-                <span><span lang="ja">待機中</span> Тихое дыхание</span><i style="--c: #ff6ae3" aria-hidden="true"></i>
+                <span><span lang="ja">待機中</span> Тихое дыхание</span><i style="--c: #ff64a4" aria-hidden="true"></i>
               </button>
               <button class="state-btn" type="button" data-state="listening" aria-pressed="false">
-                <span><span lang="ja">聴取中</span> Внемлет Мастеру</span><i style="--c: #4fd8ff" aria-hidden="true"></i>
+                <span><span lang="ja">聴取中</span> Внемлет Мастеру</span><i style="--c: #72efff" aria-hidden="true"></i>
               </button>
               <button class="state-btn" type="button" data-state="thinking" aria-pressed="false">
-                <span><span lang="ja">思考中</span> Раздумье</span><i style="--c: #ffcf6b" aria-hidden="true"></i>
+                <span><span lang="ja">思考中</span> Раздумье</span><i style="--c: #c584ff" aria-hidden="true"></i>
               </button>
               <button class="state-btn" type="button" data-state="speaking" aria-pressed="false">
-                <span><span lang="ja">発話中</span> Живой голос</span><i style="--c: #ff7eb9" aria-hidden="true"></i>
+                <span><span lang="ja">発話中</span> Живой голос</span><i style="--c: #ff76b8" aria-hidden="true"></i>
               </button>
               <button class="state-btn wide" type="button" data-state="offline" aria-pressed="false">
-                <span><span lang="ja">切断</span> Сон вдали от Мастера</span><i style="--c: #6b6475" aria-hidden="true"></i>
+                <span><span lang="ja">切断</span> Сон вдали от Мастера</span><i style="--c: #877094" aria-hidden="true"></i>
               </button>
             </div>
 
@@ -935,7 +935,7 @@
     </div>
   </footer>
 
-  <script src="scripts/petals.js?v=9"></script>
-  <script src="scripts/app.js?v=9"></script>
+  <script src="scripts/petals.js?v=10"></script>
+  <script src="scripts/app.js?v=10"></script>
 </body>
 </html>

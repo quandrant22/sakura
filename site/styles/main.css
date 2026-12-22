@@ -419,7 +419,7 @@ h1, h2, h3, p, li, figcaption { overflow-wrap: break-word; }
   background: radial-gradient(circle at 50% 45%, rgba(120, 60, 160, 0.28), transparent 65%), rgba(7, 6, 15, 0.55);
   border-right: 1px solid var(--line);
 }
-#core-canvas { width: min(320px, 100%); height: auto; aspect-ratio: 1; }
+#core-canvas { width: min(360px, 100%); height: auto; aspect-ratio: 1; }
 .sphere-badge {
   position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px);
   display: flex; align-items: center; gap: 10px; white-space: nowrap;
