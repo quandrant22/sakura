@@ -47,6 +47,7 @@ object SakuraNativeTransport {
   private const val KEY_VOICE_REPLIES = "voice_replies"
   private const val KEY_TTS_SPEED = "tts_speed"
   private const val KEY_NOTIFICATIONS = "notifications"
+  private const val KEY_DIRECT_CALLS = "direct_calls"
   private const val KEY_TELEMETRY = "telemetry_enabled"
   private const val KEY_WATCH_GESTURE = "watch_gesture"
   private const val KEY_MIC_ROUTING = "mic_routing"
@@ -64,6 +65,7 @@ object SakuraNativeTransport {
     val voiceRepliesEnabled: Boolean = true,
     val ttsSpeed: Float = 1.0f,
     val notificationsEnabled: Boolean = true,
+    val directCallsEnabled: Boolean = false,
     val watchGestureEnabled: Boolean = true,
     val telemetryEnabled: Boolean = true,
     val micRoutingMode: String = "auto"
@@ -89,6 +91,8 @@ object SakuraNativeTransport {
     .build()
 
   private val connGen = AtomicInteger(0)
+  // Invalidate even a request already opened in an Activity when permissions or identity change.
+  private var phoneSessionId = 0
   private val reqSeq = AtomicInteger(0)
   private val stateLock = Any()
 
@@ -217,11 +221,14 @@ object SakuraNativeTransport {
         voiceRepliesEnabled = (map["voiceRepliesEnabled"] as? Boolean) ?: prev.voiceRepliesEnabled,
         ttsSpeed = (map["ttsSpeed"] as? Number)?.toFloat() ?: prev.ttsSpeed,
         notificationsEnabled = (map["notificationsEnabled"] as? Boolean) ?: prev.notificationsEnabled,
+        directCallsEnabled = (map["directCallsEnabled"] as? Boolean) ?: prev.directCallsEnabled,
         telemetryEnabled = (map["telemetryEnabled"] as? Boolean) ?: prev.telemetryEnabled,
         watchGestureEnabled = (map["watchGestureEnabled"] as? Boolean) ?: prev.watchGestureEnabled,
         micRoutingMode = (map["micRoutingMode"] as? String)?.trim()?.ifBlank { "auto" } ?: prev.micRoutingMode
       )
       config = next
+      if (prev.directCallsEnabled && !next.directCallsEnabled) PhoneQuick.forgetContacts(appCtx)
+      if (prev.notificationsEnabled && !next.notificationsEnabled) resetPhoneRequestsLocked()
       saveConfigLocked(appCtx, next)
       if (!started) {
         started = true
@@ -242,6 +249,9 @@ object SakuraNativeTransport {
         intentionalDisconnect = false
       }
       if (connChanged) {
+        PhoneQuick.revoke(appCtx)
+        PhoneFolder.disconnect(appCtx)
+        PhoneSteps.revoke(appCtx)
         Log.i(TAG, "Synced native transport config CHANGED (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
       } else {
         Log.d(TAG, "Synced native transport config unchanged (connected=$isConnected, registered=$isRegistered)")
@@ -412,6 +422,7 @@ object SakuraNativeTransport {
       voiceRepliesEnabled = p.getBoolean(KEY_VOICE_REPLIES, true),
       ttsSpeed = p.getFloat(KEY_TTS_SPEED, 1.0f),
       notificationsEnabled = p.getBoolean(KEY_NOTIFICATIONS, true),
+      directCallsEnabled = p.getBoolean(KEY_DIRECT_CALLS, false),
       telemetryEnabled = p.getBoolean(KEY_TELEMETRY, true),
       watchGestureEnabled = p.getBoolean(KEY_WATCH_GESTURE, true),
       micRoutingMode = p.getString(KEY_MIC_ROUTING, "auto").orEmpty().ifBlank { "auto" }
@@ -428,6 +439,7 @@ object SakuraNativeTransport {
       .putBoolean(KEY_VOICE_REPLIES, c.voiceRepliesEnabled)
       .putFloat(KEY_TTS_SPEED, c.ttsSpeed)
       .putBoolean(KEY_NOTIFICATIONS, c.notificationsEnabled)
+      .putBoolean(KEY_DIRECT_CALLS, c.directCallsEnabled)
       .putBoolean(KEY_TELEMETRY, c.telemetryEnabled)
       .putBoolean(KEY_WATCH_GESTURE, c.watchGestureEnabled)
       .putString(KEY_MIC_ROUTING, c.micRoutingMode)
@@ -497,6 +509,7 @@ object SakuraNativeTransport {
   private fun invalidateDevicesLocked() {
     val wasOnline = isRegistered || devicesCache.isNotEmpty()
     isRegistered = false
+    resetPhoneRequestsLocked()
     devicesCache.clear()
     wakeTimeout?.cancel(false)
     wakeTimeout = null
@@ -715,6 +728,15 @@ object SakuraNativeTransport {
               } catch (_: Exception) { 0 }
               if (decodedLen == 32) {
                 synchronized(stateLock) {
+                  if (gen != connGen.get()) return
+                  if (config.serverPubB64 != newPub) {
+                    appContext?.let {
+                      PhoneQuick.revoke(it)
+                      PhoneFolder.disconnect(it)
+                      PhoneSteps.revoke(it)
+                    }
+                    resetPhoneRequestsLocked()
+                  }
                   config = config.copy(serverPubB64 = newPub)
                   appContext?.let { saveConfigLocked(it, config) }
                 }
@@ -754,12 +776,17 @@ object SakuraNativeTransport {
 
   private fun sendRegisterJson(gen: Int, cfg: TransportConfig) {
     registerSentAtMs = SystemClock.elapsedRealtime()
+    val features = JSONArray().put("voice.playback").put("notifications")
+    if (cfg.hasNoiseKeys) PhoneRequest.features.forEach {
+      if (PhoneRequest.supported(it, android.os.Build.VERSION.SDK_INT)) features.put(it)
+    }
     val payload = JSONObject()
       .put("type", "register")
       .put("device_id", cfg.deviceId)
+      .put("device_kind", "phone")
       .put("proto", 2)
       .put("system_info", buildPhoneSystemInfo())
-      .put("features", JSONArray().put("voice.playback").put("notifications"))
+      .put("features", features)
     if (!cfg.hasNoiseKeys && cfg.token.isNotBlank()) {
       payload.put("token", cfg.token)
     }
@@ -796,9 +823,40 @@ object SakuraNativeTransport {
     return sendJsonLockedSafe(gen, obj)
   }
 
+  private fun resetPhoneRequestsLocked() {
+    phoneSessionId++
+    PhoneActions.clear()
+  }
+
+  private fun phoneSession() = isRegistered && activeChannel != null && lastMasterFlag == true
+
+  internal fun directCallsAllowed() = config.directCallsEnabled
+
+  internal fun phoneUiActive() = jsForegroundActive
+
+  internal fun phoneCheckAllowed(request: PhoneRequest): Boolean = synchronized(stateLock) {
+    request.action == "phone.check" && phoneSession() &&
+      request.current(phoneSessionId, SystemClock.elapsedRealtime())
+  }
+
+  internal fun isPhoneRequestActive(request: PhoneRequest): Boolean = synchronized(stateLock) {
+    phoneSession() && config.notificationsEnabled &&
+      request.current(phoneSessionId, SystemClock.elapsedRealtime())
+  }
+
   private fun handleIncomingJson(gen: Int, msg: JSONObject) {
     if (gen != connGen.get()) return
     val type = msg.optString("type")
+    if (type == "command" && msg.optString("action") in PhoneRequest.features) {
+      val ctx = appContext ?: return
+      val (cfg, epoch) = synchronized(stateLock) {
+        if (gen != connGen.get() || !phoneSession()) return
+        config to phoneSessionId
+      }
+      val result = PhoneActions.receive(ctx, msg, epoch, cfg.deviceId, cfg.notificationsEnabled)
+      sendJsonLockedSafe(gen, result)
+      return
+    }
     if (type == "remote_command_ok" || type == "error") {
       val request = synchronized(stateLock) {
         if (gen != connGen.get()) return
@@ -826,11 +884,17 @@ object SakuraNativeTransport {
         var assignedChanged: String? = null
         synchronized(stateLock) {
           if (gen != connGen.get()) return
+          resetPhoneRequestsLocked()
           isRegistered = true
           lastLatencyMs = elapsed.toInt()
           lastMasterFlag = if (msg.has("master")) msg.optBoolean("master") else null
           val assignedId = msg.optString("device_id", "").trim()
           if (assignedId.isNotBlank() && assignedId != config.deviceId) {
+            appContext?.let {
+              PhoneQuick.revoke(it)
+              PhoneFolder.disconnect(it)
+              PhoneSteps.revoke(it)
+            }
             config = config.copy(deviceId = assignedId)
             appContext?.let { saveConfigLocked(it, config) }
             assignedChanged = assignedId
@@ -1326,7 +1390,7 @@ object SakuraNativeTransport {
 
   private fun buildPhoneSystemInfo(): JSONObject {
     val ctx = appContext
-    val obj = JSONObject().put("os", "android ${Build.VERSION.SDK_INT}")
+    val obj = JSONObject().put("os", "android ${Build.VERSION.SDK_INT}").put("kind", "phone")
     if (ctx != null && config.telemetryEnabled) {
       getPhoneBattery(ctx)?.let { obj.put("battery", it) }
       try {

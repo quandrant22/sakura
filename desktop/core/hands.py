@@ -63,10 +63,19 @@ def get_command_registry() -> CommandRegistry:
         log.info(f"Command registry initialized: {_command_registry.hash[:8]}")
     return _command_registry
 
-# Служебные .exe, которые не являются играми
+# Служебные .exe и папки, которые не являются играми
 _SKIP_EXE = ("unins", "setup", "redist", "vcredist", "dxsetup", "directx",
-             "crashpad", "crashreport", "launcher_helper", "dotnet", "support",
-             "config", "editor", "benchmark", "cleanup", "activation", "report")
+             "crashpad", "crashreport", "crashcapture", "launcher_helper",
+             "dotnet", "support", "config", "editor", "benchmark", "cleanup",
+             "activation", "report", "quicksfv", "bssndrpt", "epicwebhelper",
+             "dedicatedserver", "contentcompiler", "worldbuilder",
+             "digitalartwork_minisoundtrack")
+_SKIP_GAME_DIRS = frozenset({
+    "win64", "win32", "x64", "x86", "binaries", "release", "debug",
+    "engine", "_redist", "redist", "commonredist", "support", "tools",
+    "scripts", "data", "content", "mods", "plugins",
+})
+_SKIP_SHORTCUT_PREFIXES = ("удалить ", "uninstall ", "remove ")
 
 # Полный результат последнего скана — для фаззи-резолва приложений на месте.
 _app_cache: dict = {}
@@ -75,6 +84,7 @@ _app_cache: dict = {}
 _APPS_CACHE_FILE = os.path.join(os.path.dirname(config.APPS_FILE) or ".", "apps_cache.json")
 _APPS_CACHE_TTL = 6 * 3600  # 6 часов в секундах
 EPIC_URI = "com.epicgames.launcher:"
+_URI_SCHEMES = ("shell:", "steam:", "uplay:", "battlenet:", "origin2:", "goggalaxy:", "xbox:", "http://", "https://", EPIC_URI)
 
 # Индекс файлов по всему диску. Запуск — init_index() из агента при старте.
 file_index = FileIndex(
@@ -87,6 +97,7 @@ file_index = FileIndex(
 # агент импортирует её напрямую — одна реализация, не две копии).
 try:
     from modules.translit import (
+        _SEP_RE,
         normalize_name as _normalize_name_shared,
     )
     from modules.translit import (
@@ -142,6 +153,7 @@ except ImportError:
         text = re.sub(r'ck', 'k', text)
         text = re.sub(r'oo', 'u', text)
         text = re.sub(r'ee', 'i', text)
+        text = re.sub(r'ea', 'i', text)
         text = text.replace('w', 'v')
         text = re.sub(r'(.)\1+', r'\1', text)
         text = re.sub(r'[oa]', 'a', text)
@@ -247,7 +259,10 @@ def _scan_start_menu() -> dict:
         for dirpath, _, files in os.walk(root):
             for fn in files:
                 if fn.lower().endswith(".lnk"):
-                    apps[os.path.splitext(fn)[0].lower()] = os.path.join(dirpath, fn)
+                    key = os.path.splitext(fn)[0].lower()
+                    if key.startswith(_SKIP_SHORTCUT_PREFIXES):
+                        continue
+                    apps[key] = os.path.join(dirpath, fn)
     return apps
 
 
@@ -375,7 +390,9 @@ def _scan_game_dirs() -> dict:
                 best = max(exes, key=lambda f: os.path.getsize(os.path.join(dirpath, f)))
             except OSError:
                 best = exes[0]
-            apps.setdefault(os.path.basename(dirpath).lower(), os.path.join(dirpath, best))
+            dir_key = os.path.basename(dirpath).lower()
+            if dir_key and dir_key not in _SKIP_GAME_DIRS:
+                apps.setdefault(dir_key, os.path.join(dirpath, best))
             for e in exes:
                 apps.setdefault(os.path.splitext(e)[0].lower(), os.path.join(dirpath, e))
     return apps
@@ -453,7 +470,7 @@ def _scan_apps_locked(force: bool) -> dict:
 def _is_target(s: str) -> bool:
     """Уже готовая для запуска строка (таргет от VPS), а не разговорное имя."""
     low = s.lower()
-    return (low.startswith(("shell:", "steam:", "http://", "https://", EPIC_URI))
+    return (low.startswith(_URI_SCHEMES)
             or os.path.exists(s)
             or (len(s) > 2 and s[1] == ":"))           # путь вида C:\...
 
@@ -514,19 +531,48 @@ def _resolve_target_with_name(name: str) -> tuple[str, str] | None:
             return (cache_key, cache_value)
 
     # 3. Вхождение по словам
+    # (для короткого однословного запроса проверяем близость без схлопывания o↔a,
+    #  чтобы «дота» не матчилась с системным «odbc data sources»)
+    raw_q_clean = re.sub(_SEP_RE, '', _transliterate(name)) if (query_tokens and len(query_tokens) == 1 and len(norm_name) <= 4) else ""
     for cache_key, cache_value in _app_cache.items():
         cache_tokens = _normalize_app_name_tokens(cache_key)
-        if query_tokens and set(query_tokens).issubset(set(cache_tokens)):
-            return (cache_key, cache_value)
-        if query_tokens and any(token == norm_name for token in cache_tokens):
-            return (cache_key, cache_value)
+        matched = bool(query_tokens) and (
+            set(query_tokens).issubset(set(cache_tokens))
+            or any(token == norm_name for token in cache_tokens)
+        )
+        if not matched:
+            continue
+        if raw_q_clean:
+            from difflib import SequenceMatcher
+            raw_c_tokens = [
+                re.sub(_SEP_RE, '', _transliterate(tok))
+                for tok in re.split(_SEP_RE, cache_key) if tok
+            ]
+            if not any(SequenceMatcher(None, raw_q_clean, ct).ratio() >= 0.80 for ct in raw_c_tokens if ct):
+                continue
+        return (cache_key, cache_value)
 
-    # 4. Фаззи-матч по нормализованным ключам
-    normalized_keys = {_normalize_app_name(k): (k, v) for k, v in _app_cache.items()}
-    hit = get_close_matches(norm_name, list(normalized_keys.keys()), n=1, cutoff=0.6)
-    if hit:
-        real_key, value = normalized_keys[hit[0]]
-        return (real_key, value)
+    # 4. Строгий фаззи-матч по нормализованным ключам:
+    #    короткие запросы (<4 символов, напр. «гта», «кс») не фаззим, чтобы не
+    #    запускать случайные утилиты вроде «git bash»; для длинных требуем
+    #    близость >= 0.74 и сопоставимую длину >= 0.65.
+    if len(norm_name) >= 4:
+        from difflib import SequenceMatcher
+        best_match: tuple[str, str] | None = None
+        best_ratio = 0.0
+        for cache_key, cache_value in _app_cache.items():
+            nk = _normalize_app_name(cache_key)
+            if not nk:
+                continue
+            len_ratio = min(len(norm_name), len(nk)) / max(len(norm_name), len(nk))
+            if len_ratio < 0.65:
+                continue
+            ratio = SequenceMatcher(None, norm_name, nk).ratio()
+            if ratio >= 0.74 and ratio > best_ratio:
+                best_ratio = ratio
+                best_match = (cache_key, cache_value)
+        if best_match is not None:
+            return best_match
 
     return None
 
@@ -1199,7 +1245,7 @@ def _resolve_exe_names(name: str) -> tuple[str, str, set[str]]:
         names.add(base)
         names.add(base + ".exe")
     low = (target or "").lower()
-    if not low.startswith(("shell:", "steam:", "http://", "https://", EPIC_URI)):
+    if not low.startswith(_URI_SCHEMES):
         try:
             stem = os.path.splitext(os.path.basename(target.strip().strip('"')))[0].lower()
             if stem:
@@ -1244,6 +1290,9 @@ def switch_to_app(name: str) -> dict:
     if not query:
         return {"ok": False, "detail": "пустое имя приложения"}
     _ensure_app_cache()
+    if not _app_cache:
+        log.info("app_cache пуст, выполняю ленивую инициализацию...")
+        scan_apps()
     real_key, target, exe_names = _resolve_exe_names(query)
     if not real_key:
         return {"ok": False, "detail": f"не нашла приложение '{query}'"}

@@ -71,6 +71,7 @@ export interface NativeTransportConfigPayload {
   voiceRepliesEnabled?: boolean;
   ttsSpeed?: number;
   notificationsEnabled?: boolean;
+  directCallsEnabled?: boolean;
   watchGestureEnabled?: boolean;
   micRoutingMode?: string;
   telemetryEnabled?: boolean;
@@ -110,6 +111,10 @@ interface SakuraWakeNative {
   nativeDisconnect(): boolean;
   isIgnoringBatteryOptimizations(): boolean;
   requestIgnoreBatteryOptimizations(): boolean;
+  configurePhoneActions(): boolean;
+  configurePhoneFolder(): boolean;
+  configurePhoneSteps(): boolean;
+  configureTrustedCalls(): boolean;
   isBackgroundServiceRunning(): boolean;
   setKeepScreenAwake(keepAwake: boolean): boolean;
   ttsFeedChunk(audioBase64: string, sampleRate: number, turnId: string | null, speed: number): boolean;
@@ -345,6 +350,38 @@ export function isIgnoringBatteryOptimizations(): boolean {
   if (!nativeWake || typeof nativeWake.isIgnoringBatteryOptimizations !== 'function') return true;
   try {
     return Boolean(nativeWake.isIgnoringBatteryOptimizations());
+  } catch {
+    return false;
+  }
+}
+
+export function configureTrustedCalls(): boolean {
+  try {
+    return Boolean(nativeWake?.configureTrustedCalls?.());
+  } catch {
+    return false;
+  }
+}
+
+export function configurePhoneSteps(): boolean {
+  try {
+    return Boolean(nativeWake?.configurePhoneSteps?.());
+  } catch {
+    return false;
+  }
+}
+
+export function configurePhoneFolder(): boolean {
+  try {
+    return Boolean(nativeWake?.configurePhoneFolder?.());
+  } catch {
+    return false;
+  }
+}
+
+export function configurePhoneActions(): boolean {
+  try {
+    return Boolean(nativeWake?.configurePhoneActions?.());
   } catch {
     return false;
   }

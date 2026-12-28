@@ -76,8 +76,11 @@ VOLUME_STEP = int(os.getenv("VOLUME_STEP", "10"))
 PREV_RESTART_THRESHOLD_S = float(os.getenv("PREV_RESTART_THRESHOLD_S", "3.0"))
 PREV_DOUBLE_GAP_MS = int(os.getenv("PREV_DOUBLE_GAP_MS", "250"))
 
-# Предзаполнение плеера, мс звука до старта (160 мс — jitter pre-buffer для бесшовной речи)
-PLAYER_PREROLL_MS = int(os.getenv("PLAYER_PREROLL_MS", "160"))
+# Быстрый старт звука (200 мс — адаптивный jitter-буфер растёт только при реальном underrun)
+PLAYER_PREROLL_MS = int(os.getenv("PLAYER_PREROLL_MS", "200"))
+# Повторный набор буфера после разрыва (underrun): старт 220 мс, шаг вверх до 500 мс внутри одного ответа
+PLAYER_REBUFFER_MS = int(os.getenv("PLAYER_REBUFFER_MS", "220"))
+PLAYER_REBUFFER_MAX_MS = int(os.getenv("PLAYER_REBUFFER_MAX_MS", "500"))
 
 # Yandex SpeechKit (TTS) — опционально
 YANDEX_API_KEY   = os.getenv("YANDEX_API_KEY", "")
@@ -154,15 +157,15 @@ if VOSK_STT_MODEL and not os.path.isabs(VOSK_STT_MODEL):
     VOSK_STT_MODEL = _find_model(VOSK_STT_MODEL)
 VOSK_STT_RATE   = 16000
 
-# ── GigaAM STT (основной; проверено вживую на машине Мастера) ───────
-# pip install gigaam ставит torch<=2.5.1 (откатывает новее) — так и надо:
-# Silero VAD на 2.5.1 работает, слух не ломается.
-# Модель v2_ctc (~444 МБ, из кэша ~1.4с), ТОЛЬКО device='cpu'.
-# transcribe() требует ffmpeg — НЕ использовать; аудио из памяти идёт
-# прямым путём model.forward + decoding.decode (см. core/hearing.py).
+# ── GigaAM STT (основной, CPU) ─────────────────────────────────────
+# Зависимости устанавливаются из agent/requirements.lock.txt и desktop/requirements.txt.
+# Аудио передаётся в модель из памяти (см. core/hearing.py).
+# GigaAM v4 (ai-sage/GigaAM-v4, RU+EN dual-head): v4_rnnt | v4_ctc
+# (через transformers<5, без ffmpeg).
 # Откат на Vosk одной строкой в .env: STT_ENGINE=vosk
 STT_ENGINE    = os.getenv("STT_ENGINE", "gigaam").strip().lower()  # gigaam | vosk
-GIGAAM_MODEL  = os.getenv("GIGAAM_MODEL", "v4_ctc")
+DEFAULT_GIGAAM_MODEL = "v4_ctc"
+GIGAAM_MODEL = os.getenv("GIGAAM_MODEL", "").strip().lower() or DEFAULT_GIGAAM_MODEL
 GIGAAM_DEVICE = os.getenv("GIGAAM_DEVICE", "cpu").strip().lower()  # НЕ cuda
 # Легаси-переключатель (старый .env): GIGAAM_ENABLED=0 тоже отключает GigaAM.
 GIGAAM_ENABLED = os.getenv("GIGAAM_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
@@ -222,7 +225,8 @@ YOUTUBE_PROXY = os.getenv("YOUTUBE_PROXY", "").strip()      # прокси то�
 MUSIC_YANDEX_AUTO = not os.getenv("MUSIC_YANDEX", "").strip()
 MUSIC_YANDEX = os.getenv("MUSIC_YANDEX", "0").strip().lower() in ("1", "true", "yes", "on")
 
-# ── Аудио-устройство вывода ─────────────────────────────────────────
+# ── Аудио-устройство ввода/вывода ───────────────────────────────────
+AUDIO_INPUT_DEVICE  = os.getenv("AUDIO_INPUT_DEVICE", "default")
 AUDIO_OUTPUT_DEVICE = os.getenv("AUDIO_OUTPUT_DEVICE", "default")
 
 # ── Скриншот ────────────────────────────────────────────────────────

@@ -3,7 +3,7 @@
 Архитектура:
   - Vosk ловит wake word «Сакура» (лёгкая модель small-ru-0.22)
   - Silero VAD определяет начало/конец речи
-  - GigaAM v2_ctc распознаёт фразу (основной STT, CPU)
+  - GigaAM v4_ctc распознаёт фразу (по умолчанию, CPU)
   - Vosk — фолбэк STT, если GigaAM недоступен
   - Анализ просодии голоса (энергия/темп → mood_vector)
   - Голосовые закладки («запомни это» → память без VPS-вызова)
@@ -317,7 +317,9 @@ def _giga_v4_load_model(model_name: str, device: str = "cpu"):
     """Загружает ai-sage/GigaAM-v4 через transformers (RU+EN dual-head)."""
     from transformers import AutoModel
     rev = _giga_v4_revision(model_name)
-    kwargs = {"revision": rev, "trust_remote_code": True}
+    # Pin the executable model code, including on background retries.
+    revisions = {"ctc": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b", "rnnt": "9fe3ebf50c9e0cce5eed60d546938632238b6a96"}
+    kwargs = {"revision": revisions[rev], "trust_remote_code": True}
     try:
         model = AutoModel.from_pretrained("ai-sage/GigaAM-v4", fp16_encoder=False, **kwargs)
     except TypeError:
@@ -330,7 +332,7 @@ def _giga_v4_load_model(model_name: str, device: str = "cpu"):
 
 
 def _load_gigaam_one(model_name: str, device: str):
-    """Загружает одну модель GigaAM (v2/v3 или v4). Исключение — если не вышло."""
+    """Загружает одну модель GigaAM (v2/v3/multilingual или v4). Исключение — если не вышло."""
     if _is_v4_model(model_name):
         return _giga_v4_load_model(model_name, device)
     with warnings.catch_warnings():
@@ -371,7 +373,9 @@ def _load_gigaam_one(model_name: str, device: str):
 def _get_gigaam_model():
     """Загружает GigaAM один раз и кеширует. Возвращает None если недоступен.
 
-    Цепочка: GIGAAM_MODEL → v2_ctc → (None: SpeechRecognizer берёт Vosk).
+    Цепочка:
+      - v4*: GIGAAM_MODEL → v3_e2e_ctc → v2_ctc → (None: Vosk)
+      - остальные: GIGAAM_MODEL → v2_ctc → (None: Vosk)
     """
     global _shared_gigaam_model, _shared_gigaam_name
     if _shared_gigaam_model is not None:
@@ -379,15 +383,19 @@ def _get_gigaam_model():
     with _shared_gigaam_lock:
         if _shared_gigaam_model is not None:
             return _shared_gigaam_model
-        if not _GIGAAM_AVAILABLE:
-            return None
         if torch is None:
             log.warning("GigaAM недоступен: нет torch.")
             return None
         wanted = str(getattr(config, "GIGAAM_MODEL", _GIGAAM_FALLBACK_MODEL)
                      or _GIGAAM_FALLBACK_MODEL).strip()
+        if not _GIGAAM_AVAILABLE and not _is_v4_model(wanted):
+            return None
         chain = [wanted]
-        if wanted != _GIGAAM_FALLBACK_MODEL:
+        if _is_v4_model(wanted):
+            for fb in ("v3_e2e_ctc", _GIGAAM_FALLBACK_MODEL):
+                if fb not in chain and _GIGAAM_AVAILABLE:
+                    chain.append(fb)
+        elif wanted != _GIGAAM_FALLBACK_MODEL:
             chain.append(_GIGAAM_FALLBACK_MODEL)
         device = _gigaam_device()
         for i, model_name in enumerate(chain):
@@ -405,7 +413,7 @@ def _get_gigaam_model():
 
 
 class SpeechRecognizer:
-    """GigaAM v2_ctc — основной STT; Vosk — фолбэк, если GigaAM недоступен.
+    """GigaAM — основной STT; Vosk — фолбэк, если GigaAM недоступен.
 
     transcribe(audio) принимает numpy float32 16 кГц моно (ровно то, что
     отдаёт Hearing._capture после нормализации int16/32768) и возвращает
@@ -419,6 +427,11 @@ class SpeechRecognizer:
         self._lock    = threading.Lock()
         self.backend  = "none"
         self._fallback_reason = ""
+        self._retry_at = time.monotonic() + 60
+        self._recovering = False
+        self._last_stt_ms = None
+        self._failures = 0
+        self._generation = 0
         # Грузить ОДИН раз при старте агента, держать в памяти.
         reason = ""
         if not _gigaam_wanted():
@@ -427,10 +440,10 @@ class SpeechRecognizer:
                 reason = "STT_ENGINE=vosk"
             else:
                 reason = "GIGAAM_ENABLED=0"
-        elif not _GIGAAM_AVAILABLE:
-            reason = "gigaam не установлен"
         elif torch is None:
             reason = "нет torch"
+        elif not _GIGAAM_AVAILABLE and not _is_v4_model(getattr(config, "GIGAAM_MODEL", "")):
+            reason = "gigaam не установлен"
         else:
             self._gigaam = _get_gigaam_model()
             self._gigaam_name = _shared_gigaam_name
@@ -449,51 +462,129 @@ class SpeechRecognizer:
             else:
                 log.warning("STT недоступен: ни GigaAM, ни Vosk не загружены.")
 
+    def reload(self, engine: str | None = None, model_name: str | None = None) -> str:
+        """Переключает STT-движок/модель на лету без перезапуска ядра."""
+        global _shared_gigaam_model, _shared_gigaam_name
+        with self._lock:
+            if engine:
+                config.STT_ENGINE = str(engine).strip().lower()
+            if model_name:
+                config.GIGAAM_MODEL = str(model_name).strip().lower()
+            self._generation = getattr(self, "_generation", 0) + 1
+            self._retry_at = time.monotonic() + 60
+            self._failures = 0
+            self._last_stt_ms = None
+            if not _gigaam_wanted():
+                self._gigaam = None
+                self._gigaam_name = ""
+                self._model = self._model or self._build()
+                self.backend = "vosk" if self._model is not None else "none"
+                self._fallback_reason = "STT_ENGINE=vosk"
+                log.info(f"[STT] Переключено на {self.backend}")
+                return self.backend
+            with _shared_gigaam_lock:
+                _shared_gigaam_model = None
+                _shared_gigaam_name = ""
+            gc.collect()
+            model = _get_gigaam_model()
+            if model is not None:
+                self._gigaam = model
+                self._gigaam_name = _shared_gigaam_name
+                self.backend = "gigaam"
+                self._fallback_reason = ""
+                log.info(f"[STT] Переключено на GigaAM {self._gigaam_name}")
+                return f"gigaam:{self._gigaam_name}"
+            self._gigaam = None
+            self._gigaam_name = ""
+            self._model = self._model or self._build()
+            self.backend = "vosk" if self._model is not None else "none"
+            self._fallback_reason = "не загрузился"
+            log.warning("[STT] Не удалось переключить на GigaAM — остался на %s", self.backend)
+            return self.backend
+
+    def diagnostics(self) -> dict:
+        wanted = config.GIGAAM_MODEL if _gigaam_wanted() else "vosk"
+        active = self._gigaam_name or self.backend
+        return {
+            "requested": wanted, "active": active,
+            "reason": (self._fallback_reason or "основная модель недоступна") if active != wanted else "",
+            "recovering": self._recovering, "last_ms": self._last_stt_ms, "failures": self._failures,
+        }
+
+    def _retry_primary(self):
+        """Called under _lock. A failed retry must not evict a usable fallback."""
+        if not hasattr(self, "_retry_at") or not _gigaam_wanted() or self._gigaam_name == config.GIGAAM_MODEL:
+            return
+        now = time.monotonic()
+        if self._recovering or now < self._retry_at or torch is None:
+            return
+        generation, wanted = self._generation, config.GIGAAM_MODEL
+        self._recovering = True
+        self._retry_at = now + 300
+
+        def recover():
+            global _shared_gigaam_model, _shared_gigaam_name
+            try:
+                with _shared_gigaam_lock:
+                    loaded = _load_gigaam_one(wanted, _gigaam_device())
+                    if loaded is None:
+                        return
+                with self._lock:
+                    if generation != self._generation or not _gigaam_wanted() or config.GIGAAM_MODEL != wanted:
+                        return
+                    with _shared_gigaam_lock:
+                        _shared_gigaam_model, _shared_gigaam_name = loaded, wanted
+                    self._gigaam, self._gigaam_name = loaded, wanted
+                    self.backend, self._fallback_reason = "gigaam", ""
+                    log.info("[STT] восстановлена модель %s", wanted)
+            except Exception as exc:
+                log.warning("[STT] %s: повторная загрузка не удалась (%s)", wanted, type(exc).__name__)
+            finally:
+                self._recovering = False
+
+        threading.Thread(target=recover, name="stt-recovery", daemon=True).start()
+
     def transcribe(self, audio) -> str:
+        with self._lock:
+            start = time.monotonic()
+            try:
+                self._retry_primary()
+                return self._transcribe_locked(audio)
+            finally:
+                self._last_stt_ms = round((time.monotonic() - start) * 1000)
+
+    def _transcribe_locked(self, audio) -> str:
         """Принимает numpy array float32, возвращает строку."""
         audio_sec = _audio_seconds(audio)
+        start = time.monotonic()
         if self._gigaam is not None:
-            with self._lock:
-                try:
-                    t0 = time.monotonic()
-                    text = self._run_gigaam(self._gigaam, audio, self._gigaam_name)
-                    dt = time.monotonic() - t0
-                    if text:
-                        log.info(f"[STT] {text!r} ({dt:.2f}с, {self._gigaam_name}, "
-                                 f"аудио {audio_sec:.1f}с)")
-                    return text
-                except Exception as e:
-                    log.warning(f"GigaAM упал при распознавании ({e}) — фолбэк на Vosk")
-                    model = self._model or self._build()
-                    self._model = model
-                    if model is None:
-                        return ""
-                    t0 = time.monotonic()
-                    try:
-                        text = self._run_vosk(model, audio)
-                    except Exception as e2:
-                        log.error(f"Vosk STT ошибка (фолбэк): {e2}")
-                        return ""
-                    dt = time.monotonic() - t0
-                    if text:
-                        log.info(f"[STT] {text!r} ({dt:.2f}с, vosk-фолбэк, "
-                                 f"аудио {audio_sec:.1f}с)")
-                    return text
-        model = self._model or self._build()
-        self._model = model
-        if model is None:
-            return ""
-        with self._lock:
-            t0 = time.monotonic()
             try:
-                text = self._run_vosk(model, audio)
-            except Exception as e:
-                log.error(f"Vosk STT ошибка: {e}")
+                text = self._run_gigaam(self._gigaam, audio, self._gigaam_name)
+                if text:
+                    log.info("[STT] %r (%.2fс, %s, аудио %.1fс)", text, time.monotonic() - start,
+                             self._gigaam_name, audio_sec)
+                return text
+            except Exception as exc:
+                self._failures += 1
+                self._fallback_reason = "сбой распознавания: " + type(exc).__name__
+                log.warning("[STT] %s, пробую Vosk", self._fallback_reason)
+                self._gigaam, self._gigaam_name = None, ""
+                self._retry_at = time.monotonic() + 10
+        try:
+            self._model = self._model or self._build()
+            self.backend = "vosk" if self._model is not None else "none"
+            if self._model is None:
                 return ""
-        dt = time.monotonic() - t0
-        if text:
-            log.info(f"[STT] {text!r} ({dt:.2f}с, vosk, аудио {audio_sec:.1f}с)")
-        return text
+            text = self._run_vosk(self._model, audio)
+            if text:
+                log.info("[STT] %r (%.2fс, vosk, аудио %.1fс)", text, time.monotonic() - start, audio_sec)
+            return text
+        except Exception as exc:
+            self.backend = "none"
+            self._model = None
+            self._fallback_reason = "ошибка Vosk: " + type(exc).__name__
+            log.warning("[STT] %s", self._fallback_reason)
+            return ""
 
     def _build(self):
         """Загружает Vosk модель для STT-фолбэка (переиспользует пул моделей)."""
@@ -504,7 +595,9 @@ class SpeechRecognizer:
 
     def _run_gigaam(self, model, audio, model_name: str = "") -> str:
         """Прямой путь из памяти БЕЗ ffmpeg (transcribe() требует ffmpeg,
-        которого на машине нет). Проверенный рабочий код."""
+        которого на машине нет). Проверенный рабочий код.
+        Для GigaAM v4 (HuggingFace) использует тензор в памяти
+        и читает dual-head результат e2e/raw."""
         import numpy as _np
         if torch is None:
             return ""
@@ -751,12 +844,69 @@ def apply_voice_emotion(prosody: dict):
         pass
 
 
+# ── Разрешение устройства ввода (микрофон) ──────────────────────────
+
+def _resolve_input_device(preferred) -> tuple[int | None, str]:
+    """Возвращает (device_id | None, человеческое имя).
+
+    Принимает None/'default' (системный микрофон), int/цифровую строку
+    (с проверкой max_input_channels > 0 — защищает от протухшего индекса)
+    или строку-подстроку имени устройства (устойчиво к смещению индексов).
+    """
+    if sd is None:
+        return None, "sounddevice недоступен"
+    if preferred is None:
+        return None, "по умолчанию Windows"
+    raw = str(preferred).strip()
+    if not raw or raw.lower() == "default":
+        return None, "по умолчанию Windows"
+    try:
+        devices = sd.query_devices()
+        apis = sd.query_hostapis()
+    except Exception as e:
+        log.warning(f"[hearing] не удалось получить список аудио-устройств: {e}")
+        return None, "по умолчанию Windows"
+
+    if isinstance(preferred, int) or raw.isdigit():
+        idx = int(raw)
+        if 0 <= idx < len(devices) and devices[idx].get("max_input_channels", 0) > 0:
+            return idx, devices[idx]["name"]
+        name_hint = devices[idx]["name"] if 0 <= idx < len(devices) else "не существует"
+        log.warning(
+            "[hearing] input_device=%s (%s) не является микрофоном — беру устройство по умолчанию Windows",
+            preferred, name_hint,
+        )
+        return None, "по умолчанию Windows"
+
+    pref_low = raw.lower()
+    exact, partial = [], []
+    for i, d in enumerate(devices):
+        if d.get("max_input_channels", 0) <= 0:
+            continue
+        dname = str(d.get("name", ""))
+        dlow = dname.lower()
+        api_name = str(apis[d["hostapi"]]["name"]).lower() if 0 <= d.get("hostapi", -1) < len(apis) else ""
+        # Предпочитаем MME/DirectSound/WASAPI для стабильного захвата 16 кГц (WDM-KS часто капризен)
+        score = 3 if "mme" in api_name else (2 if "directsound" in api_name else (1 if "wasapi" in api_name else 0))
+        if dlow == pref_low:
+            exact.append((score, i, dname))
+        elif pref_low in dlow:
+            partial.append((score, i, dname))
+    candidates = exact or partial
+    if candidates:
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        _, idx, name = candidates[0]
+        return idx, name
+    log.warning("[hearing] микрофон %r не найден — беру устройство по умолчанию Windows", preferred)
+    return None, "по умолчанию Windows"
+
+
 # ── Основной класс ────────────────────────────────────────────────────
 
 class Hearing(threading.Thread):
     """Vosk ловит «Сакура». Фразу режет Silero, распознаёт GigaAM (Vosk — фолбэк)."""
 
-    def __init__(self, agent):
+    def __init__(self, agent, lazy_load: bool = False):
         super().__init__(daemon=True)
         self.agent         = agent
         self.ok            = bool(sd and np and torch and VoskModel
@@ -765,6 +915,12 @@ class Hearing(threading.Thread):
         self.stream_ready = False
         self._dialog       = False
         self._mute_until   = 0.0
+        self._stop_event   = threading.Event()
+        self._reopen_event = threading.Event()
+        self._pa_paused    = threading.Event()
+        self._stream_closed = threading.Event()
+        self._stream_closed.set()
+        self.input_device  = getattr(config, "AUDIO_INPUT_DEVICE", "default")
         # Микрофон выключен пользователем (локальный API mic_toggle / трей):
         # поток читает звук, но не слушает слово и не записывает фразы.
         # SAKURA_MIC_OFF=1 — выключен с самого старта (живая проверка: не слушать до подключения).
@@ -778,23 +934,30 @@ class Hearing(threading.Thread):
         self._timeline_sequence = 0
         self.vad           = None
         self.recognizer    = None
-        if self.ok:
-            try:
-                self.vad = SileroVAD()
-            except MemoryError:
-                log.error("Недостаточно памяти для Silero VAD. Слух выключен.")
-                self.ok = False
-            except Exception as e:
-                log.error(f"Silero VAD не загрузился: {e}")
-                self.ok = False
-            try:
-                self.recognizer = SpeechRecognizer()
-            except MemoryError:
-                log.error("Недостаточно памяти для STT. Работаю без слуха.")
-                self.recognizer = None
-            except Exception as e:
-                log.error(f"SpeechRecognizer не создался: {e}")
-                self.recognizer = None
+        self._models_loaded = False
+        if not lazy_load:
+            self._init_models()
+
+    def _init_models(self):
+        if self._models_loaded or not self.ok:
+            return
+        self._models_loaded = True
+        try:
+            self.vad = SileroVAD()
+        except MemoryError:
+            log.error("Недостаточно памяти для Silero VAD. Слух выключен.")
+            self.ok = False
+        except Exception as e:
+            log.error(f"Silero VAD не загрузился: {e}")
+            self.ok = False
+        try:
+            self.recognizer = SpeechRecognizer()
+        except MemoryError:
+            log.error("Недостаточно памяти для STT. Работаю без слуха.")
+            self.recognizer = None
+        except Exception as e:
+            log.error(f"SpeechRecognizer не создался: {e}")
+            self.recognizer = None
 
     def _tts_tail(self) -> float:
         return 0.1 if getattr(config, "HEADPHONES_MODE", True) else _TTS_TAIL
@@ -822,11 +985,33 @@ class Hearing(threading.Thread):
     def open_followup(self, seconds: float = config.FOLLOWUP_SEC):
         self._follow_until = time.monotonic() + seconds
 
+    def request_reopen(self):
+        """Запрашивает чистое переоткрытие микрофона (смена устройства / восстановление)."""
+        self._reopen_event.set()
+
+    def stop(self):
+        """Останавливает поток слуха."""
+        self._stop_event.set()
+        self._reopen_event.set()
+
+    def _before_pa_refresh(self):
+        """Коллбэк перед sd._terminate(): закрыть входной поток до сброса PortAudio."""
+        self._pa_paused.set()
+        self._reopen_event.set()
+        self._stream_closed.wait(timeout=1.5)
+
+    def _after_pa_refresh(self):
+        """Коллбэк после sd._initialize(): разрешить Hearing снова открыть микрофон."""
+        self._pa_paused.clear()
+
     def run(self):
         try:
             self._run()
         finally:
             self.stream_ready = False
+            sc = getattr(self, "_stream_closed", None)
+            if sc is not None:
+                sc.set()
             log.error("[hearing] поток слуха остановлен")
             try:
                 self.agent.bus.emit("hearing_stopped")
@@ -834,6 +1019,8 @@ class Hearing(threading.Thread):
                 log.exception("[hearing] не удалось отправить событие остановки")
 
     def _run(self):
+        if self.ok and not self._models_loaded:
+            self._init_models()
         if not self.ok:
             missing = []
             if not sd:               missing.append("sounddevice")
@@ -888,7 +1075,6 @@ class Hearing(threading.Thread):
             log.debug("[hearing] сброшено %s сэмплов за %.1fмс", dropped, elapsed_ms)
             return dropped
 
-        log.info("Слух включён. Жду «Сакура…»")
         import collections
         preroll_bytes_limit = int(config.MIC_RATE * 2 * (getattr(config, "VAD_BARGE_IN_PREROLL_MS", 400) / 1000.0))
         preroll_blocks = collections.deque()
@@ -896,140 +1082,227 @@ class Hearing(threading.Thread):
         consecutive_barge_frames = 0
         barge_accum_frames = []
 
+        # Регистрируем хуки, чтобы voice._refresh_sounddevice() не ронял микрофон при sd._terminate().
+        _reg_pa = _unreg_pa = None
         try:
-            with sd.RawInputStream(samplerate=config.MIC_RATE, channels=1,
-                                   dtype="int16", blocksize=config.WAKE_BLOCK) as stream:
-                while True:
-                    data = bytes(stream.read(config.WAKE_BLOCK)[0])
-                    self.stream_ready = True
+            from desktop.core.voice import (
+                register_pa_refresh_hook as _reg_pa,
+                unregister_pa_refresh_hook as _unreg_pa,
+            )
+            _reg_pa(self._before_pa_refresh, self._after_pa_refresh)
+        except Exception:
+            _reg_pa = _unreg_pa = None
 
-                    if self.tts_muted():
+        backoff = 1.0
+        first_open = True
+        try:
+            while not self._stop_event.is_set():
+                if self._pa_paused.is_set():
+                    time.sleep(0.05)
+                    continue
+                self._reopen_event.clear()
+                dev_id, dev_name = _resolve_input_device(self.input_device)
+                candidates = ([dev_id] if dev_id is not None else []) + [None]
+                opened_stream = None
+                opened_name = dev_name
+                last_open_err = None
+                for cand in candidates:
+                    try:
+                        opened_stream = sd.RawInputStream(
+                            samplerate=config.MIC_RATE, channels=1,
+                            dtype="int16", blocksize=config.WAKE_BLOCK,
+                            device=cand,
+                        )
+                        if cand is None and dev_id is not None:
+                            opened_name = "по умолчанию Windows"
+                        break
+                    except Exception as oe:
+                        last_open_err = oe
+                        if cand is not None:
+                            log.warning(f"[hearing] не открылся микрофон {dev_name!r} (id={cand}): {oe}, пробую по умолчанию")
+                if opened_stream is None:
+                    log.error(f"Слух не смог открыть микрофон ({last_open_err}) — повтор через {backoff:.0f}с")
+                    self._try_refresh_portaudio(str(last_open_err or ""))
+                    if self._stop_event.wait(backoff):
+                        break
+                    backoff = min(backoff * 2.0, 5.0)
+                    continue
+
+                self._stream_closed.clear()
+                try:
+                    with opened_stream as stream:
+                        if first_open:
+                            log.info(f"Слух включён (микрофон: {opened_name}). Жду «Сакура…»")
+                            first_open = False
+                        else:
+                            log.info(f"[hearing] Слух восстановлен (микрофон: {opened_name})")
+                        backoff = 1.0
                         wake = _fresh_wake()
-                        if self.mic_enabled and config.BARGE_IN and self._tts_active():
-                            # 1. Стоп-слово ("стоп", "хватит", "замолчи", "тихо")
-                            if stop_rec.AcceptWaveform(data) and VT.is_stop(stop_rec.Result()):
-                                stop_rec.Reset()
-                                preroll_blocks.clear()
-                                preroll_cur_bytes = 0
+                        stop_rec.Reset()
+                        while not self._stop_event.is_set() and not self._reopen_event.is_set():
+                            data = bytes(stream.read(config.WAKE_BLOCK)[0])
+                            self.stream_ready = True
+                            if self._stop_event.is_set() or self._reopen_event.is_set():
+                                break
+
+                            if self.tts_muted():
+                                wake = _fresh_wake()
+                                if self.mic_enabled and config.BARGE_IN and self._tts_active():
+                                    # 1. Стоп-слово ("стоп", "хватит", "замолчи", "тихо")
+                                    if stop_rec.AcceptWaveform(data) and VT.is_stop(stop_rec.Result()):
+                                        stop_rec.Reset()
+                                        preroll_blocks.clear()
+                                        preroll_cur_bytes = 0
+                                        consecutive_barge_frames = 0
+                                        barge_accum_frames.clear()
+                                        self._barge_in()
+                                        continue
+
+                                    # 2. Естественное перебивание по Silero VAD (в режиме наушников)
+                                    if getattr(config, "HEADPHONES_MODE", True) and self.vad:
+                                        preroll_blocks.append(data)
+                                        preroll_cur_bytes += len(data)
+                                        while preroll_cur_bytes > preroll_bytes_limit and preroll_blocks:
+                                            preroll_cur_bytes -= len(preroll_blocks.popleft())
+
+                                        frame_len = SileroVAD.FRAME * 2
+                                        for offset in range(0, len(data), frame_len):
+                                            frame = data[offset:offset + frame_len]
+                                            if len(frame) == frame_len:
+                                                prob = self.vad.speech_prob(frame)
+                                                if prob >= getattr(config, "VAD_BARGE_IN_THRESHOLD", 0.65):
+                                                    consecutive_barge_frames += 1
+                                                    barge_accum_frames.append(frame)
+                                                else:
+                                                    consecutive_barge_frames = max(0, consecutive_barge_frames - 1)
+                                                    if consecutive_barge_frames == 0:
+                                                        barge_accum_frames.clear()
+
+                                        if consecutive_barge_frames >= getattr(config, "VAD_BARGE_IN_FRAMES", 8):
+                                            log.info("[hearing] Естественный Barge-in VAD! Обнаружена речь пользователя во время реплики Сакуры.")
+                                            try:
+                                                self._interrupt_agent_speech()
+                                            except Exception:  # noqa: BLE001
+                                                pass
+                                            self._mute_until = 0.0
+                                            try:
+                                                self.agent.bus.emit("barge_in")
+                                            except Exception:  # noqa: BLE001
+                                                pass
+                                            stop_rec.Reset()
+                                            consecutive_barge_frames = 0
+
+                                            initial_pcm = bytearray(b"".join(preroll_blocks))
+                                            preroll_blocks.clear()
+                                            preroll_cur_bytes = 0
+                                            barge_accum_frames.clear()
+
+                                            self._timeline_sequence += 1
+                                            timeline = {
+                                                "id": self._timeline_sequence,
+                                                "wake": time.monotonic(),
+                                                "barge_in": True,
+                                            }
+                                            log.info("[timeline] id=%s phase=natural_barge_in (пре-ролл %d байт)", timeline["id"], len(initial_pcm))
+                                            self._capture(stream, timeline=timeline, initial_pcm=initial_pcm)
+                                            _drain(stream)
+                                            wake = _fresh_wake()
+                                continue
+                            else:
                                 consecutive_barge_frames = 0
                                 barge_accum_frames.clear()
-                                self._barge_in()
+                                preroll_blocks.clear()
+                                preroll_cur_bytes = 0
+                            stop_rec.Reset()
+
+                            if not self.mic_enabled:
+                                wake = _fresh_wake()
                                 continue
 
-                            # 2. Естественное перебивание по Silero VAD (в режиме наушников)
-                            if getattr(config, "HEADPHONES_MODE", True) and self.vad:
-                                preroll_blocks.append(data)
-                                preroll_cur_bytes += len(data)
-                                while preroll_cur_bytes > preroll_bytes_limit and preroll_blocks:
-                                    preroll_cur_bytes -= len(preroll_blocks.popleft())
+                            if self._dialog or time.monotonic() < self._follow_until:
+                                self._follow_until = 0.0
+                                got_voice = self._capture(stream)
+                                if self._dialog and not got_voice:
+                                    _dialog_idle_count = getattr(self, '_dialog_idle_count', 0) + 1
+                                    self._dialog_idle_count = _dialog_idle_count
+                                    if _dialog_idle_count >= 2:
+                                        self._dialog = False
+                                        self._dialog_idle_count = 0
+                                        log.info("[dialog] режим диалога ВЫКЛ по таймауту тишины")
+                                else:
+                                    self._dialog_idle_count = 0
+                                _drain(stream)
+                                wake = _fresh_wake()
+                                continue
 
-                                frame_len = SileroVAD.FRAME * 2
-                                for offset in range(0, len(data), frame_len):
-                                    frame = data[offset:offset + frame_len]
-                                    if len(frame) == frame_len:
-                                        prob = self.vad.speech_prob(frame)
-                                        if prob >= getattr(config, "VAD_BARGE_IN_THRESHOLD", 0.65):
-                                            consecutive_barge_frames += 1
-                                            barge_accum_frames.append(frame)
-                                        else:
-                                            consecutive_barge_frames = max(0, consecutive_barge_frames - 1)
-                                            if consecutive_barge_frames == 0:
-                                                barge_accum_frames.clear()
+                            # Бюджет вейк-блока: WAKE_BLOCK=1024 при 16000 Гц — 64 мс звука.
+                            _t0 = time.monotonic()
+                            self.noise.feed(VT.rms_db(data))
+                            final = ""
+                            if wake.AcceptWaveform(data):  # True — фраза завершена
+                                final = json.loads(wake.Result()).get("text", "")  # внутреннее состояние сброшено
+                                _last_reset = time.monotonic()
+                                partial = ""
+                            else:
+                                partial = json.loads(wake.PartialResult()).get("partial", "")
 
-                                if consecutive_barge_frames >= getattr(config, "VAD_BARGE_IN_FRAMES", 8):
-                                    log.info("[hearing] Естественный Barge-in VAD! Обнаружена речь пользователя во время реплики Сакуры.")
-                                    try:
-                                        self._interrupt_agent_speech()
-                                    except Exception:  # noqa: BLE001
-                                        pass
-                                    self._mute_until = 0.0
-                                    try:
-                                        self.agent.bus.emit("barge_in")
-                                    except Exception:  # noqa: BLE001
-                                        pass
-                                    stop_rec.Reset()
-                                    consecutive_barge_frames = 0
+                            if time.monotonic() - _last_reset > _WAKE_MAX_AGE:
+                                # Тишины долго не было (телевизор, музыка) — распознаватель
+                                # копит одну бесконечную фразу, сбрасываем принудительно.
+                                wake = _fresh_wake()
 
-                                    initial_pcm = bytearray(b"".join(preroll_blocks))
-                                    preroll_blocks.clear()
-                                    preroll_cur_bytes = 0
-                                    barge_accum_frames.clear()
-
-                                    self._timeline_sequence += 1
-                                    timeline = {
-                                        "id": self._timeline_sequence,
-                                        "wake": time.monotonic(),
-                                        "barge_in": True,
-                                    }
-                                    log.info("[timeline] id=%s phase=natural_barge_in (пре-ролл %d байт)", timeline["id"], len(initial_pcm))
-                                    self._capture(stream, timeline=timeline, initial_pcm=initial_pcm)
-                                    _drain(stream)
-                                    wake = _fresh_wake()
+                            _dt = (time.monotonic() - _t0) * 1000
+                            if _dt > _budget_ms and time.monotonic() - _last_warn >= 5.0:
+                                _last_warn = time.monotonic()
+                                log.warning(f"[hearing] блок обработан за {_dt:.0f}мс при бюджете {_budget_ms:.0f}мс — поток отстаёт")
+                                avail = getattr(stream, 'read_available', 0)
+                                if avail > config.WAKE_BLOCK * 2:
+                                    for _ in range(min(5, avail // config.WAKE_BLOCK)):
+                                        stream.read(config.WAKE_BLOCK)
+                            mode = VT.choose_mode(self.wake_sensitivity, self.noise.db)
+                            if self.wake_word_enabled and VT.wake_hit(tuple(config.WAKE_WORDS), mode, partial, final):
+                                self._timeline_sequence += 1
+                                timeline = {
+                                    "id": self._timeline_sequence,
+                                    "wake": time.monotonic(),
+                                }
+                                log.info("[timeline] id=%s phase=wake_word", timeline["id"])
+                                self._capture(stream, timeline=timeline)
+                                _drain(stream)
+                                wake = _fresh_wake()
+                except Exception as e:
+                    if self._stop_event.is_set():
+                        break
+                    if self._reopen_event.is_set() or self._pa_paused.is_set():
+                        log.debug(f"[hearing] поток переоткрывается: {e}")
                         continue
-                    else:
-                        consecutive_barge_frames = 0
-                        barge_accum_frames.clear()
-                        preroll_blocks.clear()
-                        preroll_cur_bytes = 0
-                    stop_rec.Reset()
+                    log.error(f"Слух упал: {e} — переподключение через {backoff:.0f}с")
+                    self._stream_closed.set()
+                    self.stream_ready = False
+                    self._try_refresh_portaudio(str(e))
+                    if self._stop_event.wait(backoff):
+                        break
+                    backoff = min(backoff * 2.0, 5.0)
+                finally:
+                    self.stream_ready = False
+                    self._stream_closed.set()
+        finally:
+            if callable(_unreg_pa):
+                try:
+                    _unreg_pa(self._before_pa_refresh, self._after_pa_refresh)
+                except Exception:
+                    pass
 
-                    if not self.mic_enabled:
-                        wake = _fresh_wake()
-                        continue
-
-                    if self._dialog or time.monotonic() < self._follow_until:
-                        self._follow_until = 0.0
-                        got_voice = self._capture(stream)
-                        if self._dialog and not got_voice:
-                            _dialog_idle_count = getattr(self, '_dialog_idle_count', 0) + 1
-                            self._dialog_idle_count = _dialog_idle_count
-                            if _dialog_idle_count >= 2:
-                                self._dialog = False
-                                self._dialog_idle_count = 0
-                                log.info("[dialog] режим диалога ВЫКЛ по таймауту тишины")
-                        else:
-                            self._dialog_idle_count = 0
-                        _drain(stream)
-                        wake = _fresh_wake()
-                        continue
-
-                    # Бюджет вейк-блока: WAKE_BLOCK=1024 при 16000 Гц — 64 мс звука.
-                    _t0 = time.monotonic()
-                    self.noise.feed(VT.rms_db(data))
-                    final = ""
-                    if wake.AcceptWaveform(data):  # True — фраза завершена
-                        final = json.loads(wake.Result()).get("text", "")  # внутреннее состояние сброшено
-                        _last_reset = time.monotonic()
-                        partial = ""
-                    else:
-                        partial = json.loads(wake.PartialResult()).get("partial", "")
-
-                    if time.monotonic() - _last_reset > _WAKE_MAX_AGE:
-                        # Тишины долго не было (телевизор, музыка) — распознаватель
-                        # копит одну бесконечную фразу, сбрасываем принудительно.
-                        wake = _fresh_wake()
-
-                    _dt = (time.monotonic() - _t0) * 1000
-                    if _dt > _budget_ms and time.monotonic() - _last_warn >= 5.0:
-                        _last_warn = time.monotonic()
-                        log.warning(f"[hearing] блок обработан за {_dt:.0f}мс при бюджете {_budget_ms:.0f}мс — поток отстаёт")
-                        avail = getattr(stream, 'read_available', 0)
-                        if avail > config.WAKE_BLOCK * 2:
-                            for _ in range(min(5, avail // config.WAKE_BLOCK)):
-                                stream.read(config.WAKE_BLOCK)
-                    mode = VT.choose_mode(self.wake_sensitivity, self.noise.db)
-                    if self.wake_word_enabled and VT.wake_hit(tuple(config.WAKE_WORDS), mode, partial, final):
-                        self._timeline_sequence += 1
-                        timeline = {
-                            "id": self._timeline_sequence,
-                            "wake": time.monotonic(),
-                        }
-                        log.info("[timeline] id=%s phase=wake_word", timeline["id"])
-                        self._capture(stream, timeline=timeline)
-                        _drain(stream)
-                        wake = _fresh_wake()
+    def _try_refresh_portaudio(self, err_text: str):
+        """Безопасный сброс PortAudio при ошибках драйвера (MME error 6 / -10000)."""
+        low = (err_text or "").lower()
+        if not any(k in low for k in ("portaudio not initialized", "mme error", "paerrorcode -9999", "paerrorcode -10000", "unanticipated host error")):
+            return
+        try:
+            from desktop.core.voice import _refresh_sounddevice
+            _refresh_sounddevice()
         except Exception as e:
-            log.error(f"Слух упал: {e}")
+            log.debug(f"[hearing] refresh portaudio: {e}")
 
     def _interrupt_agent_speech(self):
         fn = getattr(self.agent, "interrupt_speech", None)
@@ -1065,6 +1338,10 @@ class Hearing(threading.Thread):
         frame_dur = SileroVAD.FRAME / config.MIC_RATE
 
         while True:
+            if self._stop_event.is_set() or self._reopen_event.is_set():
+                if getattr(self.agent, "_state", "") != "speaking":
+                    self.agent.set_state("idle")
+                return False
             if self._tts_active():
                 self._mute_until = time.monotonic() + self._tts_tail()
                 # Ответ уже звучит (агент в speaking) — его состояние не перебиваем.

@@ -36,6 +36,7 @@ TOPIC_COOLDOWN = {
     "monitor_device":    2,
     "long_session":      6,
     "achievement":       1,
+    "preparation":      12,
 }
 
 NIGHT_SILENT_START = 2
@@ -107,6 +108,7 @@ def initiative_report(args=""):
     if _last_skip:
         lines.append("Последний пропуск с запуска: " + " · ".join(_last_skip))
     lines.append("Пример /initiative music -  (+ чаще, - реже, off отключить, reset сбросить).")
+    lines.append("Подсказки перед занятиями и сроками настраиваются отдельно через /hints.")
     return "\n".join(lines)
 
 
@@ -511,14 +513,18 @@ def get_fact_trigger(devices: dict, *, pending=None) -> tuple:
             # ПК выключили — это нормально, а не авария (сервер: диск/память/нагрузка выше)
             notified.pop(dev_id, None)
             continue
-        online = bool((dev or {}).get("online"))
+        from modules.state import connected_devices
+        if not isinstance(dev, dict) or type(dev.get("online")) is not bool:
+            continue
+        online = dev["online"] or dev_id in connected_devices
         if not online:
             if notified.get(dev_id):
                 continue
             last_seen = (dev or {}).get("last_seen") or ""
             try:
                 dt = datetime.fromisoformat(last_seen)
-                if now - dt < timedelta(minutes=30):
+                check_time = datetime.now(dt.tzinfo) if dt.tzinfo else now
+                if check_time - dt < timedelta(minutes=30):
                     continue
                 hhmm = dt.strftime("%H:%M")
             except Exception:

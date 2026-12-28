@@ -347,6 +347,14 @@ async def ws_handler(websocket):
                 elif msg_type == "game_state_update":
                     from modules import game_sessions as gs
                     gs.set_game_state(dev_from_msg or "laptop", data)
+                elif msg_type == "sing_line":
+                    # Подпевка в караоке: сразу в Gemini Live SING_SYSTEM без задержки LLM.
+                    line = " ".join(str(data.get("text") or "").split())[:240]
+                    if line:
+                        from modules.tts_server import stream_tts_to_device
+                        spawn(stream_tts_to_device(
+                            f"[РЕЖИМ: пение] {line}", websocket, dev_from_msg or "pc", literal=True
+                        ), name=f"sing-line-{dev_from_msg}")
                 elif msg_type == "hud_map_request":
                     from sakura_core import hud_mapper_vlm
                     spawn(hud_mapper_vlm.handle_hud_map(websocket, data, _ctx),
@@ -361,7 +369,7 @@ async def ws_handler(websocket):
                     # вытесняет незавершённый ход, а не ждёт его.
                     voice_turns.start(
                         dev_from_msg or "laptop", websocket,
-                        lambda d=data, c=_ctx: handler(websocket, d, c),
+                        lambda d=data, c=_ctx, h=handler: h(websocket, d, c),
                         speak=data.get("speak") is not False)
                 elif handler:
                     if msg_type in _SPAWNED_V1_HANDLERS:
@@ -400,6 +408,8 @@ async def ws_handler(websocket):
             st.device_tracks.pop(device_id, None)
             from sakura_core import proto_devices, proto_v2
             proto_v2.forget(device_id)
+            from sakura_core import job_devices
+            job_devices.forget(device_id)
             from sakura_core.vision import capture as _vision_capture
             _vision_capture.forget(device_id)
             await proto_devices.on_disconnect(device_id)
@@ -544,9 +554,18 @@ async def handle_voice_command(websocket, data, ctx) -> None:
         async def _speak(phrase):
             if ws_dev is not None:
                 await stream_tts_to_device(phrase, ws_dev, device_id or "laptop", literal=True)
-        from sakura_core import chat_hooks
+        from sakura_core import chat_hooks, errands, owner_memory, owner_permissions, personal_hints
         if await chat_hooks.on_voice_request(data, _speak):
             return
+        if await owner_permissions.voice(websocket, data, _speak):
+            return
+        if await owner_memory.voice(websocket, data, _speak):
+            return
+        if await personal_hints.voice(websocket, data, _speak):
+            return
+        if await errands.voice(websocket, data, _speak, bot=ctx.get("bot")):
+            return
+        data.pop("_errand_source", None)
         if await _maybe_run_scenario(data, ws_dev, ctx, _speak):
             return
         await _handle_voice_command_inner(websocket, data, ctx, t_recv)
@@ -674,7 +693,8 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             return
 
     from sakura_core.work_requests import parse, wants_llm_orchestration
-    _needs_orch = wants_llm_orchestration(text)
+    from sakura_core.reply_checks import discussion
+    _needs_orch = not discussion(text) and wants_llm_orchestration(text)
     job = parse(text, strict=True)
     if job is not None:
         from modules.intimacy_mode import is_active
@@ -1033,6 +1053,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                 chat_id=MASTER_ID,
                 device_id=device_id or "laptop",
                 ws_dev=ws_dev,
+                **({"advisory": True} if dialog_turn.advisory else {}),
                 **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),
                 **({"extra_system": "\n\n".join(_extra_parts)} if _extra_parts else {}),
             )

@@ -530,8 +530,15 @@ class Router:
             current = memory.topics(source)
             selected = next((t for t in current if t.id == decision.topic), None)
             if selected is None or not any(t["id"] == decision.topic for t in topics):
-                return Decision(None, "session", reply=memory.offer(source, current, cleaned)
-                                if current else "Уточни, о чём речь?")
+                # Если в памяти всего одна активная тема (не вопрос), не спрашиваем
+                # абсурдное уточнение из одного варианта — продолжаем её в LLM.
+                if (len(current) == 1 and not current[0].question
+                        and any(t["id"] == current[0].id for t in topics)):
+                    selected = current[0]
+                    decision = replace(decision, topic=selected.id)
+                else:
+                    return Decision(None, "session", reply=memory.offer(source, current, cleaned)
+                                    if current else "Уточни, о чём речь?")
             if selected.question:
                 if decision.answer and selected is active and memory.current(source) is active:
                     answer = self._answer(selected.question, cleaned, ctx, classified=True)
@@ -660,7 +667,18 @@ class Router:
                         or parsed.answer and (not parsed.topic or parsed.topic == "new")):
                     return Decision(None, "conversation", topic="ambiguous")
                 if parsed.topic != "new":
-                    if parsed.actions or not config.INTENT_MIN_CONFIDENCE <= parsed.confidence <= 1:
+                    if not config.INTENT_MIN_CONFIDENCE <= parsed.confidence <= 1:
+                        return Decision(None, "conversation", topic="ambiguous")
+                    if parsed.actions:
+                        # На обычной теме (без ожидающего уточнения) уверенное действие
+                        # с параметром из контекста («запускай игру» -> app.launch) исполняем.
+                        is_waiting = any(
+                            t["id"] == parsed.topic and "waiting" in t for t in dialog["topics"]
+                        )
+                        if not is_waiting and not parsed.answer:
+                            decision = self._decision_from_parse(parsed, cleaned)
+                            if decision is not None:
+                                return self._hold_deferred(decision, cleaned)
                         return Decision(None, "conversation", topic="ambiguous")
                     if (suggestion and parsed.topic != suggestion
                             and any(t["id"] == parsed.topic and "waiting" not in t
