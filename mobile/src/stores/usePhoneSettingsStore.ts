@@ -8,9 +8,8 @@ import { safeStorage } from '../services/storage';
 
 const SETTINGS_STORAGE_KEY = 'sakura_phone_settings_v1';
 
-// Токен из .env проекта (можно заменить прямо в настройках телефона)
-export const DEFAULT_YANDEX_TOKEN =
-  'y0__wgBEP68lP0DGN74BiDextSQGTmTybEEdcXmE4ywib4auQ5Gono-';
+// Токен Яндекс.Музыки задаётся пользователем в настройках телефона (не хранится в исходниках)
+export const DEFAULT_YANDEX_TOKEN = '';
 
 export type AccentThemeId = 'sakura' | 'cyan' | 'violet' | 'crimson';
 export type MicRoutingMode = 'auto' | 'watch' | 'pc' | 'phone';
@@ -43,6 +42,7 @@ export interface PhoneSettings {
   hapticsEnabled: boolean;
   telemetryEnabled: boolean;
   notificationsEnabled: boolean;
+  directCallsEnabled: boolean;
   keepScreenAwake: boolean;
 
   // Пульт ПК
@@ -73,6 +73,7 @@ export const DEFAULT_PHONE_SETTINGS: PhoneSettings = {
   hapticsEnabled: true,
   telemetryEnabled: true,
   notificationsEnabled: true,
+  directCallsEnabled: false,
   keepScreenAwake: false,
 
   confirmPowerActions: false,
@@ -112,10 +113,11 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
         set({
           ...DEFAULT_PHONE_SETTINGS,
           ...parsed,
+          directCallsEnabled: parsed.directCallsEnabled === true,
           handsFreeMode: wakeEnabled,
           wake_word_enabled: wakeEnabled,
           mic_routing_mode: micRouting,
-          yandexToken: parsed.yandexToken || DEFAULT_YANDEX_TOKEN,
+          yandexToken: typeof parsed.yandexToken === 'string' ? parsed.yandexToken : DEFAULT_YANDEX_TOKEN,
           loaded: true,
         });
         return;
@@ -156,6 +158,7 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
       hapticsEnabled: cur.hapticsEnabled,
       telemetryEnabled: cur.telemetryEnabled,
       notificationsEnabled: cur.notificationsEnabled,
+      directCallsEnabled: cur.directCallsEnabled,
       keepScreenAwake: cur.keepScreenAwake,
       confirmPowerActions: cur.confirmPowerActions,
       yandexToken: cur.yandexToken,

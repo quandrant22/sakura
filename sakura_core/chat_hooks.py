@@ -8,7 +8,8 @@
   * Telegram — входящие Мастера (медиа — заглушкой) и исходящие в его
     чат: ответ на сообщение — channel=telegram (reply_to), без входящего
     — channel=proactive. Внутри голосового хода исходящие в Telegram не
-    пишутся — ход пишет себя сам;
+    пишутся — ход пишет себя сам. Личные подсказки и выбор найденных
+    файлов остаются в Telegram;
   * подтверждения («Готово.», «Выполняю.») — только при CHAT_LOG_ACKS=1;
   * «не записывай» / «запись» — пауза и возобновление записи.
 
@@ -22,6 +23,7 @@ import asyncio
 import contextvars
 import logging
 import re
+from contextlib import contextmanager
 
 import config
 from modules import chat_log
@@ -126,6 +128,9 @@ async def record(role: str, channel: str, text: str, *, device: str | None = Non
     (сообщение, created); пауза записи или ошибка — (None, False)."""
     if not (text or "").strip():
         return None, False
+    if role == "user":
+        from sakura_core.job_requests import for_history
+        text = for_history(text)
     try:
         if await asyncio.to_thread(chat_log.is_paused):
             return None, False
@@ -224,6 +229,16 @@ TG_DEVICE = "telegram"
 _tg_ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "chat_tg_ctx", default=None)
 
+
+@contextmanager
+def private_telegram_reply():
+    """Личные настройки и список названий не дублируются в историю устройств."""
+    token = _tg_ctx.set({"skip": True})
+    try:
+        yield
+    finally:
+        _tg_ctx.reset(token)
+
 _IN_MEDIA = (("voice", "голосовое"), ("video_note", "кружок"), ("photo", "фото"),
              ("video", "видео"), ("animation", "GIF"), ("sticker", "стикер"),
              ("audio", "аудио"), ("document", "файл"), ("location", "геолокация"),
@@ -313,6 +328,13 @@ async def on_tg_sent(method) -> None:
         return
     name = type(method).__name__
     if name == "SendMessage":
+        # Фоновая доставка идёт вне контекста входящей команды. Не копируем
+        # темы, имена документов и устройств в историю и на другие клиенты.
+        markup = getattr(method, "reply_markup", None)
+        if any((getattr(button, "callback_data", None) or "").startswith(
+                ("hint:", "errand:file:", "mine:", "autonomy:", "refine:"))
+               for row in getattr(markup, "inline_keyboard", ()) for button in row):
+            return
         text, media = getattr(method, "text", "") or "", None
     elif name in _OUT_MEDIA:
         media = _OUT_MEDIA[name]

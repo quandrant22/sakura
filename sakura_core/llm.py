@@ -11,7 +11,7 @@ generate() / stream_tokens().
 from __future__ import annotations
 
 import asyncio
-from sakura_core import spending
+from sakura_core import conversation_style, dialogue_sources, reply_checks, spending, verified_dialogue
 import contextvars
 import inspect
 import json
@@ -1863,6 +1863,14 @@ def _im_note(channel: str | None, user_message: str) -> None:
         log.warning("[llm] заметка режима: %s", type(e).__name__)
 
 
+def _dialogue_hints(query, contents, *, guest=False):
+    prior = [p.text for c in contents[:-1] if getattr(c, "role", None) == "user"
+             for p in c.parts if getattr(p, "text", None)]
+    mode = verified_dialogue.select_mode(query, prior)
+    return mode, (conversation_style.guidance(query, prior, guest=guest)
+                  + reply_checks.guidance(query) + verified_dialogue.instruction(mode))
+
+
 def _build_contents(
     user_message: str, extra_system: str = "", history_limit: int = 60,
     channel: str | None = None,
@@ -1879,7 +1887,9 @@ def _build_contents(
         history = get_history()
         history = history[-history_limit:] if history_limit > 0 else []
         contents.extend(
-            _t.Content(role=m["role"], parts=[_t.Part(text=m["parts"][0])])
+            _t.Content(role=m["role"], parts=[_t.Part(text=(
+                dialogue_sources.annotate(m["parts"][0]) if m["role"] == "user" else m["parts"][0]
+            ))])
             for m in history
         )
     # Режим 18+: ход разговора живёт в RAM (intimacy_mode), не в истории.
@@ -1911,13 +1921,13 @@ def _build_guest_contents(user_id: int, user_message: str) -> list:
         limit = int(_load_gcfg().get("history_limit", 20))
     except Exception:
         limit = 20
-    history = get_guest_history(user_id)[-max(1, limit):]
+    history = dialogue_sources.guest_window(get_guest_history(user_id), user_message, max(1, limit))
     contents = []
     for msg in history:
         gemini_role = "user" if msg["role"] == "user" else "model"
         contents.append(_t.Content(
             role  = gemini_role,
-            parts = [_t.Part(text=msg["text"])]
+            parts = [_t.Part(text=dialogue_sources.annotate(msg["text"]) if gemini_role == "user" else msg["text"])]
         ))
     contents.append(_t.Content(role="user", parts=[_t.Part(text=user_message)]))
     return contents
@@ -2266,7 +2276,7 @@ async def _run_mind_tool(name: str, args: dict) -> str:
             def _reg_cmd(action_name, target_dev, payload=None):
                 import uuid
                 cid = str(uuid.uuid4())[:8]
-                _pending_commands[cid] = {"action": action_name, "device": target_dev, "ts": time.time(), "status": "sent"}
+                _pending_commands[cid] = {"action": action_name, "device": target_dev, "ts": time.monotonic(), "status": "sent"}
                 return cid
             decision = Decision(action_id, "tool", param=param)
             ok, res = await execute_decision(
@@ -2317,7 +2327,7 @@ async def _run_mind_tool(name: str, args: dict) -> str:
             def _reg_cmd(action_name, target_dev, payload=None):
                 import uuid
                 cid = str(uuid.uuid4())[:8]
-                _pending_commands[cid] = {"action": action_name, "device": target_dev, "ts": time.time(), "status": "sent"}
+                _pending_commands[cid] = {"action": action_name, "device": target_dev, "ts": time.monotonic(), "status": "sent"}
                 return cid
             ok, res = await execute_decision(
                 decision, device_ws=ws, device_id=dev_id,
@@ -2614,6 +2624,12 @@ async def ask_gemini(
         user_message, extra_system=turn_extra, history_limit=history_limit,
         channel=channel, separate_intimate=_im_turn,
     )
+    advisory = advisory or reply_checks.discussion(user_message) or reply_checks.ambiguous(user_message)
+    awaiting_device = False
+    mode = ""
+    if save_history and not (_im_turn or is_3p):
+        mode, hints = _dialogue_hints(user_message, contents)
+        full_system += hints
     _turn_ctx_tok = _TURN_CONTEXT.set({
         "channel": channel,
         "chat_id": _resolve_turn_chat_id(channel, chat_id),
@@ -2643,7 +2659,7 @@ async def ask_gemini(
                 for tool in tools_for_turn:
                     tool.function_declarations = [
                         fn for fn in tool.function_declarations
-                        if fn.name not in ("execute_action", "run_action")]
+                        if fn.name not in reply_checks.EFFECTS]
             req_temp, req_top_p = _sampling_params(False, is_complex)
 
         loop_contents = list(contents)
@@ -2681,7 +2697,7 @@ async def ask_gemini(
             async def _exec_one_fc(fc_obj):
                 fc_name = getattr(fc_obj, "name", "") or ""
                 fc_args = dict(getattr(fc_obj, "args", None) or {})
-                if advisory and fc_name in ("execute_action", "run_action"):
+                if advisory and fc_name in reply_checks.EFFECTS:
                     return fc_name, "Обсуждается план. Выполнение действий не запрошено.", False
                 try:
                     res = await _run_mind_tool(fc_name, fc_args)
@@ -2705,12 +2721,19 @@ async def ask_gemini(
                     ))
                 else:
                     fc_name, tool_res, is_err = item
+                    if fc_name in ("run_action", "execute_action") and isinstance(tool_res, str):
+                        from modules.state import _pending_commands
+                        if tool_res in _pending_commands:
+                            awaiting_device = True
+                            tool_res = "Команда передана агенту. Подтверждения выполнения ещё нет."
                     payload = {"error": tool_res} if is_err else {"result": tool_res}
                     tool_parts.append(_t.Part.from_function_response(name=fc_name, response=payload))
             loop_contents.append(_t.Content(role="user", parts=tool_parts))
 
         _t_llm = _t_mono() - _t0
-        reply    = clean_reply(response)
+        if mode:
+            response = await asyncio.to_thread(verified_dialogue.resolve, mode, response)
+        reply = reply_checks.check(clean_reply(response), read_only=advisory, pending=awaiting_device)
     except Exception as e:
         log.error(f"[ask_gemini] {e}")
         reply = ""
@@ -2751,7 +2774,7 @@ async def ask_gemini(
             from memory.memory import add_to_history
             await asyncio.to_thread(add_to_history, "user", user_message)
             await asyncio.to_thread(add_to_history, "model", reply)
-            if not is_3p:
+            if not is_3p and not dialogue_sources.hypothetical(user_message):
                 # Ленивый импорт: extract_and_remember → ask_gemini (цикл через функции)
                 from sakura_core.memory_tasks import extract_and_remember
                 spawn(extract_and_remember(user_message, reply), name="remember-from-chat")
@@ -2938,6 +2961,8 @@ async def ask_gemini_voice(
         separate_intimate=_im_voice,
     )
 
+    if not _im_voice:
+        full_system += reply_checks.guidance(user_message) + conversation_style.guidance(user_message)
     voice_chain = config.VOICE_MODEL_CHAIN
     if _im_voice:
         voice_chain = tuple(voice_chain) if _INTIMATE_FALLBACK_MODEL in voice_chain else tuple(voice_chain) + (_INTIMATE_FALLBACK_MODEL,)
@@ -3104,6 +3129,8 @@ async def ask_gemini_as_guest(
     try:
         full_system = await asyncio.to_thread(_build_guest_system, role, user_name, user_id)
         contents    = await asyncio.to_thread(_build_guest_contents, user_id, user_message)
+        mode, hints = _dialogue_hints(user_message, contents, guest=True)
+        full_system += hints
 
         gen_meta: dict = {}
         gen_kwargs = {
@@ -3137,7 +3164,9 @@ async def ask_gemini_as_guest(
             _meta_out.update(gen_meta)
             _meta_out["key_source"] = used_source
 
-        reply = clean_reply(response)
+        if mode:
+            response = await asyncio.to_thread(verified_dialogue.resolve, mode, response)
+        reply = reply_checks.check(clean_reply(response), read_only=True)
 
         if not reply:
             reply = "Не смогла ответить. Попробуй ещё раз."

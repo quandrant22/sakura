@@ -587,7 +587,16 @@ class Agent:
         if kind == "register":
             payload["proto"] = 2
             # Сервер может попросить кадр экрана (docs/VISION.md).
-            payload["features"] = ["vision.capture"]
+            payload["features"] = ["vision.capture", "process.check", "pc.health", "pc.check"]
+            if _os.name == "nt":
+                payload["features"].append("pc.pair")
+            if _os.getenv("SAKURA_DOCUMENT_ROOTS", "").strip():
+                from desktop.core.control import documents
+                payload["features"].extend(("documents.search", "documents.recent", "documents.fetch", "documents.fetch_part"))
+                if _os.getenv("SAKURA_MAIL_ROOTS") or _os.getenv("SAKURA_SYNC_ROOTS"):
+                    payload["features"].append("documents.source")
+                if documents.semantic_configured():
+                    payload["features"].append("documents.semantic")
         # Добавляем текущий трек — ТОЛЬКО из кэша heartbeat (не блокируем
         # loop-поток: SMTC-вызовы из loop давали задержки command_result)
         track = self._current_track
@@ -728,6 +737,10 @@ class Agent:
                         continue
                     if _action == "abort_all":
                         self._abort_flag = True
+                        self._job_session = None
+                        task = getattr(self, "_window_task", None)
+                        if task is not None:
+                            task.cancelled = True
                         if getattr(self, "browser_agent", None) is not None:
                             self.browser_agent.cancel_all()
                         if _cmd_id:
@@ -952,6 +965,15 @@ class Agent:
             """command_result по контракту {ok, status, detail} (desktop.core.results)."""
             await self._send_result(cmd_id, res, extra)
 
+        if action in ("documents.search", "documents.recent", "documents.semantic", "documents.fetch", "documents.fetch_part",
+                      "documents.source", "process.check", "pc.health", "pc.pair", "pc.check"):
+            from desktop.core.control.owner_jobs import run
+            result = await run(self, _command_socket.get(), action, cmd_id, arg, confirmed)
+            fields = ("files", "partial", "document", "running", "reason", "visual", "text", "diagnostics")
+            extra = {key: result[key] for key in fields if key in result}
+            await _send_ack(result, {"action": action, **extra})
+            return
+
         if action.partition(":")[0] == "screenshot":
             if getattr(self, "vision", None) is None:
                 await _send_ack(R.failed("модуль снимков недоступен"))
@@ -969,9 +991,9 @@ class Agent:
                 await _send_ack(R.done("скриншот"), extra)
             return
 
-        # computer.do (выполнение задачи по шагам) — только вместе с серверным computer_step (решение владельца).
         if action == "computer.do":
-            await _send_ack(R.unsupported("пока не поддерживается: нужен серверный computer_step"))
+            from desktop.core.guided_task import run_goal
+            await _send_ack(await run_goal(self, _command_socket.get(), arg, confirmed))
             return
 
         # Встроенные плееры (desktop.core.media): если активен встроенный —
@@ -1528,6 +1550,7 @@ class Agent:
             except Exception as e:
                 log.exception("[agent] WS ошибка: %s", e)
             self._ws = None
+            self._job_session = None
             if self.server_link is not None:
                 self.server_link.on_disconnected()
             self.bus.emit("connection", online=False)

@@ -36,6 +36,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  configurePhoneActions,
+  configurePhoneFolder,
+  configurePhoneSteps,
+  configureTrustedCalls,
   isBackgroundServiceRunning,
   isIgnoringBatteryOptimizations,
   requestIgnoreBatteryOptimizations,
@@ -123,13 +127,20 @@ export default function SettingsScreen() {
     const refresh = () => {
       setBatteryUnrestricted(isIgnoringBatteryOptimizations());
       setBgServiceActive(isBackgroundServiceRunning());
+      if (settings.directCallsEnabled) {
+        void PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CALL_PHONE)
+          .then(granted => {
+            if (!granted) return usePhoneSettingsStore.getState().update({ directCallsEnabled: false });
+          })
+          .catch(() => {});
+      }
     };
     refresh();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') refresh();
     });
     return () => sub.remove();
-  }, []);
+  }, [settings.directCallsEnabled]);
 
   const inputUrl = urlOverride ?? (serverUrl || DEFAULT_SERVER_URL);
   const inputToken = tokenOverride ?? (token || DEFAULT_WS_TOKEN);
@@ -152,6 +163,30 @@ export default function SettingsScreen() {
   const toggleSetting = (key: keyof typeof settings, value: boolean) => {
     hapticTap();
     void settings.update({ [key]: value } as any);
+  };
+
+  const toggleDirectCalls = (enabled: boolean) => {
+    if (!enabled) {
+      toggleSetting('directCallsEnabled', false);
+      return;
+    }
+    Alert.alert(
+      'Звонки из Сакуры',
+      'Только для мобильных номеров +7 9… из контактов. Перед каждым вызовом Сакура покажет имя и номер и попросит подтверждение кнопкой или голосом. Остальные номера откроются в приложении «Телефон». Возможна плата по тарифу.',
+      [
+        { text: 'Отмена', style: 'cancel' },
+        { text: 'Продолжить', onPress: async () => {
+          try {
+            const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CALL_PHONE);
+            if (result === PermissionsAndroid.RESULTS.GRANTED) {
+              toggleSetting('directCallsEnabled', true);
+              return;
+            }
+          } catch {}
+          Alert.alert('Прямые звонки выключены', 'Доступ к звонкам можно разрешить в настройках Android.');
+        } },
+      ]
+    );
   };
 
   const handleCheckYandex = async () => {
@@ -511,6 +546,78 @@ export default function SettingsScreen() {
             )}
             {Platform.OS === 'android' && (
               <>
+                <Text style={styles.toggleLabel}>Быстрые действия</Text>
+                <Text style={styles.toggleSub}>
+                  Только на разблокированном телефоне, если действие также разрешено в /autonomy.
+                  Запуск выбранных приложений доступен, пока Сакура на экране.
+                </Text>
+                <Pressable
+                  style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    hapticTap();
+                    if (!configurePhoneActions()) {
+                      Alert.alert('Быстрые действия недоступны', 'Обновите приложение на телефоне.');
+                    }
+                  }}>
+                  <Text style={styles.secondaryActionText}>Выбрать действия без подтверждения</Text>
+                </Pressable>
+                <Text style={styles.toggleLabel}>Шаг в приложении</Text>
+                <Text style={styles.toggleSub}>
+                  Только на Android 13 и новее. Для одного шага в YouTube или Википедии
+                  нужно подтвердить запрос и нажать системную кнопку в самом приложении.
+                </Text>
+                <Pressable
+                  style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    hapticTap();
+                    if (!configurePhoneSteps()) {
+                      Alert.alert('Шаг недоступен', 'Проверьте версию Android и обновите Сакуру.');
+                    }
+                  }}>
+                  <Text style={styles.secondaryActionText}>Настроить шаг в приложении</Text>
+                </Pressable>
+                <Text style={styles.toggleLabel}>Документы</Text>
+                <Text style={styles.toggleSub}>
+                  Поиск в выбранной папке и подпапках запускается только по вашему нажатию.
+                  Можно обойтись разовым выбором файлов.
+                </Text>
+                <Pressable
+                  style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    hapticTap();
+                    if (!configurePhoneFolder()) {
+                      Alert.alert('Выбор папки недоступен', 'Разблокируйте телефон и проверьте версию приложения.');
+                    }
+                  }}>
+                  <Text style={styles.secondaryActionText}>Папка для поиска документов</Text>
+                </Pressable>
+                {renderToggle(
+                  'Звонки из Сакуры',
+                  'Для контактов с номером +7 9… после подтверждения. Системное разрешение можно отозвать в настройках Android.',
+                  settings.directCallsEnabled,
+                  toggleDirectCalls
+                )}
+                {settings.directCallsEnabled && (
+                  <>
+                    <Text style={styles.toggleSub}>
+                      Отметьте быстрый показ номера при подтверждении звонка. В доверенных контактах
+                      можно привязать «маме» к выбранному номеру и проверить голос без звонка.
+                      Если найдено несколько мобильных номеров, нажмите «Выбрать голосом» и скажите «Выбираю второй».
+                      После проверки можно включить «Набирай» с четырьмя цифрами кода для этого номера.
+                      Каждый звонок требует подтверждения кнопкой или голосом.
+                    </Text>
+                    <Pressable
+                      style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                      onPress={() => {
+                        hapticTap();
+                        if (!configureTrustedCalls()) {
+                          Alert.alert('Контакты недоступны', 'Разблокируйте телефон и проверьте версию приложения.');
+                        }
+                      }}>
+                      <Text style={styles.secondaryActionText}>Доверенные контакты</Text>
+                    </Pressable>
+                  </>
+                )}
                 <View style={styles.toggleRow}>
                   <View style={styles.toggleMeta}>
                     <Text style={styles.toggleLabel}>Фоновый канал 24/7 (Часы + VPS)</Text>
