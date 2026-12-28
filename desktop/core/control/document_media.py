@@ -29,6 +29,10 @@ def pdf_text(raw):
         raise ValueError
     worker = Path(__file__).with_name("document_pdf.py")
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TMP", "TEMP", "LANG") if k in os.environ}
+    if sys.platform == "win32":
+        env["PATH"] = os.pathsep.join(
+            p for p in (sys.base_prefix, os.path.join(os.environ.get("SystemRoot", ""), "System32")) if p
+        )
     try:
         job = subprocess.run(
             [sys.executable, "-I", "-B", str(worker)], input=raw,
