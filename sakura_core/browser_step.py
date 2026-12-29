@@ -37,9 +37,9 @@ import re
 import time
 
 import config
+from plugins.muiv import moodle_orchestrator as mo
+from plugins.muiv import quiz_solver as qs
 from sakura_core import browser_task as bt
-from sakura_core import moodle_orchestrator as mo
-from sakura_core import quiz_solver as qs
 from sakura_core.browser_task import Frame
 from sakura_core.tasks import spawn
 
@@ -1044,7 +1044,7 @@ def unpause(task: bt.BrowserTask) -> None:
 
 
 async def _terminal(task: bt.BrowserTask, state: str, text: str) -> dict:
-    from sakura_core import study
+    from plugins.muiv import study
     task.state = state
     task.finished_at = time.time()
     await study.remember(task, text)
@@ -1103,7 +1103,7 @@ async def on_device_registered(device_id: str | None) -> int:
         task.pending.pop("intake_step", None)        # desktop начнёт заново с step 0
         msg = {"type": "browser.do", "task_id": task.task_id, "goal": task.goal, "resume": True}
         if task.campaign.get("read_only"):
-            from sakura_core import study
+            from plugins.muiv import study
             target = task.campaign.get("next", {}).get("url", study.HOME)
             if not any(study.url_for(page, target) for page in ("dashboard", "course", "quiz_view")):
                 continue
@@ -1121,7 +1121,7 @@ async def cancel(task: bt.BrowserTask, reason: str) -> bool:
     await _send_device(task, {"type": "browser.cancel", "task_id": task.task_id})
     task.state = "cancelled"
     task.finished_at = time.time()
-    from sakura_core import study
+    from plugins.muiv import study
     await study.remember(task, reason)
     log.info(f"[browser] {task.task_id}: отменена на шаге {task.step}")
     log.info(metrics_line(task))
@@ -1175,7 +1175,7 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
     last_result = data.get("last_result")
     cur_url = str(obs.get("url") or "")
     if task.campaign.get("read_only"):
-        from sakura_core import study
+        from plugins.muiv import study
         try:
             action = await study.advance(task.campaign, obs)
         except ValueError as exc:
@@ -1192,7 +1192,7 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
         task.record("tabs_navigate", "Сверка МУИВ без начала попытки")
         return {"action": action}
     if obs.get("moodle"):
-        from sakura_core import study
+        from plugins.muiv import study
         try:
             await study.observe_card(obs, task)
         except Exception as exc:  # noqa: BLE001 - an optional journal must not interrupt the browser
@@ -1330,7 +1330,7 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
     if submits(action["tool"], action["args"], obs):
         task.pending["submitted"] = obs.get("url") or "?"
     if (obs.get("moodle") or {}).get("page") == "quiz_summary":
-        from sakura_core import study
+        from plugins.muiv import study
         study.track_submit(task, obs, action)
     task.record(action["tool"], action.get("note") or "—")
     task.last_url = obs.get("url") or task.last_url
@@ -1374,49 +1374,6 @@ def _guard_nav_click(tool: str, args: dict, dead: dict, quiz_solved: bool, quiz_
         return (f"ЗАПРЕЩЕНО нажимать элементы вопроса ({ref}) — сервер уже вписал ответы теста! "
                 f"Вызови page_act только для кнопки перехода на следующую страницу или завершения теста.")
     return ""
-
-
-def _moodle_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> dict | None:
-    """Быстрый детерминированный шаг для страниц Moodle без вызова LLM:
-    1) на новой странице /mod/quiz/attempt.php сразу вызывает page_questions;
-    2) после заполнения всех вопросов сразу жмёт «Следующая страница»;
-       если она отключена (disabled) или пропала — скроллит/обновляет вкладку."""
-    if "/mod/quiz/attempt.php" not in cur_url:
-        return None
-    last_tool = task.steps[-1].get("tool") if task.steps else None
-    if task.quiz.get("url") != cur_url and last_tool != "page_questions":
-        return {"tool": "page_questions", "args": {}, "note": "Читаю вопрос со страницы"}
-    if not quiz_solved:
-        return None
-    els = [e for e in obs.get("elements") or [] if isinstance(e, dict)]
-    next_any = next((e for e in els
-                     if " ".join(str(e.get("name") or "").lower().split())
-                     in ("следующая страница", "next page")), None)
-    if next_any and next_any.get("enabled") is not False and next_any.get("ref"):
-        return {"tool": "page_act", "args": {"ref": next_any["ref"], "action": "click"},
-                "note": "Перехожу на следующую страницу"}
-    if next_any is None:
-        has_finish = any(e.get("role") == "button" and FINISH_RE.search(str(e.get("name") or "")) for e in els)
-        if has_finish:
-            return None
-        if task.pending.get("scrolled_bottom") != cur_url:
-            task.pending["scrolled_bottom"] = cur_url
-            return {"tool": "page_scroll", "args": {"direction": "bottom"},
-                    "note": "Прокручиваю страницу вниз в поисках кнопки перехода"}
-    page_idxs = set(task.quiz.get("page_idxs") or ())
-    has_failed = any(a.get("status") == "failed" for a in task.answers if a.get("index") in page_idxs)
-    if not has_failed and next_any is not None and task.pending.get("waited_next") != cur_url:
-        task.pending["waited_next"] = cur_url
-        return {"tool": "page_observe", "args": {},
-                "note": "Жду разблокировки кнопки перехода"}
-    if not has_failed and task.pending.get("reloaded_url") != cur_url:
-        task.pending["reloaded_url"] = cur_url
-        if page_idxs:
-            task.answers = [a for a in task.answers if a.get("index") not in page_idxs]
-        task.quiz.pop("url", None)
-        return {"tool": "tabs_reload", "args": {"bypass_cache": True},
-                "note": "Делаю Ctrl+F5: кнопка перехода пропала или недоступна"}
-    return None
 
 
 LOOP_WINDOW = 12        # шагов, в которых ищем повторяющийся неуспех

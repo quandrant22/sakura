@@ -63,6 +63,129 @@ PROGRAMS = {"ворд": "winword", "word": "winword", "эксель": "excel", "
             "хром": "chrome", "телеграм": "telegram", "телеграмм": "telegram",
             "яндекс браузер": "browser", "powerpoint": "powerpnt"}
 
+_NON_DIRECTIVE_HEAD_RE = re.compile(
+    r"^(?:что будет|а что если|если (?:я|ты)\b|допустим\b|представь\b|как (?:мне |нам )?(?:позвонить|набрать|поставить|найти)\b|"
+    r"зачем\b|почему ты\b|(?:а )?ты (?:вообще )?умеешь\b|не (?:звони|набирай|ставь|устанавливай|ищи|отправляй|присылай|трогай|удаляй)\b)",
+    re.IGNORECASE,
+)
+_LEADING_POLITE_RE = re.compile(
+    r"^(?:(?:пожалуйста|плиз|пж|слушай|будь (?:так )?(?:добра|любезна)|"
+    r"если (?:тебе )?не (?:сложно|трудно|затруднит))[ ,:]+)+",
+    re.IGNORECASE,
+)
+_POLITE_MODAL_PREFIX_RE = re.compile(
+    r"^(?:(?:ты )?не могла бы(?: ты)?|(?:ты )?могла бы(?: ты)?|(?:ты )?можешь(?: ли(?: ты)?)?|"
+    r"(?:ты )?сможешь|прошу(?: тебя)?|попрошу(?: тебя)?)[ ,:]+(?:пожалуйста[ ,:]+)?",
+    re.IGNORECASE,
+)
+_TRAILING_POLITE_RE = re.compile(
+    r"(?:[, ]+(?:пожалуйста|плиз|пж|если (?:тебе )?не (?:сложно|трудно|затруднит)|"
+    r"будь (?:так )?(?:добра|любезна)))+[.!?]*$",
+    re.IGNORECASE,
+)
+_CLITIC_KA_RE = re.compile(
+    r"^(позвони|набери|поставь|установи|заведи|включи|найди|поищи|открой|запусти|"
+    r"покажи|проверь|проложи|построй|пришли|отправь|скинь|подготовь|создай|добавь|выбери)-ка\b",
+    re.IGNORECASE,
+)
+_MODAL_INF_TO_IMP = {
+    "позвонить": "позвони",
+    "набрать": "набери",
+    "поставить": "поставь",
+    "установить": "установи",
+    "завести": "заведи",
+    "включить": "включи",
+    "найти": "найди",
+    "поискать": "поищи",
+    "проложить": "проложи",
+    "построить": "построй",
+    "открыть": "открой",
+    "запустить": "запусти",
+    "показать": "покажи",
+    "проверить": "проверь",
+    "прислать": "пришли",
+    "отправить": "отправь",
+    "скинуть": "скинь",
+    "подготовить": "подготовь",
+    "создать": "создай",
+    "добавить": "добавь",
+    "выбрать": "выбери",
+    "уточнить": "уточни",
+    "сообщить": "сообщи",
+}
+_DIAL_NON_CONTACT_RE = re.compile(
+    r"^(?:текст\b|сообщени[ея]\b|смс\b|sms\b|номер\s*$|в\s+(?:поиске|браузере|гугле|яндексе|чате|поле)\b|на\s+клавиатуре\b)",
+    re.IGNORECASE,
+)
+_TRAILING_CONSTRAINT_CLAUSE_RE = re.compile(
+    r"[,;—–\-]+\s*(?:но\s+|а\s+|и\s+)?(?:"
+    r"(?:только\s+|пока\s+|главное\s+|ни\s+в\s+коем\s+случае\s+)*"
+    r"не\s+(?:отправля\w*|посыла\w*|пересыла\w*|скидыва\w*|шли\b|отправь\b|звони\w*|набирай\w*|удаля\w*|трога\w*|закрыва\w*)"
+    r"(?:\s+(?:никому|ему|ей|им|его|её|ее|ничего|пока|сразу|[а-яёa-z0-9_.-]+)){0,3}"
+    r"|без\s+(?:отправки|пересылки)(?:\s+никому)?"
+    r"|только\s+(?:черновик|покажи|найди)\b"
+    r")[.!?]*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_alarm_time(raw_slot: str) -> str | None:
+    slot = (raw_slot or "").strip(" .,!?")
+    slot = re.sub(r"^(?:на|в)\s+", "", slot, flags=re.IGNORECASE).strip()
+    if not slot:
+        return None
+    if m := re.fullmatch(TIME, slot):
+        return f"{int(m[1]):02}:{m[2]}"
+    from sakura_kernel.compiler import normalize_russian_time
+    probe = "на " + slot
+    norm, span = normalize_russian_time(probe)
+    if not norm or not span:
+        return None
+    leftover = probe.lower().replace("ё", "е").replace(span.lower().replace("ё", "е"), "", 1)
+    leftover = re.sub(r"\b(?:ровно|часов|часа|час|утра|вечера|дня|ночи)\b", "", leftover).strip(" .,!?")
+    return norm if not leftover else None
+
+
+def _clean_polite_surface(s: str) -> str:
+    out = _LEADING_POLITE_RE.sub("", s.strip())
+    if m := _POLITE_MODAL_PREFIX_RE.match(out):
+        body = out[m.end():].strip()
+        first, sep, rest = body.partition(" ")
+        imp = _MODAL_INF_TO_IMP.get(first.casefold().rstrip("?!.,"))
+        if imp:
+            out = (imp + (sep + rest if sep else "")).rstrip("?").strip()
+    out = _TRAILING_POLITE_RE.sub("", out).strip()
+    out = _CLITIC_KA_RE.sub(lambda m: m.group(1), out)
+    out = _TRAILING_POLITE_RE.sub("", out).strip()
+    return out
+
+
+def _apply_slot_repair(orig: Request, replacement: str, now=None) -> Request | None:
+    repl = _clean_polite_surface(replacement.strip(" .,!?"))
+    if not repl:
+        return None
+    if orig.action == "phone.dial":
+        repl = re.sub(r"^(?:контакту|на номер|по номеру)\s+", "", repl, flags=re.IGNORECASE).strip()
+        if (re.fullmatch(r"[\w +().'-]{1,70}", repl)
+                and not _DIAL_NON_CONTACT_RE.search(repl)
+                and not _NON_DIRECTIVE_HEAD_RE.match(repl)):
+            return Request("phone.dial", repl, orig.target)
+    elif orig.action == "phone.alarm":
+        parsed_t = _parse_alarm_time(repl)
+        if parsed_t:
+            return Request("phone.alarm", parsed_t, orig.target)
+    elif orig.action == "phone.navigate":
+        dest = re.sub(r"^(?:до|к|в|на)\s+", "", repl, flags=re.IGNORECASE).strip()
+        if dest and "?" not in dest and len(dest) <= 160:
+            return Request("phone.navigate", dest, orig.target)
+    elif orig.action in ("search", "send_doc", "prepare_doc", "watch_doc"):
+        sub = parse("найди " + repl, now=now)
+        if sub is not None and sub.action == "search":
+            return Request(orig.action, sub.arg, orig.target, after=orig.after)
+        if 1 <= len(repl) <= 180 and not repl.startswith(("/", "@")):
+            return Request(orig.action, repl, orig.target, after=orig.after)
+    return None
+
 
 def _sendfile(s):
     target = ""
@@ -295,7 +418,8 @@ def for_history(text):
         return "Поиск на устройствах"
     if (PHONE_COMMAND.match(text.strip()) or PHONE_TEXT.match(clean) or PHONE_UI.match(clean)
             or PHONE_ROUTE.match(clean) or PHONE_EVENT.match(clean) or PHONE_SENDFILE.match(clean)
-            or _APP_SEARCH.match(clean)):
+            or _APP_SEARCH.match(clean)
+            or re.match(r"^(?:позвони|набери)(?:-ка)?\s+(?!текст\b|в\s+поиске\b)", clean, re.IGNORECASE)):
         return "Запрос к телефону"
     if SEMANTIC.match(clean) or SOURCE.match(clean):
         return "Поиск файла на ПК"
@@ -310,10 +434,47 @@ def for_history(text):
     return text
 
 
-def parse(text: str, now=None):
+def parse(text: str, now=None, *, _in_revision: bool = False):
     if not isinstance(text, str) or not text:
         return None
-    s = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
+    raw_stripped = text.strip()
+    if (len(raw_stripped) >= 2 and raw_stripped[0] in "«\"'" and raw_stripped[-1] in "»\"'"):
+        return None
+    s = re.sub(r"^сакура[ ,:]+", "", raw_stripped, flags=re.IGNORECASE)
+    if not s.startswith("/") and "\n" not in text and "\r" not in text:
+        from sakura_core.nlu import is_cancellation, revision_parts
+        from sakura_kernel.compiler import _TRAILING_ABORT_RE, _VENT_HYPERBOLE_RE
+
+        if _NON_DIRECTIVE_HEAD_RE.match(s) or _VENT_HYPERBOLE_RE.search(s):
+            return None
+        if is_cancellation(s) or _TRAILING_ABORT_RE.search(s):
+            return None
+        if not _in_revision and not GOAL.match(s) and not _CHAIN.match(s[:640]):
+            rev = revision_parts(s)
+            if rev is not None:
+                orig_req = parse(rev.original, now=now, _in_revision=True)
+                orig_valid = orig_req is not None and orig_req.action != "jobs_help"
+                if not rev.replacement:
+                    if not rev.weak or orig_valid:
+                        return None
+                elif not rev.weak or orig_valid:
+                    repl_req = parse(rev.replacement, now=now, _in_revision=True)
+                    if repl_req is not None and repl_req.action != "jobs_help":
+                        return repl_req
+                    if orig_valid:
+                        repaired = _apply_slot_repair(orig_req, rev.replacement, now=now)
+                        if repaired is not None:
+                            return repaired
+                        return None
+        # Отделяем хвостовые запреты («, только не отправляй», «, без отправки») от параметров действия
+        while m_c := _TRAILING_CONSTRAINT_CLAUSE_RE.search(s):
+            head = s[:m_c.start()].strip(" ,;—–-")
+            if not head:
+                break
+            s = head
+        s = _clean_polite_surface(s)
+        if not s or _NON_DIRECTIVE_HEAD_RE.match(s):
+            return None
     if s.casefold().rstrip(".!") in ("/selfcheck", "проверь работу сакуры", "запусти самодиагностику"):
         return Request("selfcheck")
     if s.casefold().startswith("/selfcheck"):
@@ -498,14 +659,19 @@ def parse(text: str, now=None):
         r"\b(?:(?:в|из) (?:интернет[ае]|сети|гугл[ае]|яндекс[ае]|google|yandex)|на телефоне)\b", lower
     ):
         return None
-    if m := re.fullmatch(r"(?:/find_doc |(?:найди|поищи) (?:мне )?(?:на (?:пк|компьютере) )?"
+    if m := re.fullmatch(r"/find_doc (.{1,220})", s, re.IGNORECASE):
+        return Request("search", m[1], target)
+    if m := re.fullmatch(r"(?:найди|поищи) (?:мне )?(?:на (?:пк|компьютере) )?"
                          r"(?:(?:тот|ту|мою|мой|то|моё|мое) )?"
                          r"((?:(?:последн(?:ий|юю|ее)|свеж(?:ий|ую|ее)) )?"
                          r"(?:документ|файл|презентацию|таблицу|текстовый файл|pdf|пдф|фото|фотографию|"
-                         r"снимок|скриншот|договор|смету|отчёт|отчет|квитанцию|чек|счёт|счет)[, ]+))"
-                         r"(.{1,220})", s, re.IGNORECASE):
-        query = (m[1] or "") + m[2]
+                         r"снимок|скриншот|договор|смету|отчёт|отчет|квитанцию|чек|счёт|счет))"
+                         r"(?:[, ]+(.{1,220}))?", s, re.IGNORECASE):
+        query = ((m[1] or "") + (" " + m[2] if m[2] else "")).strip()
         if m[1]:
+            query = re.sub(r"^(?:документ|файл|презентацию|таблицу|текстовый файл|pdf|пдф|фото|фотографию|"
+                           r"снимок|скриншот|договор|смету|отчёт|отчет|квитанцию|чек|счёт|счет),\s+",
+                           lambda k: k.group(0).replace(",", ""), query, flags=re.IGNORECASE)
             query = re.sub(r"[, ]+(?:и )?(?:отправь|пришли|скинь)(?: её| ее| его)?(?: мне)?"
                            r" в (?:телегу|телеграм|telegram)$", "", query, flags=re.IGNORECASE)
             query = re.sub(r" на (?:пк|компьютере)$", "", query, flags=re.IGNORECASE)
@@ -513,10 +679,18 @@ def parse(text: str, now=None):
                            r"|(?:его |её |ее )?название|где (?:он[ао]? )?лежит)[, ]*", " ", query,
                            flags=re.IGNORECASE).strip()
         return Request("search", query, target)
-    if m := re.fullmatch(r"(?:/alarm |(?:поставь|установи) будильник на )" + TIME, s, re.IGNORECASE):
+    if m := re.fullmatch(r"/alarm " + TIME, s, re.IGNORECASE):
         return Request("phone.alarm", f"{int(m[1]):02}:{m[2]}", target)
-    if m := re.fullmatch(r"(?:/dial |позвони (?:контакту )?)([\w +().'-]{1,70})", s, re.IGNORECASE):
+    if m := re.fullmatch(r"(?:поставь|установи|заведи|включи) будильник (?:мне )?(?:на |в )(.{1,60})", s, re.IGNORECASE):
+        parsed_alarm = _parse_alarm_time(m[1])
+        if parsed_alarm:
+            return Request("phone.alarm", parsed_alarm, target)
+    if m := re.fullmatch(r"/dial ([\w +().'-]{1,70})", s, re.IGNORECASE):
         return Request("phone.dial", m[1], target)
+    if m := re.fullmatch(r"(?:позвони|набери|сделай (?:вызов|звонок)) (?:контакту )?([\w +().'-]{1,70})", s, re.IGNORECASE):
+        contact = _TRAILING_POLITE_RE.sub("", m[1]).strip()
+        if contact and not _DIAL_NON_CONTACT_RE.search(contact):
+            return Request("phone.dial", contact, target)
     if m := re.fullmatch(r"(?:/navigate |проложи маршрут до )([^?]{1,160})", s, re.IGNORECASE):
         return Request("phone.navigate", m[1], target)
     if PHONE_COMMAND.match(s) or lower.split(" ", 1)[0] in {

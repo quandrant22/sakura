@@ -53,7 +53,7 @@ def _args(argv=None):
 
 def main(argv=None) -> int:
     a = _args(argv)
-    from sakura_core import quiz_eval as qe
+    from eval import quiz_eval as qe
 
     if a.compare:
         ra, rb = (json.loads(Path(x).read_text(encoding="utf-8")) for x in a.compare)

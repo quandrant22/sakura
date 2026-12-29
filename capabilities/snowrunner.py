@@ -19,7 +19,7 @@ log = logging.getLogger("sakura.capabilities.snowrunner")
 
 async def _snowrunner_navigate(ctx: ExecutionContext) -> tuple[str, bool]:
     import modules.state as st
-    from sakura_core import snowrunner_nav
+    from plugins.gaming import snowrunner_nav
     from sakura_core.vision import ask, capture
 
     question = ask.question_from((ctx.extra or {}).get("text") or "Где лучше проехать?")

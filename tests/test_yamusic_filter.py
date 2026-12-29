@@ -23,7 +23,7 @@ class TestYandexMusicAumidMatcher(unittest.TestCase):
     """is_yandex_music_aumid(): кириллица, латиница, транслит, браузеры."""
 
     def _matcher(self):
-        from agent.core.yamusic_app import is_yandex_music_aumid
+        from desktop.core.yamusic_app import is_yandex_music_aumid
         return is_yandex_music_aumid
 
     def test_real_master_aumid_cyrillic(self):
@@ -71,18 +71,18 @@ class TestSessionMatcher(unittest.TestCase):
 
     def test_picks_yamusic_not_opera(self):
         """Из сессий [opera.exe, Яндекс Музыка.exe] выбирается Яндекс Музыка."""
-        from agent.core.yamusic_app import _match_yamusic_session
+        from desktop.core.yamusic_app import _match_yamusic_session
         opera = self._make_session("opera.exe")
         yamusic = self._make_session("Яндекс Музыка.exe")
         picked = _match_yamusic_session([opera, yamusic])
         self.assertIs(picked, yamusic)
 
     def test_opera_only_returns_none(self):
-        from agent.core.yamusic_app import _match_yamusic_session
+        from desktop.core.yamusic_app import _match_yamusic_session
         self.assertIsNone(_match_yamusic_session([self._make_session("opera.exe")]))
 
     def test_session_without_aumid_skipped(self):
-        from agent.core.yamusic_app import _match_yamusic_session
+        from desktop.core.yamusic_app import _match_yamusic_session
         broken = MagicMock(spec=[])  # нет source_app_user_model_id
         good = self._make_session("Yandex.Music")
         self.assertIs(_match_yamusic_session([broken, good]), good)
@@ -96,9 +96,9 @@ class TestDepCheck(unittest.TestCase):
 
     def test_missing_package_logged_as_agent_warning(self):
         """Отсутствующий пакет → '[agent] winsdk не установлен — ...'."""
-        from agent.core import dep_check
+        from desktop.core import dep_check
         # winsdk на Linux отсутствует всегда — но промокаем для детерминизма
-        with patch("agent.core.dep_check.importlib.import_module",
+        with patch("desktop.core.dep_check.importlib.import_module",
                    side_effect=lambda name: (_ for _ in ()).throw(
                        ImportError(name))) as imp:
             with self.assertLogs("sakura.agent", level="WARNING") as cm:
@@ -110,8 +110,8 @@ class TestDepCheck(unittest.TestCase):
         imp.assert_any_call("winsdk")
 
     def test_all_present_no_warnings(self):
-        from agent.core import dep_check
-        with patch("agent.core.dep_check.importlib.import_module",
+        from desktop.core import dep_check
+        with patch("desktop.core.dep_check.importlib.import_module",
                    return_value=MagicMock()):
             with self.assertNoLogs("sakura.agent", level="WARNING"):
                 missing = dep_check.check_critical_packages(force=True)

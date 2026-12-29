@@ -100,43 +100,13 @@ class TestHandsNormalizationParity(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # Импортируем hands ТАК ЖЕ, как на ноутбуке: `from core.hands import ...`
-        # при agent/ в начале sys.path (тогда `import config` внутри hands
-        # резолвится в агентный config.py с APPS_FILE).
-        # После импорта полностью восстанавливаем окружение процесса,
-        # чтобы не повлиять на остальные тесты.
-        _agent = os.path.join(_root, "agent")
         cls._import_error = None
-        saved_path = list(sys.path)
-        saved_config = sys.modules.pop("config", None)  # иначе hands увидит кэш корневого config
-        saved_modules = {k: v for k, v in sys.modules.items()
-                         if k == "core" or k.startswith("core.")}
-        # Изолировать импорт: если корневой пакет `core` (v3, без __init__.py)
-        # уже в sys.modules, он затенит agent/core — выгружаем сохранённое,
-        # в finally возвращаем.
-        for k in saved_modules:
-            sys.modules.pop(k, None)
-        if _agent not in sys.path:
-            sys.path.insert(0, _agent)
         try:
-            from core import hands
+            from desktop.core import hands
             cls.hands = hands
         except Exception as e:
             cls.hands = None
             cls._import_error = e
-        finally:
-            sys.path[:] = saved_path
-            # config: вернуть корневой (агентный больше не нужен процессу)
-            if saved_config is not None:
-                sys.modules["config"] = saved_config
-            else:
-                sys.modules.pop("config", None)
-            for k in list(sys.modules):
-                if k == "core" or k.startswith("core."):
-                    if k not in saved_modules:
-                        sys.modules.pop(k, None)
-            for k, v in saved_modules.items():
-                sys.modules[k] = v
 
     CORPUS = [
         "Палворлд", "палворлд", "Remnant: From the Ashes",

@@ -531,48 +531,70 @@ def _get_or_create_context_cache(
     model_name: str,
     system: str,
     *,
+    api_key: str = "",
     tools=None,
+    tool_config=None,
     response_schema=None,
 ) -> Optional[str]:
     """Вернуть имя активного Gemini Context Cache для статического system-префикса или None.
 
-    Безопасно деградирует в обычный system_instruction при выключенном флаге,
-    коротком промпте, несовместимых параметрах или любой ошибке API.
+    Исправления архитектуры кэша:
+      1) Кэш изолирован по API-ключу (или экземпляру клиента), чтобы ротация
+         ключей при 429 не подставляла чужой CachedContent.
+      2) Если передан динамический хвост <dynamic_state>, хэшируется и кэшируется
+         ТОЛЬКО статический префикс (а не меняющиеся каждую минуту часы/окно).
+      3) Разрешено кэширование вместе с tools/tool_config (основной объём чата).
     """
     if not getattr(config, "GEMINI_CONTEXT_CACHE", False):
         return None
-    if not system or len(system) < _CACHE_MIN_CHARS:
+    if not system:
+        return None
+    static_prefix, sep, _ = system.partition("\n<dynamic_state>")
+    cacheable_system = static_prefix if sep else system
+    if len(cacheable_system) < _CACHE_MIN_CHARS:
         return None
     if not (model_name or "").startswith("gemini-"):
         return None
-    if tools is not None or response_schema is not None:
+    if response_schema is not None:
         return None
     caches_api = getattr(client, "caches", None)
     if caches_api is None or not hasattr(caches_api, "create"):
         return None
     import hashlib
-    digest = hashlib.sha256(system.encode("utf-8", errors="ignore")).hexdigest()[:24]
-    key = (model_name, digest)
+    key_scope = (
+        hashlib.sha256(api_key.encode("utf-8", errors="ignore")).hexdigest()[:12]
+        if api_key else f"client:{id(client)}"
+    )
+    tools_tag = f":tools={len(tools)}" if tools is not None else ""
+    digest = hashlib.sha256(
+        (cacheable_system + tools_tag).encode("utf-8", errors="ignore")
+    ).hexdigest()[:24]
+    key = (key_scope, model_name, digest)
     now = time.monotonic()
     cached = _context_caches.get(key)
     if cached and now < cached[1]:
         return cached[0]
     try:
         from google.genai import types as _t
+        cache_kw = {
+            "system_instruction": cacheable_system,
+            "ttl": f"{_CACHE_TTL_S}s",
+        }
+        if tools is not None:
+            cache_kw["tools"] = tools
+        if tool_config is not None:
+            cache_kw["tool_config"] = tool_config
         obj = caches_api.create(
             model=model_name,
-            config=_t.CreateCachedContentConfig(
-                system_instruction=system,
-                ttl=f"{_CACHE_TTL_S}s",
-            ),
+            config=_t.CreateCachedContentConfig(**cache_kw),
         )
         name = getattr(obj, "name", None)
         if name:
             _context_caches[key] = (name, now + _CACHE_TTL_S - 60)
-            if len(_context_caches) > 8:
+            if len(_context_caches) > 16:
                 oldest = min(_context_caches, key=lambda k: _context_caches[k][1])
                 _context_caches.pop(oldest, None)
-            log.info("[llm] context cache created model=%s chars=%d", model_name, len(system))
+            log.info("[llm] context cache created model=%s chars=%d", model_name, len(cacheable_system))
             return name
     except Exception as e:
         log.debug("[llm] context cache unavailable (%s): %s", type(e).__name__, e)
@@ -742,15 +764,30 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                     await asyncio.to_thread(
                         _get_or_create_context_cache,
                         client, model_name, system,
-                        tools=tools, response_schema=response_schema,
+                        api_key=current_key,
+                        tools=tools, tool_config=tool_config,
+                        response_schema=response_schema,
                     )
                     if getattr(config, "GEMINI_CONTEXT_CACHE", False)
                     else None
                 )
+                eff_contents = contents
+                if cache_name and "\n<dynamic_state>" in (system or ""):
+                    _, sep_dyn, dyn_tail = system.partition("\n<dynamic_state>")
+                    if sep_dyn and dyn_tail.strip():
+                        from google.genai import types as _t
+                        dyn_block = f"<dynamic_state>{dyn_tail}"
+                        if isinstance(contents, list):
+                            eff_contents = [
+                                _t.Content(role="user", parts=[_t.Part(text=dyn_block)]),
+                                *contents,
+                            ]
                 cfg = _build_generate_config(
                     model_name, system="" if cache_name else system, max_tokens=eff_max_tokens,
                     temperature=eff_temperature, top_p=top_p, safety=safety, thinking=thinking,
-                    thinking_level=thinking_level, tools=tools, tool_config=tool_config,
+                    thinking_level=thinking_level,
+                    tools=None if cache_name else tools,
+                    tool_config=None if cache_name else tool_config,
                     response_mime_type=response_mime_type,
                     response_schema=response_schema, audience=audience,
                 )
@@ -765,7 +802,7 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                     if aio_models is not None:
                         response = await asyncio.wait_for(
                             aio_models.generate_content(
-                                model=model_name, contents=contents, config=cfg,
+                                model=model_name, contents=eff_contents, config=cfg,
                             ),
                             timeout=remaining,
                         )
@@ -773,7 +810,7 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                         response = await asyncio.wait_for(
                             asyncio.to_thread(
                                 client.models.generate_content,
-                                model=model_name, contents=contents, config=cfg,
+                                model=model_name, contents=eff_contents, config=cfg,
                             ),
                             timeout=remaining,
                         )
@@ -2187,6 +2224,13 @@ async def _run_mind_tool(name: str, args: dict) -> str:
     """Безопасное выполнение одного вызова инструмента из цикла Gemini Function Calling."""
     args = args or {}
     try:
+        from sakura_kernel.integration import check_mind_tool_allowed
+        tctx_now = _TURN_CONTEXT.get() or {}
+        src_ch = "telegram" if str(tctx_now.get("channel") or "").startswith("tg") else tctx_now.get("device_id")
+        denied_msg = check_mind_tool_allowed(name, args, source_channel=src_ch)
+        if denied_msg:
+            return denied_msg
+
         if name == "web_search":
             q = str(args.get("query") or "").strip()
             if not q:
@@ -2655,11 +2699,12 @@ async def ask_gemini(
             is_complex = is_complex_or_knowledge_query(user_message)
             think_lvl = "high" if is_complex else "minimal"
             tools_for_turn = _mind_tools() if (save_history or search is not False) else None
-            if advisory and tools_for_turn:
+            blocked_tool_names = reply_checks.EFFECTS if advisory else reply_checks.denied_tools(user_message)
+            if blocked_tool_names and tools_for_turn:
                 for tool in tools_for_turn:
                     tool.function_declarations = [
                         fn for fn in tool.function_declarations
-                        if fn.name not in reply_checks.EFFECTS]
+                        if fn.name not in blocked_tool_names]
             req_temp, req_top_p = _sampling_params(False, is_complex)
 
         loop_contents = list(contents)

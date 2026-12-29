@@ -45,7 +45,7 @@ def read_token_file(path: str) -> tuple[int, str]:
 
 def _import_legacy_overlay():
     """Import the optional UI without rebinding server config or modifying sys.path."""
-    from agent.ui.overlay import Overlay
+    from desktop.overlay.pyqt_overlay import Overlay
     return Overlay
 
 

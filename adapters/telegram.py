@@ -470,13 +470,39 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
     if await _msend_input(message, bot):
         return
     from sakura_core import errands, owner_memory, owner_permissions, personal_hints
+    from modules.intimacy_mode import is_active as _im_pre_active
+    from sakura_kernel.integration import (
+        bind_grant as _k4_bind_grant,
+        broadcast_abort_frames as _k4_broadcast_abort,
+        guard_incoming_turn as _k4_guard,
+        reset_grant as _k4_reset_grant,
+    )
+    _tg_forwarded_pre = any(getattr(message, attr, None) for attr in (
+        "forward_date", "forward_from", "forward_from_chat", "forward_origin", "via_bot"))
+    try:
+        _tg_priv_pre = bool(_im_pre_active("tg_private"))
+    except TypeError:
+        _tg_priv_pre = bool(_im_pre_active())
+    _k4 = _k4_guard(
+        text,
+        source_channel="telegram",
+        is_voice=is_voice,
+        is_private=_tg_priv_pre,
+        is_forwarded=_tg_forwarded_pre,
+    )
+    if _k4.abort_frames:
+        await _k4_broadcast_abort(_k4.abort_frames)
+    if _k4.intercepted:
+        if _k4.reply_text:
+            await message.answer(_k4.reply_text)
+        return
     if await owner_permissions.telegram(message, text, bot):
         return
     if await owner_memory.telegram(message, text, bot):
         return
     if await personal_hints.telegram(message, text, bot):
         return
-    if await errands.telegram(message, text, bot):
+    if not _k4.advisory_only and await errands.telegram(message, text, bot):
         return
     from modules.intimacy_mode import (
         mark as _im_mark,
@@ -604,7 +630,7 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
             await message.answer(_fg[0])
             return
 
-    if not _now_im_tg and message.chat.id == MASTER_ID and message.chat.type == "private":
+    if not _k4.advisory_only and not _now_im_tg and message.chat.id == MASTER_ID and message.chat.type == "private":
         from sakura_core.work_requests import parse
         job = parse(text, strict=True)
         if job:
@@ -632,67 +658,73 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
         )
 
     from sakura_core.dialog_context import DialogTurn
-    dialog_turn = DialogTurn(private=_now_im_tg, forwarded=_tg_forwarded)
-    if not _skip_v3_for_im:
-        try:
-            from sakura_core.bridge import v3_fast_path
-            _laptop_ws, _laptop_dev = _get_active_ws()
-            async def _v3_chat(chat_text: str):
-                # Гибрид «команда + разговор»: команды исполнены, отвечаем на реплику;
-                # о сделанном модель узнаёт из sakura_core/action_note.
-                from config import CHAT_HISTORY_LIMIT
-                _hybrid = await ask_gemini(chat_text, history_limit=CHAT_HISTORY_LIMIT,
-                                           channel="tg_private", chat_id=message.chat.id,
-                                           **({"situation": dialog_turn.situation} if dialog_turn.situation else {}))
-                if _im_is_active("tg_private"):
-                    await _send_im_reply(message.chat.id, _hybrid)
-                else:
-                    await send_as_conversation(message.chat.id, _hybrid)
+    dialog_turn = DialogTurn(private=_now_im_tg, forwarded=_tg_forwarded, advisory=_k4.advisory_only)
+    if _k4.diagnostic_hint:
+        dialog_turn.hint = "\n".join(filter(None, (dialog_turn.hint, _k4.diagnostic_hint)))
+    _k4_tok = _k4_bind_grant(_k4.grant)
+    try:
+        if not _skip_v3_for_im and not _k4.advisory_only:
+            try:
+                from sakura_core.bridge import v3_fast_path
+                _laptop_ws, _laptop_dev = _get_active_ws()
+                async def _v3_chat(chat_text: str):
+                    # Гибрид «команда + разговор»: команды исполнены, отвечаем на реплику;
+                    # о сделанном модель узнаёт из sakura_core/action_note.
+                    from config import CHAT_HISTORY_LIMIT
+                    _hybrid = await ask_gemini(chat_text, history_limit=CHAT_HISTORY_LIMIT,
+                                               channel="tg_private", chat_id=message.chat.id,
+                                               **({"situation": dialog_turn.situation} if dialog_turn.situation else {}))
+                    if _im_is_active("tg_private"):
+                        await _send_im_reply(message.chat.id, _hybrid)
+                    else:
+                        await send_as_conversation(message.chat.id, _hybrid)
 
-            _tg_win = await asyncio.to_thread(_active_device_window, _laptop_dev)
-            if await v3_fast_path(text, data={"active_window": _tg_win},
-                                  device_ws=_laptop_ws, device_id=_laptop_dev,
-                                  register_command=_tg_register_command, ack=message.answer,
-                                  resolve_reply=_tg_resolve_reply, on_chat=_v3_chat,
-                                  source="telegram", turn=dialog_turn):
-                return
-        except Exception as _v3_err:
-            log.debug(f"[v3] быстрый путь: {type(_v3_err).__name__}: {_v3_err}")
+                _tg_win = await asyncio.to_thread(_active_device_window, _laptop_dev)
+                if await v3_fast_path(text, data={"active_window": _tg_win},
+                                      device_ws=_laptop_ws, device_id=_laptop_dev,
+                                      register_command=_tg_register_command, ack=message.answer,
+                                      resolve_reply=_tg_resolve_reply, on_chat=_v3_chat,
+                                      source="telegram", turn=dialog_turn):
+                    return
+            except Exception as _v3_err:
+                log.debug(f"[v3] быстрый путь: {type(_v3_err).__name__}: {_v3_err}")
 
-    reply_ctx = _get_reply_context(message)
+        reply_ctx = _get_reply_context(message)
 
-    if not dialog_turn.advisory and await handle_reply_to_notification(
-        message, text, ask_gemini, send_as_conversation, bot,
-        detect_relation_from_text=detect_relation_from_text,
-        set_relation=set_relation,
-    ):
-        return
+        if not dialog_turn.advisory and await handle_reply_to_notification(
+            message, text, ask_gemini, send_as_conversation, bot,
+            detect_relation_from_text=detect_relation_from_text,
+            set_relation=set_relation,
+        ):
+            return
 
-    from sakura_core.work_requests import wants_llm_orchestration as _wants_orch
-    asked   = parse_device_from_text(text)
-    dev_id  = asked or next(iter(get_online_devices()), None) or "laptop"
-    if (not dialog_turn.advisory and not _skip_v3_for_im and not _wants_orch(text)
-            and await handle_device_command(
-        message, text, dev_id, connected_devices,
-        stream_tts_to_device=stream_tts_to_device,
-        get_current_emotion=get_current_emotion,
-        parse_device_from_text=parse_device_from_text,
-        get_online_devices=get_online_devices,
-        resolve_app=resolve_app,
-        device_parse=device_parse,
-    )):
-        return
+        from sakura_core.work_requests import wants_llm_orchestration as _wants_orch
+        asked   = parse_device_from_text(text)
+        dev_id  = asked or next(iter(get_online_devices()), None) or "laptop"
+        if (not dialog_turn.advisory and not _skip_v3_for_im and not _wants_orch(text)
+                and await handle_device_command(
+            message, text, dev_id, connected_devices,
+            stream_tts_to_device=stream_tts_to_device,
+            get_current_emotion=get_current_emotion,
+            parse_device_from_text=parse_device_from_text,
+            get_online_devices=get_online_devices,
+            resolve_app=resolve_app,
+            device_parse=device_parse,
+        )):
+            return
 
-    _t0 = __import__("time").monotonic()
-    from config import CHAT_HISTORY_LIMIT, VOICE_HISTORY_LIMIT
-    _hist_lim = VOICE_HISTORY_LIMIT if is_voice else CHAT_HISTORY_LIMIT
-    reply = await ask_gemini(
-        _text_raw + reply_ctx, history_limit=_hist_lim,
-        channel="tg_private", chat_id=message.chat.id, is_forwarded=_tg_forwarded,
-        **({"advisory": True} if dialog_turn.advisory else {}),
-        **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),
-        **({"extra_system": dialog_turn.hint} if dialog_turn.hint else {}),
-    )
+        _t0 = __import__("time").monotonic()
+        from config import CHAT_HISTORY_LIMIT, VOICE_HISTORY_LIMIT
+        _hist_lim = VOICE_HISTORY_LIMIT if is_voice else CHAT_HISTORY_LIMIT
+        reply = await ask_gemini(
+            _text_raw + reply_ctx, history_limit=_hist_lim,
+            channel="tg_private", chat_id=message.chat.id, is_forwarded=_tg_forwarded,
+            **({"advisory": True} if dialog_turn.advisory else {}),
+            **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),
+            **({"extra_system": dialog_turn.hint} if dialog_turn.hint else {}),
+        )
+    finally:
+        _k4_reset_grant(_k4_tok)
     dialog_turn.remember(reply)
     log.info(f"[ответ] {__import__('time').monotonic()-_t0:.1f}с | {_im_redact(reply, 'tg_private')}")
     if _im_is_active("tg_private"):

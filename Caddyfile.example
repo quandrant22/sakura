@@ -23,10 +23,12 @@ your.domain.com {
     # WebSocket endpoint
     handle /ws {
         reverse_proxy 127.0.0.1:8765 {
-            # Для WebSocket: пробрасываем заголовки Upgrade
+            # Для WebSocket: пробрасываем заголовки Upgrade и метку edge-прокси
+            # (БЕЗ X-Sakura-Edge сервер сочтёт 127.0.0.1 локальным/VPN-пиром — secure_policy.py!)
             header_up Host {upstream_hostport}
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-Proto {scheme}
+            header_up X-Sakura-Edge 1
         }
     }
 
@@ -85,6 +87,8 @@ your.domain.com {
 #         proxy_set_header Upgrade $http_upgrade;
 #         proxy_set_header Connection "upgrade";
 #         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Sakura-Edge 1;
 #         proxy_read_timeout 3600s;
 #         proxy_send_timeout 3600s;
 #     }

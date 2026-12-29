@@ -13,12 +13,19 @@ from modules.voice_info import pending_forget_active, memory_forget_confirm
 
 log = logging.getLogger(__name__)
 
-MASTER_ID = None  # Устанавливается при инициализации
+MASTER_ID = None  # Опциональное переопределение; иначе берётся config.MASTER_ID
 
 
 def set_master_id(mid):
     global MASTER_ID
     MASTER_ID = mid
+
+
+def _resolve_master_id():
+    if MASTER_ID is not None:
+        return MASTER_ID
+    import config
+    return config.MASTER_ID
 
 
 def _get_st():
@@ -50,7 +57,7 @@ async def _handle_pending(text, text_lower, _mk, ws_dev, device_id, ctx, data) -
                     from sakura_core.executor import execute_critical_action
                     await execute_critical_action(_ps["action"], ws_dev, device_id, text, data.get("active_window", ""), ask_gemini)
                 else:
-                    await bot.send_message(MASTER_ID, "Устройство отключилось, не могу выполнить.")
+                    await bot.send_message(_resolve_master_id(), "Устройство отключилось, не могу выполнить.")
                 return True
             elif _ps_result == "deny":
                 del st._pending_system[_mk]
@@ -58,7 +65,7 @@ async def _handle_pending(text, text_lower, _mk, ws_dev, device_id, ctx, data) -
                 if ws_dev:
                     await _tts.stream_tts_to_device(_ps_cancel_msg, ws_dev, device_id or "laptop", literal=True)
                 else:
-                    await bot.send_message(MASTER_ID, _ps_cancel_msg)
+                    await bot.send_message(_resolve_master_id(), _ps_cancel_msg)
                 return True
             else:
                 del st._pending_system[_mk]
@@ -72,7 +79,7 @@ async def _handle_pending(text, text_lower, _mk, ws_dev, device_id, ctx, data) -
             if ws_dev:
                 await _tts.stream_tts_to_device(_fg[0], ws_dev, device_id or "laptop", literal=True)
             else:
-                await bot.send_message(MASTER_ID, _fg[0])
+                await bot.send_message(_resolve_master_id(), _fg[0])
             return True
 
     if _mk in st._pending_plan:
@@ -96,28 +103,22 @@ async def _handle_pending(text, text_lower, _mk, ws_dev, device_id, ctx, data) -
                     await _tts.stream_tts_to_device(
                         _plan_msg, ws_dev, device_id or "laptop", literal=True)
                 else:
-                    await bot.send_message(MASTER_ID, _plan_msg)
+                    await bot.send_message(_resolve_master_id(), _plan_msg)
                 return True
-            elif _pp_text in ("нет", "стоп", "отмена", "хватит"):
+            elif _pp_text in ("нет", "стоп", "отмена", "хватит", "стоп план", "отмена плана"):
                 del st._pending_plan[_mk]
+                st._plan_cancel[_mk] = True
                 _deny = "Хорошо, отменила."
                 if ws_dev:
                     await _tts.stream_tts_to_device(
                         _deny, ws_dev, device_id or "laptop", literal=True)
                 else:
-                    await bot.send_message(MASTER_ID, _deny)
+                    await bot.send_message(_resolve_master_id(), _deny)
                 return True
             else:
                 del st._pending_plan[_mk]
         else:
             del st._pending_plan[_mk]
-
-    # ── ОТМЕНА ПЛАНА: «стоп»/«отмена» во время исполнения ──
-    if _mk in st._pending_plan:
-        _tlow = text.lower().strip().rstrip(".!?,")
-        if _tlow in ("стоп", "отмена", "хватит", "стоп план", "отмена плана"):
-            del st._pending_plan[_mk]
-            st._plan_cancel[_mk] = True
 
     # ── УТОЧНЕНИЕ: проверяем ответ на предыдущий вопрос ──
     if _mk in st._pending_clarify:

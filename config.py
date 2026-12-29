@@ -129,6 +129,10 @@ VOICE_MAX_CHARS = max(0, int(os.getenv("VOICE_MAX_CHARS", "320") or 0))
 SOUL_LAYER = _flag("SOUL_LAYER", "1")
 # Контекстное кеширование статического префикса системного промпта Gemini API.
 GEMINI_CONTEXT_CACHE = _flag("GEMINI_CONTEXT_CACHE", "0")
+# Когнитивное ядро v4 (sakura_kernel): прагматический барьер, версионированный TaskState и Policy Gate.
+# v4 — включено; v3/off — откат на прежний путь без прагматического ядра.
+COGNITIVE_KERNEL = os.getenv("COGNITIVE_KERNEL", "v4").strip().lower()
+KERNEL_DB_PATH = os.getenv("KERNEL_DB_PATH", "memory/sakura_kernel.db")
 # Сводка [turn] p50/p90 — раз в столько секунд.
 TURN_STATS_PERIOD_S = float(os.getenv("TURN_STATS_PERIOD_S", "3600"))
 

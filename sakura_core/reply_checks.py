@@ -4,14 +4,25 @@ from __future__ import annotations
 import re
 
 EFFECTS = frozenset({"run_action", "execute_action", "generate_file", "send_file_to_device", "send_contact_message"})
-_DISCUSS = re.compile(
+SEND_EFFECTS = frozenset({"send_file_to_device", "send_contact_message"})
+_META_DISCUSS = re.compile(
     r"\b(?:ничего (?:пока )?(?:выполнять не (?:надо|нужно)|не (?:выполняй|делай|запускай))|"
     r"(?:пока |сначала )?только (?:объясни|опиши|расскажи|обсудим)|"
     r"(?:если|представь,? что) я (?:скажу|попрошу|говорю)|без выполнения|"
-    r"не (?:отправляй|пересылай|посылай)|без отправки|только черновик|"
-    r"(?:не (?:нужно|надо) (?:ничего )?|ничего не )"
-    r"(?:отправлять|выполнять|запускать|пересылать)|"
+    r"(?:не (?:нужно|надо) (?:ничего )?|ничего не )(?:выполнять|запускать))\b", re.I)
+_SCOPED_NO_SEND = re.compile(
+    r"\b(?:не (?:отправляй|пересылай|посылай)|без (?:отправки|пересылки)|только черновик|"
+    r"(?:не (?:нужно|надо) (?:ничего )?|ничего не )(?:отправлять|пересылать)|"
     r"(?:ничего |никому )?(?:отправлять|пересылать) не (?:нужно|надо))\b", re.I)
+_LEADING_ALLOWED_ACTION = re.compile(
+    r"^\s*(?:сакура[,:\s]+)?(?:пожалуйста[,:\s]+)?(?:"
+    r"(?:(?:ты )?не могла бы(?: ты)?|(?:ты )?могла бы(?: ты)?|(?:ты )?можешь(?: ли ты)?)\s+)?"
+    r"(?:найди|найти|поищи|поискать|сгенерируй|сгенерировать|создай|создать|сделай|сделать|"
+    r"подготовь|подготовить|сохрани|сохранить|собери|собрать|посчитай|проверь|проверить|"
+    r"открой|открыть|закрой|закрыть|покажи\s+(?:файл|документ|смету|таблицу|договор|отч[её]т))\b",
+    re.I,
+)
+_DISCUSS = re.compile(_META_DISCUSS.pattern + "|" + _SCOPED_NO_SEND.pattern, re.I)
 _AMBIGUOUS = re.compile(
     r"^(?:сакура[, ]+)?(?:останови|удали|выключи|закрой|отправь|поменяй) (?:это|его|её|ее|их)[.!? ]*$", re.I)
 _CLAIM = re.compile(
@@ -22,7 +33,26 @@ _REVIEW = re.compile(r"согласна|разве|уверена|ошиб|пр�
 
 
 def discussion(text):
-    return bool(_DISCUSS.search(text[:4096]))
+    head = (text or "")[:4096]
+    if _META_DISCUSS.search(head):
+        return True
+    no_send = _SCOPED_NO_SEND.search(head)
+    if not no_send:
+        return False
+    # Если фраза начинается с явного разрешённого действия («Найди смету за май, только не отправляй»),
+    # это НЕ режим «обсуждение без действий», а выполнение действия с запретом внешней отправки.
+    if no_send.start() > 0 and _LEADING_ALLOWED_ACTION.match(head[:no_send.start()]):
+        return False
+    return True
+
+
+def denied_tools(text) -> frozenset[str]:
+    head = (text or "")[:4096]
+    if ambiguous(head) or discussion(head):
+        return EFFECTS
+    if _SCOPED_NO_SEND.search(head):
+        return SEND_EFFECTS
+    return frozenset()
 
 
 def ambiguous(text):
@@ -32,6 +62,8 @@ def ambiguous(text):
 def guidance(text):
     if ambiguous(text) or discussion(text):
         return "\nОбсуждение без действий. При нескольких возможных целях уточни объект и операцию. Не подменяй «остановить» закрытием."
+    if _SCOPED_NO_SEND.search((text or "")[:4096]):
+        return "\nОграничение владельца: выполни разрешённую часть запроса (поиск или локальный черновик), но НЕ отправляй и НЕ пересылай ничего наружу."
     if _REVIEW.search(text[:1500]):
         return ("\nСверь вывод с исходными словами собеседника и поправками. "
                 "Не принимай подсказку или свой старый ответ за доказательство. "

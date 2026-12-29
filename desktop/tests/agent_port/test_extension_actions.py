@@ -5,7 +5,7 @@ import re
 from desktop.core.agent import EXT_NAMES
 
 # расширение браузера общее для agent/ и desktop/ — лежит в agent/extension
-_EXT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "agent", "extension")
+_EXT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "extension")
 
 
 def _background() -> str:

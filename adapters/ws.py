@@ -356,11 +356,11 @@ async def ws_handler(websocket):
                             f"[РЕЖИМ: пение] {line}", websocket, dev_from_msg or "pc", literal=True
                         ), name=f"sing-line-{dev_from_msg}")
                 elif msg_type == "hud_map_request":
-                    from sakura_core import hud_mapper_vlm
+                    from plugins.gaming import hud_mapper_vlm
                     spawn(hud_mapper_vlm.handle_hud_map(websocket, data, _ctx),
                           name=f"hud-map-{dev_from_msg}")
                 elif msg_type == "hud_crop_read_request":
-                    from sakura_core import hud_mapper_vlm
+                    from plugins.gaming import hud_mapper_vlm
                     spawn(hud_mapper_vlm.handle_hud_crop_read(websocket, data, _ctx),
                           name=f"hud-crop-{dev_from_msg}")
                 elif msg_type == "voice_command":
@@ -549,6 +549,14 @@ async def handle_voice_command(websocket, data, ctx) -> None:
     t_recv = time.monotonic()
     device_id = data.get("device_id")
     ws_dev = websocket or st.connected_devices.get(device_id)
+    from sakura_kernel.integration import (
+        IngressGuardResult as _K4GuardResult,
+        bind_grant as _k4_ws_bind_grant,
+        broadcast_abort_frames as _k4_ws_broadcast_abort,
+        guard_incoming_turn as _k4_ws_guard,
+        reset_grant as _k4_ws_reset_grant,
+    )
+    _k4_tok = None
     try:
         # Журнал чата: запрос — в журнал; «не записывай»/«запись» — здесь же.
         async def _speak(phrase):
@@ -557,19 +565,43 @@ async def handle_voice_command(websocket, data, ctx) -> None:
         from sakura_core import chat_hooks, errands, owner_memory, owner_permissions, personal_hints
         if await chat_hooks.on_voice_request(data, _speak):
             return
+        from modules.intimacy_mode import is_active as _im_ws_pre_active
+        _pre_ch = "text" if data.get("channel") == "text" else "voice"
+        try:
+            _ws_priv = bool(_im_ws_pre_active(_pre_ch))
+        except TypeError:
+            _ws_priv = bool(_im_ws_pre_active())
+        _k4_ws: _K4GuardResult = _k4_ws_guard(
+            str(data.get("text") or ""),
+            source_channel=device_id or "laptop",
+            is_voice=(_pre_ch == "voice"),
+            is_private=_ws_priv,
+            asr_min_conf=data.get("asr_confidence"),
+        )
+        _k4_tok = _k4_ws_bind_grant(_k4_ws.grant)
+        if _k4_ws.abort_frames:
+            await _k4_ws_broadcast_abort(_k4_ws.abort_frames)
+        if _k4_ws.intercepted:
+            if _k4_ws.reply_text:
+                await _speak(_k4_ws.reply_text)
+            return
         if await owner_permissions.voice(websocket, data, _speak):
             return
         if await owner_memory.voice(websocket, data, _speak):
             return
         if await personal_hints.voice(websocket, data, _speak):
             return
-        if await errands.voice(websocket, data, _speak, bot=ctx.get("bot")):
+        if not _k4_ws.advisory_only and await errands.voice(websocket, data, _speak, bot=ctx.get("bot")):
             return
         data.pop("_errand_source", None)
-        if await _maybe_run_scenario(data, ws_dev, ctx, _speak):
+        if not _k4_ws.advisory_only and await _maybe_run_scenario(data, ws_dev, ctx, _speak):
             return
+        data["_k4_guard"] = _k4_ws
         await _handle_voice_command_inner(websocket, data, ctx, t_recv)
     finally:
+        data.pop("_k4_guard", None)
+        if _k4_tok is not None:
+            _k4_ws_reset_grant(_k4_tok)
         # Команда агенту с подтверждением: ход закроет tts_end самой фразы
         # (по command_result или «Выполняю.»), не обработчик.
         if ws_dev is not None and not acks.closes_turn(device_id or "laptop", t_recv):
@@ -692,10 +724,26 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
         if _handled:
             return
 
+    from sakura_kernel.integration import IngressGuardResult as _K4InnerGuard, guard_incoming_turn as _k4_inner_guard
+    _k4_ws = data.pop("_k4_guard", None)
+    if _k4_ws is None:
+        from modules.intimacy_mode import is_active as _im_inner_active
+        _k4_ws = _k4_inner_guard(
+            text,
+            source_channel=device_id or "laptop",
+            is_voice=(channel == "voice"),
+            is_private=_im_inner_active(channel),
+            asr_min_conf=data.get("asr_confidence"),
+        )
+        if _k4_ws.intercepted:
+            if _k4_ws.reply_text and ws_dev:
+                await stream_tts_to_device(_k4_ws.reply_text, ws_dev, device_id or "laptop", literal=True)
+            return
+
     from sakura_core.work_requests import parse, wants_llm_orchestration
     from sakura_core.reply_checks import discussion
-    _needs_orch = not discussion(text) and wants_llm_orchestration(text)
-    job = parse(text, strict=True)
+    _needs_orch = not _k4_ws.advisory_only and not discussion(text) and wants_llm_orchestration(text)
+    job = None if _k4_ws.advisory_only else parse(text, strict=True)
     if job is not None:
         from modules.intimacy_mode import is_active
         from modules.ws_auth import is_master_device
@@ -738,7 +786,9 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
     voice_task = None
     from sakura_core.dialog_context import DialogTurn
     from modules.intimacy_mode import is_active
-    dialog_turn = DialogTurn(private=is_active(channel))
+    dialog_turn = DialogTurn(private=is_active(channel), advisory=_k4_ws.advisory_only)
+    if _k4_ws.diagnostic_hint:
+        dialog_turn.hint = "\n".join(filter(None, (dialog_turn.hint, _k4_ws.diagnostic_hint)))
 
     def _voice_context():
         if dialog_turn.situation:
@@ -836,7 +886,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                 log.debug(f"[voice] предконнект: {type(_pc_err).__name__}: {_pc_err}")
 
         try:
-            if not _needs_orch:
+            if not _needs_orch and not _k4_ws.advisory_only:
                 from sakura_core.bridge import v3_fast_path
                 async def _v3_speak(phrase: str, listen=None):
                     if ws_dev:

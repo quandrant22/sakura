@@ -21,6 +21,7 @@ if _root not in sys.path:
 _tmpdir = tempfile.mkdtemp(prefix="sakura_test_")
 os.environ["MEMORY_DB_PATH"] = os.path.join(_tmpdir, "test.db")
 os.environ["CHAT_DB_PATH"] = os.path.join(_tmpdir, "chat.db")
+os.environ["KERNEL_DB_PATH"] = os.path.join(_tmpdir, "kernel.db")
 # Рабочий образ Сакуры — во временном каталоге, не memory/persona/
 os.environ["PERSONA_DIR"] = os.path.join(_tmpdir, "persona")
 
@@ -173,3 +174,15 @@ def _intimacy_off():
     im._reset_state()
     yield
     im._reset_state()
+
+
+@pytest.fixture(autouse=True)
+def isolated_cognitive_kernel(monkeypatch):
+    """Когнитивное ядро v4: чистая in-memory база на каждый тест, без утечек запретов между тестами."""
+    import config
+    from sakura_kernel import integration as k4_int
+
+    monkeypatch.setattr(config, "KERNEL_DB_PATH", ":memory:", raising=False)
+    k4_int.reset_kernel(":memory:")
+    yield
+    k4_int.reset_kernel(":memory:")

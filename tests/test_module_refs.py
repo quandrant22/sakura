@@ -76,7 +76,7 @@ def test_lazy_imports_resolve():
         # These are separate applications, not importable VPS modules.
         # desktop/ — клиент на ПК (Windows-зависимости, свой CI desktop-ci), DECISIONS U1.
         # site/tools — оффлайн-генераторы документации/графики с опциональными инструментами (fontTools).
-        if relative.parts[0] in {"agent", "desktop"} or relative.parts[:2] in {("docs", "experimental"), ("site", "tools")}:
+        if relative.parts[0] == "desktop" or relative.parts[:2] in {("docs", "experimental"), ("site", "tools")}:
             unavailable.extend(f"{relative}:{n.lineno}" for n in nodes)
             continue
         package = ".".join(relative.parts[:-1])

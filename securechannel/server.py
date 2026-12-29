@@ -82,8 +82,30 @@ class SecureContext:
 
 
 def _peer_ip(websocket) -> str:
+    """IP клиента для лимитера рукопожатий.
+
+    За локальным edge-прокси (X-Sakura-Edge + loopback сокет) используем
+    X-Real-IP / X-Forwarded-For, чтобы все внешние клиенты не попали в один
+    бакет 127.0.0.1. На прямом сокете заголовкам НЕ доверяем.
+    """
     addr = getattr(websocket, "remote_address", None)
-    return str(addr[0]) if isinstance(addr, tuple) and addr else str(addr)
+    sock_ip = str(addr[0]) if isinstance(addr, tuple) and addr else str(addr)
+    if sock_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        req = getattr(websocket, "request", None)
+        headers = getattr(req, "headers", None) or getattr(websocket, "request_headers", None)
+        if headers is not None and hasattr(headers, "get"):
+            try:
+                if headers.get("X-Sakura-Edge"):
+                    real_ip = (headers.get("X-Real-IP") or "").strip()
+                    if not real_ip:
+                        xff = (headers.get("X-Forwarded-For") or "").strip()
+                        if xff:
+                            real_ip = xff.split(",", 1)[0].strip()
+                    if real_ip:
+                        return real_ip[:64]
+            except Exception:
+                pass
+    return sock_ip
 
 
 async def _silent_fail(websocket, deadline: float, clock, why: str, ip: str) -> None:

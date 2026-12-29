@@ -513,38 +513,23 @@ class TestWeatherVoice(unittest.TestCase):
 
 
 class TestMusicDispatch(unittest.TestCase):
-    """Проверка таблицы music_action в core/browser.py (блок 6)."""
-
-    def setUp(self):
-        import agent.core.browser as browser
-        self._browser = browser
+    """Проверка маршрутизации music.* команд в desktop/core/agent.py (_MUSIC_INBOUND)."""
 
     def test_shuffle_dispatches(self):
-        with patch.object(self._browser, "music_shuffle",
-                          MagicMock(return_value="перемешать")) as m:
-            r = self._browser.music_action("music:shuffle")
-            m.assert_called_once()
-            self.assertTrue(r["ok"])
-            self.assertEqual(r["detail"], "перемешать")
+        from desktop.core.agent import _MUSIC_INBOUND
+        self.assertEqual(_MUSIC_INBOUND["music.shuffle"], ("browser", "music.shuffle", "music:shuffle"))
 
     def test_podcasts_dispatches(self):
-        with patch.object(self._browser, "music_podcasts",
-                          MagicMock(return_value="открыла подкасты")) as m:
-            r = self._browser.music_action("music:podcasts")
-            m.assert_called_once()
-            self.assertEqual(r["detail"], "открыла подкасты")
+        from desktop.core.agent import _MUSIC_INBOUND
+        self.assertEqual(_MUSIC_INBOUND["music.podcasts"], ("browser", "music.podcasts", "music:podcasts"))
 
     def test_repeat_dispatches(self):
-        with patch.object(self._browser, "music_repeat",
-                          MagicMock(return_value="повтор")) as m:
-            r = self._browser.music_action("music:repeat")
-            m.assert_called_once()
-            self.assertEqual(r["detail"], "повтор")
+        from desktop.core.agent import _MUSIC_INBOUND
+        self.assertEqual(_MUSIC_INBOUND["music.repeat"], ("browser", "music.repeat", "music:repeat"))
 
     def test_unknown_action_returns_false(self):
-        r = self._browser.music_action("music:nonexistent")
-        self.assertFalse(r["ok"])
-        self.assertIn("неизвестная", r["detail"])
+        from desktop.core.agent import _MUSIC_INBOUND
+        self.assertNotIn("music:nonexistent", _MUSIC_INBOUND)
 
     def test_intents_prompt_has_music_commands(self):
         """INTENTS_PROMPT в command_router должен содержать все music-* команды."""
@@ -692,7 +677,7 @@ class TestYamusicApp(unittest.TestCase):
         # На Windows модуль видит настоящие SMTC, окна и os.startfile: без
         # заглушек тесты открывали Яндекс Музыку и слали ей лайк/дизлайк.
         # Запасной режим задаём явно; тесты Windows-пути подменяют нужное сами.
-        from agent.core import yamusic_app as ym
+        from desktop.core import yamusic_app as ym
         for target, name, value in ((ym, "_SMTC_OK", False), (ym, "_HAS_WIN32", False)):
             patcher = patch.object(target, name, value)
             patcher.start()
@@ -703,24 +688,24 @@ class TestYamusicApp(unittest.TestCase):
 
     def test_now_playing_no_smtc_returns_empty(self):
         """На Linux без winsdk now_playing() → пустой dict, без исключений."""
-        from agent.core import yamusic_app as ym
+        from desktop.core import yamusic_app as ym
         self.assertEqual(ym.now_playing(), {})
 
     def test_play_pause_no_smtc_returns_false(self):
         """На Linux play_pause/next/prev → False, без исключений."""
-        from agent.core import yamusic_app as ym
+        from desktop.core import yamusic_app as ym
         self.assertFalse(ym.play_pause())
         self.assertFalse(ym.next_track())
         self.assertFalse(ym.prev_track())
 
     def test_music_target_no_smtc_returns_browser(self):
         """Без SMTC-сессии music_target() → 'browser' (fallback)."""
-        from agent.core import yamusic_app as ym
+        from desktop.core import yamusic_app as ym
         self.assertEqual(ym.music_target(), "browser")
 
     def test_deep_links_no_startfile_returns_false(self):
         """На Linux os.startfile недоступен → deep links → False без crash."""
-        from agent.core import yamusic_app as ym
+        from desktop.core import yamusic_app as ym
         self.assertFalse(ym.open_wave())
         self.assertFalse(ym.open_playlist("123"))
         self.assertFalse(ym.open_album("456"))
@@ -728,15 +713,15 @@ class TestYamusicApp(unittest.TestCase):
 
     def test_like_dislike_no_window_returns_false(self):
         """Без окна Яндекс Музыки like/dislike → False."""
-        from agent.core import yamusic_app as ym
+        from desktop.core import yamusic_app as ym
         self.assertFalse(ym.like())
         self.assertFalse(ym.dislike())
 
     def test_smtc_control_unknown_method_returns_false(self):
         """_smtc_control с неизвестным методом → False (AttributeError подавлен)."""
-        from agent.core.yamusic_app import _smtc_control
+        from desktop.core.yamusic_app import _smtc_control
         # подменим сессию без такого методa
-        with patch("agent.core.yamusic_app._yandex_smtc_session",
+        with patch("desktop.core.yamusic_app._yandex_smtc_session",
                    return_value=MagicMock(spec=[])):
             self.assertFalse(_smtc_control("NonExistentAsync"))
 
@@ -781,9 +766,9 @@ class TestYamusicApp(unittest.TestCase):
         """
         session = self._mock_session(title="My Song", artist="Artist",
                                      status=4)
-        with patch("agent.core.yamusic_app._yandex_smtc_session",
+        with patch("desktop.core.yamusic_app._yandex_smtc_session",
                    return_value=session):
-            from agent.core import yamusic_app as ym
+            from desktop.core import yamusic_app as ym
             info = ym.now_playing()
         self.assertEqual(info["title"], "My Song")
         self.assertEqual(info["artist"], "Artist")
@@ -796,49 +781,49 @@ class TestYamusicApp(unittest.TestCase):
         Прежняя карта ({1:'играет', 4:'закрыт'}) была сдвинута на 3 позиции:
         играющий трек (4) помечался 'закрыт', пауза (5) — дефолт 'играет'.
         """
-        with patch("agent.core.yamusic_app._yandex_smtc_session",
+        with patch("desktop.core.yamusic_app._yandex_smtc_session",
                    return_value=self._mock_session(status=5)):
-            from agent.core import yamusic_app as ym
+            from desktop.core import yamusic_app as ym
             self.assertEqual(ym.now_playing()["status"], "пауза")
-        with patch("agent.core.yamusic_app._yandex_smtc_session",
+        with patch("desktop.core.yamusic_app._yandex_smtc_session",
                    return_value=self._mock_session(status=3)):
-            from agent.core import yamusic_app as ym
+            from desktop.core import yamusic_app as ym
             self.assertEqual(ym.now_playing()["status"], "остановлен")
-        with patch("agent.core.yamusic_app._yandex_smtc_session",
+        with patch("desktop.core.yamusic_app._yandex_smtc_session",
                    return_value=self._mock_session(status=0)):
-            from agent.core import yamusic_app as ym
+            from desktop.core import yamusic_app as ym
             self.assertEqual(ym.now_playing()["status"], "закрыт")
 
     def test_music_target_with_smtc_returns_app(self):
         """При наличии SMTC-сессии music_target() → 'app'."""
         session = self._mock_session()
-        with patch("agent.core.yamusic_app._yandex_smtc_session",
+        with patch("desktop.core.yamusic_app._yandex_smtc_session",
                    return_value=session):
-            from agent.core import yamusic_app as ym
+            from desktop.core import yamusic_app as ym
             self.assertEqual(ym.music_target(), "app")
 
     def test_play_pause_with_smtc_returns_true(self):
         """При наличии SMTC-сессии play_pause → True."""
         session = self._mock_session(pb_return=True)
-        with patch("agent.core.yamusic_app._yandex_smtc_session",
+        with patch("desktop.core.yamusic_app._yandex_smtc_session",
                    return_value=session), \
-             patch("agent.core.yamusic_app._smtc_control",
+             patch("desktop.core.yamusic_app._smtc_control",
                    return_value=True):
-            from agent.core import yamusic_app as ym
+            from desktop.core import yamusic_app as ym
             self.assertTrue(ym.play_pause())
 
     def test_open_wave_calls_startfile(self):
         """open_wave() вызывает os.startfile с правильным deep link."""
-        with patch("agent.core.yamusic_app._HAS_WIN32", True), \
-             patch("agent.core.yamusic_app.os.startfile", create=True) as mf:
-            from agent.core import yamusic_app as ym
+        with patch("desktop.core.yamusic_app._HAS_WIN32", True), \
+             patch("desktop.core.yamusic_app.os.startfile", create=True) as mf:
+            from desktop.core import yamusic_app as ym
             self.assertTrue(ym.open_wave())
             mf.assert_called_once_with("yandexmusic://radio/user/onyourwave")
 
     def test_open_playlist_calls_startfile(self):
         """open_playlist() формирует правильный deep link с ID."""
-        with patch("agent.core.yamusic_app.os.startfile", create=True) as mf:
-            from agent.core import yamusic_app as ym
+        with patch("desktop.core.yamusic_app.os.startfile", create=True) as mf:
+            from desktop.core import yamusic_app as ym
             self.assertTrue(ym.open_playlist("playlist123"))
             mf.assert_called_once_with("yandexmusic://playlist/playlist123")
 

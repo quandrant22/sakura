@@ -27,47 +27,21 @@ async def handle_voice_impl(message: "Message", *, bot, is_master, get_active_ke
 
     with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as f:
         temp_ogg = f.name
-    temp_wav = temp_ogg.replace(".ogg", ".wav")
+    audio_bytes = b""
     try:
         await bot.download_file(file.file_path, temp_ogg)
-
-        def _convert_and_encode() -> str:
-            from pydub import AudioSegment
-            audio = AudioSegment.from_ogg(temp_ogg)
-            audio.export(temp_wav, format="wav")
-            with open(temp_wav, "rb") as wf:
-                return base64.b64encode(wf.read()).decode()
-
-        try:
-            audio_b64 = await asyncio.to_thread(_convert_and_encode)
-        except Exception as e:
-            await message.answer(f"Ошибка конвертации: {e}")
-            return
+        with open(temp_ogg, "rb") as rf:
+            audio_bytes = await asyncio.to_thread(rf.read)
     finally:
-        for _tmp in (temp_ogg, temp_wav):
-            try:
-                if os.path.exists(_tmp):
-                    os.unlink(_tmp)
-            except OSError:
-                pass
+        try:
+            if os.path.exists(temp_ogg):
+                os.unlink(temp_ogg)
+        except OSError:
+            pass
 
     try:
-        key = get_active_key()
-        client = get_client(key)
-
-        from config import MAIN_MODEL, VOICE_MODEL_CHAIN
-        from sakura_core.llm import generate as _llm_generate
-        from google.genai import types
-        r = await _llm_generate(
-            [types.Content(parts=[
-                types.Part(inline_data=types.Blob(mime_type="audio/wav", data=audio_b64)),
-                types.Part(text="Распознай речь, верни только текст."),
-            ])],
-            model=MAIN_MODEL,
-            chain=VOICE_MODEL_CHAIN,
-        )
-        recognized = r
-        mark_key_used(key)
+        from sakura_core.llm import transcribe_audio
+        recognized = await transcribe_audio(audio_bytes, mime_type="audio/ogg")
 
         if not recognized:
             await message.answer("Не смогла разобрать.")

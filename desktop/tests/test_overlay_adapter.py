@@ -33,7 +33,7 @@ def test_routed_methods_exist_on_legacy_overlay():
     import sys
     before = sys.modules.get("config"), sys.path.copy()
     Overlay = adapter._import_legacy_overlay()
-    from agent.ui.overlay import SphereCore
+    from desktop.overlay.pyqt_overlay import SphereCore
     assert (sys.modules.get("config"), sys.path) == before
     names = {"set_state", "add_user_message", "add_sakura_message", "add_system_message",
              "set_connected", "set_game_mode", "animate_arrival", "animate_departure", "set_mood"}

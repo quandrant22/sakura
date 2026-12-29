@@ -176,6 +176,15 @@ async def handle(websocket, data: dict) -> None:
             chain=config.VISION_MODEL_CHAIN, max_tokens=200, temperature=0.0,
             safety=False, thinking=False, response_mime_type="application/json")
         action = parse_action(raw, switch_targets=targets)
+        if action.get("type") not in ("done", "fail"):
+            from sakura_kernel.integration import check_computer_step_allowed
+            violation = check_computer_step_allowed(
+                device_id,
+                action,
+                window_title=str(data.get("active_window") or ""),
+            )
+            if violation:
+                action = _fail(violation[:180])
     except Exception as e:  # noqa: BLE001 — ошибки провайдера прерывают сценарий без нового действия
         log.error(f"[computer_step] {device_id}: модель: {type(e).__name__}")
         action = _fail("модель недоступна")

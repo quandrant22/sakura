@@ -272,9 +272,9 @@ async def device_control_impl(message: "Message", *, connected_devices,
         "выключить": "system.shutdown",
         "перезагрузка": "system.restart",
         "перезагрузить": "system.restart",
-        "спящий": "system.sleep",
-        "спящий режим": "system.sleep",
-        "спать": "system.sleep",
+        "спящий": "power.sleep",
+        "спящий режим": "power.sleep",
+        "спать": "power.sleep",
     }
     action = None
     for key, val in cmd_map.items():
@@ -284,13 +284,18 @@ async def device_control_impl(message: "Message", *, connected_devices,
     if not action:
         await message.answer("Не поняла команду. Доступно: выкл, перезагрузка, спящий режим.")
         return
-    await ws.send(json.dumps({"type": "command", "action": action}))
-    await message.answer(f"Команда {action} отправлена на {dev_id}.")
-    await asyncio.sleep(0.3)
-    if action == "system.shutdown":
-        spawn(stream_tts_to_device(
-            "Выключаюсь, Мастер. Спокойной ночи.", ws, dev_id,
-            literal=True, emotion=get_current_emotion()), name="shutdown-tts")
+    # Безопасность: все действия питания обязаны идти через единый power_confirm
+    # (подтверждение с кнопками + confirmed=True для proto v2, без обхода гейта).
+    from sakura_core import power_confirm
+    from sakura_core.executor import ExecutionContext
+    ctx = ExecutionContext(
+        device_ws=ws,
+        device_id=dev_id,
+        extra={"text": text, "source": "telegram"},
+    )
+    res = await power_confirm.request(action, ctx)
+    if res is not power_confirm.DELIVERED and isinstance(res, tuple) and res[0]:
+        await message.answer(res[0])
 
 
 # ── Защищённый канал: спаривание и устройства (docs/security) ───────
