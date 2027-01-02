@@ -386,12 +386,24 @@ async def handle_game_session_start(websocket, data, ctx) -> None:
     from modules import game_sessions as gs
     dev = data.get("device_id") or "laptop"
     game = str(data.get("game") or "игра")[:80]
+    game_key = str(data.get("game_key") or game)
     level = str(data.get("level") or "reactions")
+    pid = int(data.get("pid") or 0)
     gs.set_level(dev, level)
     game_hub.set_game_active(game)
+    # Абсолютная тишина при game_proactive_enabled=False (или speak=False) и дедупликация по PID процесса.
     if level == "silent":
         return
-    prompt = gs.start_prompt(game, gs.last_session(str(data.get("game_key") or game)))
+    if data.get("proactive_enabled") is not True or data.get("speak") is not True:
+        log.debug("[game] session_start %s (pid=%d): тихий режим (proactive=%s, speak=%s)",
+                  game, pid, data.get("proactive_enabled"), data.get("speak"))
+        return
+    if not gs.mark_pid_greeted(dev, game_key, pid):
+        log.debug("[game] session_start %s (pid=%d): приветствие уже было для этого PID — пропуск", game, pid)
+        return
+    if not gs.may_speak(dev, level, "session_start"):
+        return
+    prompt = gs.start_prompt(game, gs.last_session(game_key))
     if not prompt:
         prompt = gs.greeting_prompt(game)
     if prompt:
@@ -406,16 +418,15 @@ async def handle_game_event(websocket, data, ctx) -> None:
     event = str(data.get("event") or "")
     gs.set_level(dev, level)
     if event == "fullscreen_blocked":
-        # Совет ПК («включи оконный без рамки…») — дословно, без модели.
-        say = str(data.get("say") or "").strip()[:300]
-        ws_dev = st.connected_devices.get(dev)
-        if say and ws_dev is not None and level != "silent":
-            await stream_tts_to_device(say, ws_dev, dev, literal=True, reply_kind="proactive")
+        # Категорически запрещено озвучивать эксклюзивный полноэкранный режим через TTS/LLM.
+        log.info("[game] %s: fullscreen_blocked (тихий лог, без TTS)", dev)
         return
     detail = str(data.get("detail") or "")[:80]
     text = str(data.get("event_text") or event)[:60]
     if event in ("multikill", "ace", "victory", "achievement"):
         game_hub.add_highlight(f"{text} {detail}".strip())
+    if data.get("proactive_enabled") is False:
+        return
     if level == "silent" or not gs.may_speak(dev, level, event):
         return
     prompt = gs.event_prompt(str(data.get("game") or "игра")[:80], level, text, detail,
@@ -429,6 +440,7 @@ async def handle_game_session_end(websocket, data, ctx) -> None:
     dev = data.get("device_id") or "laptop"
     game = str(data.get("game") or "игра")[:80]
     key = str(data.get("game_key") or game)
+    level = str(data.get("level") or "reactions")
     minutes = int(data.get("minutes") or 0)
     stats = data.get("stats") or {}
     highlights = data.get("highlights") or []
@@ -438,7 +450,7 @@ async def handle_game_session_end(websocket, data, ctx) -> None:
         await asyncio.to_thread(gs.record_session, key, game, minutes, stats, highlights)
     except OSError as e:
         log.warning(f"[game] запись сессии: {e}")
-    if data.get("speak") and minutes >= 10:
+    if data.get("proactive_enabled") is True and data.get("speak") is True and level != "silent" and minutes >= 10:
         spawn(_say_game(gs.end_prompt(game, minutes, stats, highlights), dev, ctx), name="game_end_say")
 
 

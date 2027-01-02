@@ -49,6 +49,8 @@ class Session:
     started: float
     level: str
     last_seen: float
+    pid: int = 0
+    focused: bool = True
     stats: dict = field(default_factory=lambda: {"kills": 0, "deaths": 0, "wins": 0, "losses": 0, "clips": 0})
     highlights: list = field(default_factory=list)
     gate: gp.SpeechGate = field(default_factory=gp.SpeechGate)
@@ -59,9 +61,30 @@ class Session:
         return max(0, int((now - self.started) // 60))
 
 
+def _default_is_pid_alive(pid: int, exe: str = "") -> bool:
+    """Проверяет, что процесс игры с данным PID всё ещё жив (защита от Alt-Tab и переиспользования PID)."""
+    if not pid or pid <= 0:
+        return False
+    try:
+        import psutil
+        proc = psutil.Process(int(pid))
+        if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+            return False
+        if exe:
+            try:
+                if (proc.name() or "").strip().lower() != exe.strip().lower():
+                    return False
+            except Exception:
+                pass
+        return True
+    except Exception:
+        return False
+
+
 class GameDirector:
     def __init__(self, settings, *, emit: Callable[[dict], None], send_server: Callable[[dict], None],
-                 bus=None, platform=None, clips=None, detect=None, clock=time.monotonic):
+                 bus=None, platform=None, clips=None, detect=None, clock=time.monotonic,
+                 is_pid_alive: Optional[Callable[[int, str], bool]] = None):
         self.settings = settings
         self.emit = emit
         self.send_server = send_server
@@ -70,6 +93,7 @@ class GameDirector:
         self.clips = clips
         self._detect = detect
         self.clock = clock
+        self._is_pid_alive = is_pid_alive or _default_is_pid_alive
         self.session: Optional[Session] = None
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -82,6 +106,7 @@ class GameDirector:
         self._fg_event = threading.Event()
         self._fg_watcher = None
         self._recent_windows: list[dict] = []
+        self._greeted_pids: set[tuple[str, int]] = set()
 
         # Game Awareness & Real-Time HUD Tracking
         try:
@@ -103,7 +128,7 @@ class GameDirector:
             s = self.session
         if s is None:
             return False
-        return (self.clock() - s.last_seen) <= 6.0
+        return bool(s.focused)
 
     def _on_hud_state_update(self, payload: dict):
         self.emit(payload)
@@ -264,35 +289,69 @@ class GameDirector:
             auto_activate = bool(self._get("game_auto_activate", True))
             allowed = auto_activate or self.manual_active
 
+        fg_pid = int((fg or {}).get("pid") or 0)
         if game is not None:
             if allowed:
-                if s is None or s.game.key != game.key:
+                same_session = (
+                    s is not None
+                    and (
+                        (s.pid > 0 and fg_pid > 0 and s.pid == fg_pid)
+                        or (s.game.key == game.key and (s.pid == 0 or fg_pid == 0 or s.pid == fg_pid))
+                    )
+                )
+                if not same_session:
                     if s is not None:
                         self.end_session("другая игра")
                     self.begin_session(game, fg)
                 else:
                     s.last_seen = now
+                    if s.pid == 0 and fg_pid > 0:
+                        s.pid = fg_pid
+                    if not s.focused:
+                        s.focused = True
+                        log.debug("[games] фокус возвращён в %s (pid=%d) — та же сессия, без рестарта",
+                                  s.game.name, s.pid)
+                        self.emit({"type": "game_focus", "focused": True, "game": s.game.name, "key": s.game.key})
                     self._check_exclusive(s, fg)
             else:
-                # Игра видна, но авто-активация выключена (по умолчанию)
-                # Режим компаньона ждет нажатия кнопки или голосовой команды!
+                # Игра видна, но авто-активация выключена
                 pass
-        elif s is not None and now - s.last_seen > GRACE_S:
-            self.end_session("игра закрыта")
+        elif s is not None:
+            if s.focused:
+                s.focused = False
+                log.debug("[games] Alt-Tab из %s (pid=%d) — сессия сохраняется пока процесс жив",
+                          s.game.name, s.pid)
+                self.emit({"type": "game_focus", "focused": False, "game": s.game.name, "key": s.game.key})
+            # Сессия привязана к живому PID процесса игры, а не к фокусу окна (Alt-Tab не закрывает сессию!).
+            if s.pid > 0:
+                if not self._is_pid_alive(s.pid, s.game.exe):
+                    self.end_session("процесс игры завершён")
+            elif now - s.last_seen > GRACE_S:
+                self.end_session("игра закрыта")
 
     # ── сессия ──
     def begin_session(self, game: GameInfo, fg: Optional[dict] = None):
         now = self.clock()
         level = self.level_for(game)
-        s = Session(game=game, started=now, level=level, last_seen=now)
+        pid = int((fg or {}).get("pid") or 0)
+        s = Session(game=game, started=now, level=level, last_seen=now, pid=pid, focused=True)
         with self._lock:
             self.session = s
             self.manual_active = True
-        log.info("[games] сессия: %s (%s), присутствие %s", game.name, game.reason, level)
+            proactive_on = bool(self._get("game_proactive_enabled", False))
+            pid_key = (game.key, pid)
+            already_greeted = pid > 0 and pid_key in self._greeted_pids
+            allow_greet = bool(proactive_on and level != "silent" and not already_greeted)
+            if allow_greet and pid > 0:
+                if len(self._greeted_pids) > 64:
+                    self._greeted_pids.clear()
+                self._greeted_pids.add(pid_key)
+        log.info("[games] сессия: %s (pid=%d, %s), присутствие %s, proactive=%s, greet=%s",
+                 game.name, pid, game.reason, level, proactive_on, allow_greet)
         if self.bus is not None:
             self.bus.emit("game_mode", on=True)
         self.emit({"type": "game_session", "state": "start", "game": game.name, "key": game.key, "level": level,
-                   "reason": game.reason})
+                   "reason": game.reason, "pid": pid})
         self.emit({"type": "game_event", "event": "session_start", "title": game.name,
                    "text": f"Я рядом · {gp.LEVEL_NAMES[level]}"})
         if game.key in ("league of legends.exe",) and self._lol:
@@ -301,7 +360,12 @@ class GameDirector:
             self._start_sense(s)
         if self.hud_director:
             self.hud_director.start_session(game.key, game.name, fg)
-        self._send("game_session_start", s, {"reason": game.reason})
+        self._send("game_session_start", s, {
+            "reason": game.reason,
+            "pid": pid,
+            "proactive_enabled": proactive_on,
+            "speak": allow_greet,
+        })
         self._check_exclusive(s, fg)
 
     def end_session(self, why: str = ""):
@@ -317,14 +381,20 @@ class GameDirector:
             self._lol.stop()
         self._unduck(s)
         now = self.clock()
-        log.info("[games] конец сессии %s (%s): %d мин, %s", s.game.name, why, s.minutes(now), s.stats)
+        proactive_on = bool(self._get("game_proactive_enabled", False))
+        log.info("[games] конец сессии %s (pid=%d, %s): %d мин, %s", s.game.name, s.pid, why, s.minutes(now), s.stats)
         if self.bus is not None:
             self.bus.emit("game_mode", on=False)
         self.emit({"type": "game_session", "state": "end", "game": s.game.name, "key": s.game.key,
                    "minutes": s.minutes(now), "stats": dict(s.stats), "highlights": list(s.highlights[-10:])})
         if s.minutes(now) >= 5:
-            self._send("game_session_end", s, {"minutes": s.minutes(now), "highlights": s.highlights[-10:],
-                                               "speak": s.level != "silent"})
+            self._send("game_session_end", s, {
+                "minutes": s.minutes(now),
+                "highlights": s.highlights[-10:],
+                "pid": s.pid,
+                "proactive_enabled": proactive_on,
+                "speak": bool(proactive_on and s.level != "silent"),
+            })
 
     def set_level(self, key: str, level: str) -> str:
         """Уровень присутствия для игры (голосом «в Доте комментируй» или в настройках)."""
@@ -380,7 +450,7 @@ class GameDirector:
         hp_alerts = bool(self._get("game_hp_alerts", False))
         if s.gate.should_speak(s.level, kind, now, min_cooldown_s=cooldown_s, allow_hp_alerts=hp_alerts):
             self._send("game_event", s, {"event": kind, "event_text": SPEAK_TEXT.get(kind, kind), "detail": detail,
-                                         "source": source})
+                                         "source": source, "proactive_enabled": True})
 
     def _send(self, kind: str, s: Session, extra: dict):
         msg = {"type": kind, "game": s.game.name, "game_key": s.game.key, "level": s.level,

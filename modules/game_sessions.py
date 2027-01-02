@@ -24,16 +24,32 @@ log = logging.getLogger("sakura.game_sessions")
 
 DATA_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "game_sessions.json")
 KEEP_PER_GAME = 10
-MIN_GAP_S = {"silent": float("inf"), "reactions": 30.0, "commentator": 12.0, "coop": 6.0}
-URGENT = {"victory", "defeat", "achievement", "tilt", "ace", "low_hp", "low_fuel", "damage"}
+MIN_GAP_S = {"silent": float("inf"), "reactions": 120.0, "commentator": 120.0, "coop": 120.0}
+URGENT = {"victory", "defeat", "achievement", "tilt", "ace"}
 REMIND_AFTER_S = 3 * 3600   # «в прошлый раз…» — только если с прошлой сессии прошло больше 3 часов
 LEVELS = ("silent", "reactions", "commentator", "coop")
 
 _lock = threading.Lock()
 _last_spoken: dict[str, float] = {}
+_greeted_pids: dict[tuple[str, str, int], float] = {}
 _current_level: dict[str, str] = {}  # device_id → уровень текущей игры (для window_watcher)
 _current_game_state: dict[str, dict] = {}  # device_id → GameState (от HUD/телеметрии)
 _received_at: dict[str, float] = {}
+
+
+def mark_pid_greeted(device: str, game_key: str, pid: int) -> bool:
+    """Возвращает True только при первом приветствии для данного PID процесса игры.
+    Гарантирует, что Alt-Tab и повторные game_session_start никогда не повторят приветствие."""
+    if not pid or int(pid) <= 0:
+        return True
+    key = (str(device or "laptop"), str(game_key or "").strip().lower(), int(pid))
+    with _lock:
+        if key in _greeted_pids:
+            return False
+        if len(_greeted_pids) > 128:
+            _greeted_pids.clear()
+        _greeted_pids[key] = time.monotonic()
+        return True
 
 
 def set_game_state(device: str, state: dict) -> None:
@@ -115,7 +131,7 @@ def may_speak(device: str, level: str, event: str, now: float | None = None) -> 
     if level == "silent":
         return False
     now = now or time.monotonic()
-    gap = 5.0 if event in URGENT else MIN_GAP_S.get(level, 30.0)
+    gap = MIN_GAP_S.get(level, 120.0)
     last = _last_spoken.get(device, -1e9)
     if now - last < gap:
         return False
