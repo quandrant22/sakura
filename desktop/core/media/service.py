@@ -154,13 +154,25 @@ class MediaService:
             status = self.router.players["music"].status
             if status == "playing":
                 return R.noop("Музыка уже играет")
-            if status == "paused" and arg in ("last", "any"):
+            if status == "paused" and arg not in ("wave", "playlist_of_day"):
                 self._emit({"type": "media_command", "player": "music", "cmd": "toggle", "arg": None})
                 return R.done("Продолжила музыку")
         action, arg = self._yandex_alias(action, arg)
         if action == "ym.open":
             self._emit({"type": "media_command", "player": "music", "cmd": "ym_show", "arg": {"view": "home"}})
             return True, "Открыла Яндекс Музыку"
+        if action == "ym.open_and_play":
+            self._emit({"type": "media_command", "player": "music", "cmd": "ym_show", "arg": {"view": "liked"}})
+            status = self.router.players["music"].status
+            if status == "playing":
+                return R.noop("Музыка уже играет")
+            if status == "paused":
+                self._emit({"type": "media_command", "player": "music", "cmd": "toggle", "arg": None})
+                return R.done("Продолжила музыку")
+            res = await self.ym.run("liked_tracks", "")
+            if res is None:
+                return R.failed("Не удалось запустить «Мне нравится»")
+            return R.done(res[1]) if res[0] else R.failed(res[1])
         route = self.router.plan(action, arg)
         if route is None or route.target == "external":
             return None
@@ -188,13 +200,15 @@ class MediaService:
         if action == "music.autoplay":
             return {"liked": "music.liked_tracks", "playlist_of_day": "music.playlist_of_day",
                     "wave": "music.wave"}.get(arg, "music.liked_tracks"), ""
+        is_open = action == "open.app" or action.startswith("open_app:")
         target = action.split(":", 1)[1] if action.startswith(("open_app:", "switch_to_app:")) else \
             (arg or "яндекс музыка") if action == "open.app" else \
             arg if action in ("app.switch", "app.switch_open") else None
         if target is not None:
             from desktop.core import app_launch
             if app_launch.app_key(target) == "yandex_music":
-                return "ym.open", ""
+                # open.app («включи музыку» из реестра) запускает «Мне нравится» во встроенном плеере.
+                return ("ym.open_and_play", "") if is_open else ("ym.open", "")
         return action, arg
 
     # ── команды интерфейса ─────────────────────────────────────────

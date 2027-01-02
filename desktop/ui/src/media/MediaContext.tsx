@@ -45,9 +45,23 @@ class NullEngine implements AudioEngine {
   onLevel() {}
 }
 
-export function MediaProvider({ client, children }: { client: CoreClient; children: ReactNode }) {
+function isMainWindowView(): boolean {
+  if (typeof window === "undefined") return true;
+  return !new URLSearchParams(window.location.search).get("view");
+}
+
+export function MediaProvider({ client, audioOwner, children }: {
+  client: CoreClient;
+  /** Единственный владелец аудио-движка (HtmlAudioEngine) и media_command — только главное окно!
+   *  Вторичные окна (?view=orb, ?view=widget) НИКОГДА не воспроизводят дублирующий звук. */
+  audioOwner?: boolean;
+  children: ReactNode;
+}) {
+  const ownsAudio = audioOwner ?? isMainWindowView();
   const ctx = useMemo<Ctx>(() => {
-    const engine: AudioEngine = typeof AudioContext === "undefined" ? new NullEngine() : new HtmlAudioEngine();
+    const engine: AudioEngine = !ownsAudio || typeof AudioContext === "undefined"
+      ? new NullEngine()
+      : new HtmlAudioEngine();
     const meta = createStore<MediaMeta>()(() => ({ settings: null, scan: null, duck: { music: 1, video: 1 },
                                                    libraryVersion: 0 }));
     const music = createMusicStore(client, engine);
@@ -55,6 +69,7 @@ export function MediaProvider({ client, children }: { client: CoreClient; childr
     client.onEvent((ev: CoreEvent) => {
       switch (ev.type) {
         case "media_command": {
+          if (!ownsAudio) break;
           const c = ev as unknown as MediaCommand;
           if (c.player === "all") {
             if (music.getState().status === "playing") void music.getState().toggle();
@@ -64,6 +79,7 @@ export function MediaProvider({ client, children }: { client: CoreClient; childr
           break;
         }
         case "audio_duck": {
+          if (!ownsAudio) break;
           const d = ev as unknown as { gains: { music: number; video: number }; ramp_ms: number };
           engine.setDuck(d.gains.music, d.ramp_ms);
           meta.setState({ duck: d.gains });
@@ -88,10 +104,11 @@ export function MediaProvider({ client, children }: { client: CoreClient; childr
       }
     });
     return { client, music, video, meta };
-  }, [client]);
+  }, [client, ownsAudio]);
 
-  // Медиаклавиши и системная плашка Windows (SMTC) для встроенной музыки.
+  // Медиаклавиши и системная плашка Windows (SMTC) для встроенной музыки (только в главном окне).
   useEffect(() => {
+    if (!ownsAudio) return;
     const ms = typeof navigator !== "undefined" ? navigator.mediaSession : undefined;
     if (!ms) return;
     const m = ctx.music;

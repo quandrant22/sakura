@@ -407,7 +407,7 @@ function applyGameOrbPlacement(): void {
 }
 
 function syncOrbVisibility(): void {
-  if (process.env.SAKURA_E2E || process.env.SAKURA_SCREENSHOT_SPECS) return;
+  if (quitting || process.env.SAKURA_E2E || process.env.SAKURA_SCREENSHOT_SPECS) return;
   const mainVis = isMainWindowVisible();
   if (orbGameMode && orbGameEnabled && !mainVis) {
     const w = ensureOrbWindow();
@@ -984,6 +984,12 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
   app.on("before-quit", () => {
     quitting = true;
     core?.stop();
+    try {
+      if (orbWin && !orbWin.isDestroyed()) orbWin.destroy();
+      if (miniWin && !miniWin.isDestroyed()) miniWin.destroy();
+      tray?.destroy();
+      tray = null;
+    } catch { /* ignore */ }
   });
   app.on("window-all-closed", () => {
     if (quitting) app.quit();

@@ -389,7 +389,7 @@ function FloatingOrbInner() {
 
 export function FloatingOrb() {
   return (
-    <Providers>
+    <Providers enableMedia={false}>
       <FloatingOrbInner />
     </Providers>
   );

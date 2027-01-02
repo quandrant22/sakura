@@ -19,8 +19,8 @@ VERBS = ("play_track", "play_artist", "play_album", "play_playlist", "wave", "li
          "chart", "new_releases", "playlist_of_day", "queue_add", "play_next", "queue_show", "queue_clear",
          "queue_remove", "search", "playlists", "history", "lyrics", "unlike", "like_album", "like_artist",
          "playlist_add", "playlist_remove", "playlist_create", "playlist_delete", "seek_to", "volume_set")
-# При сбое API эти команды может выполнить установленное приложение.
-EXTERNAL_FALLBACK = frozenset({"play_track", "wave", "liked_tracks", "playlists", "history"})
+# Когда встроенный плеер активен, НЕ откатываемся на запуск внешнего десктопного приложения.
+EXTERNAL_FALLBACK = frozenset()
 
 NOTHING_PLAYING = "Сейчас из Яндекс Музыки ничего не играет"
 _SHUFFLE = re.compile(r"\s*\b(?:вперемешку|в случайном порядке)\b\s*", re.IGNORECASE)

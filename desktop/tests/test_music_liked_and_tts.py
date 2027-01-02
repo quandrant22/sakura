@@ -151,3 +151,44 @@ def test_media_service_persists_volume_and_player_state_across_restarts(tmp_path
     assert snap2["music_muted"] is True
     assert snap2["music_shuffle"] is True
     assert snap2["music_repeat"] == "all"
+
+
+def test_open_app_and_autoplay_start_liked_in_builtin_player_only(tmp_path):
+    """Интеграционный тест: серверная команда open.app (яндекс музыка) и music.autoplay
+    запускают «Мне нравится» строго во встроенном плеере, без внешнего плеера и дублей."""
+    from desktop.core.media.providers import ProviderError
+
+    class FakeSettings(dict):
+        def items(self):
+            return dict(self)
+
+        def set(self, k, v):
+            self[k] = v
+
+    liked_items = [
+        {"id": "ym:10", "source": "yandex", "title": "JDM бабуля", "artist": "Svyatosha", "duration": 180},
+        {"id": "ym:20", "source": "yandex", "title": "Track 2", "artist": "Artist 2", "duration": 200},
+    ]
+    fake_ym = SimpleNamespace(enabled=True, _token="tok", liked=lambda limit=None: liked_items)
+    emitted = []
+    svc = MediaService(emitted.append, FakeSettings(), yandex=fake_ym, data_dir=str(tmp_path))
+
+    # 1) open.app (то, что шлёт сервер на «Включи музыку») -> ym_show + ym_play «Мне нравится»
+    res = asyncio.run(svc.handle_command("open.app", "яндекс музыка"))
+    assert res is not None and res.get("ok") is True
+    cmds = [e for e in emitted if e.get("type") == "media_command"]
+    assert any(c["cmd"] == "ym_show" for c in cmds)
+    play_cmds = [c for c in cmds if c["cmd"] == "ym_play"]
+    assert len(play_cmds) == 1
+    assert len(play_cmds[0]["arg"]["tracks"]) == 2
+    assert play_cmds[0]["arg"]["tracks"][0]["title"] == "JDM бабуля"
+
+    # 2) При ошибке провайдера НЕ возвращаем None (нет отката во внешний плеер)
+    def _boom(limit=None):
+        raise ProviderError("сеть недоступна")
+
+    emitted.clear()
+    broken_ym = SimpleNamespace(enabled=True, _token="tok", liked=_boom)
+    svc2 = MediaService(emitted.append, FakeSettings(), yandex=broken_ym, data_dir=str(tmp_path / "broken"))
+    res2 = asyncio.run(svc2.handle_command("music.liked_tracks", ""))
+    assert res2 is not None and res2.get("ok") is False

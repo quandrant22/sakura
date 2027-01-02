@@ -290,14 +290,22 @@ function Shell() {
   );
 }
 
-/** Сторы ядра и медиа — общие для главного окна и окна отдельного виджета. */
-export function Providers({ client, children }: { client?: CoreClient; children: ReactNode }) {
+/** Сторы ядра и медиа — общие для главного окна и окна отдельного виджета.
+ *  enableMedia=false для вспомогательных окон (?view=orb), чтобы не плодить дублирующие аудио-плееры. */
+export function Providers({ client, enableMedia = true, audioOwner, children }: {
+  client?: CoreClient;
+  enableMedia?: boolean;
+  audioOwner?: boolean;
+  children: ReactNode;
+}) {
   const core = useMemo(() => client ?? makeClient(window.location.search), [client]);
   const store = useMemo(() => createAppStore(core), [core]);
   useEffect(() => store.getState().init(), [store]);
   return (
     <StoreContext.Provider value={store}>
-      <MediaProvider client={core}>{children}<YandexOverlay /></MediaProvider>
+      {enableMedia
+        ? <MediaProvider client={core} audioOwner={audioOwner}>{children}<YandexOverlay /></MediaProvider>
+        : children}
     </StoreContext.Provider>
   );
 }
@@ -326,7 +334,7 @@ function WidgetWindow({ type, id }: { type: WidgetType; id: string }) {
 
 export function WidgetWindowApp({ type, id }: { type: string; id: string }) {
   if (!(type in CATALOG)) return <div className="p-4 text-sm text-ink-dim">Неизвестный виджет</div>;
-  return <Providers><WidgetWindow type={type as WidgetType} id={id} /></Providers>;
+  return <Providers audioOwner={false}><WidgetWindow type={type as WidgetType} id={id} /></Providers>;
 }
 
 export default function App({ client }: { client?: CoreClient }) {

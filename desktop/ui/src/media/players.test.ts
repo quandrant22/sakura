@@ -338,3 +338,44 @@ describe("видеоплеер", () => {
     expect(core.states().at(-1)).toMatchObject({ player: "video", status: "playing", source: "youtube", title: "Клип" });
   });
 });
+
+describe("единый плеер: голос -> UI без дублей", () => {
+  test("ym_play из голоса управляется паузой, next и громкостью из UI без второго плеера", async () => {
+    const core = new FakeCore();
+    const eng = new FakeEngine();
+    core.handlers.media_yandex = (p) => {
+      if (p.op === "stream") return { src: `http://y/${p.id}` };
+      if (p.op === "likes") return { ids: ["ym:10", "ym:20"] };
+      return { ok: true };
+    };
+    const m = createMusicStore(core, eng);
+
+    // 1) Приходит голосовая команда ym_play (очередь «Мне нравится»)
+    await m.getState().command("ym_play", {
+      tracks: [
+        { id: "ym:10", source: "yandex", title: "JDM бабуля", artist: "Svyatosha", album: "", duration: 180 },
+        { id: "ym:20", source: "yandex", title: "Next Song", artist: "Artist", album: "", duration: 200 },
+      ],
+      shuffle: false,
+    });
+    expect(m.getState().status).toBe("playing");
+    expect(m.getState().current()?.title).toBe("JDM бабуля");
+    expect(eng.log).toContain("load http://y/ym:10");
+
+    // 2) UI жмёт Паузу -> паузит тот же движок
+    await m.getState().toggle();
+    expect(m.getState().status).toBe("paused");
+    expect(eng.log.at(-1)).toBe("pause");
+
+    // 3) UI меняет громкость -> применяется к тому же движку
+    m.getState().setVolume(0.52);
+    expect(m.getState().volume).toBeCloseTo(0.52);
+    expect(eng.log.at(-1)).toBe("vol 0.52");
+
+    // 4) UI жмёт Next -> переключает тот же движок на следующий трек очереди
+    await m.getState().next();
+    expect(m.getState().current()?.id).toBe("ym:20");
+    expect(m.getState().status).toBe("playing");
+    expect(eng.log.some((x) => x.includes("http://y/ym:20"))).toBe(true);
+  });
+});

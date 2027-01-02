@@ -1051,8 +1051,11 @@ class Agent:
                 await _send_ack(R.from_legacy({"ok": ok, "result": detail}))
                 return
 
-        # «Включи музыку» (шаг Ж): запустить Яндекс.Музыку и начать воспроизведение.
+        # «Включи музыку» (шаг Ж): только если встроенная Яндекс.Музыка ВЫКЛЮЧЕНА.
         if action == "music.autoplay":
+            if media is not None and getattr(media.router, "yandex_on", False):
+                await _send_ack(R.failed("Встроенный плеер не смог запустить музыку"))
+                return
             ap = getattr(self, "autoplay", None)
             if ap is None:
                 from desktop.core.media.autoplay import Autoplay
