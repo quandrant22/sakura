@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import type { CoreClient } from "../api/client";
 import { CoreError } from "../api/types";
-import type { AudioEngine } from "./audioEngine";
+import { type AudioEngine, HtmlAudioEngine, volumeToGain } from "./audioEngine";
 import { createMusicStore } from "./musicStore";
 import type { Track } from "./types";
 import { createVideoStore, openLocalVideo } from "./videoStore";
@@ -11,9 +11,19 @@ class FakeEngine implements AudioEngine {
   log: string[] = [];
   time: (p: number, d: number) => void = () => {};
   ended: () => void = () => {};
-  async load(src: string) { this.log.push(`load ${src}`); }
+  err: (m: string) => void = () => {};
+  failOnLoad: ((src: string) => Error | null) | null = null;
+  async load(src: string) {
+    this.log.push(`load ${src}`);
+    const e = this.failOnLoad?.(src);
+    if (e) throw e;
+  }
   preload(src: string | null) { this.log.push(`preload ${src}`); }
-  async switchTo(src: string, s: number) { this.log.push(`switch ${src} ${s}`); }
+  async switchTo(src: string, s: number) {
+    this.log.push(`switch ${src} ${s}`);
+    const e = this.failOnLoad?.(src);
+    if (e) throw e;
+  }
   async play() { this.log.push("play"); }
   pause() { this.log.push("pause"); }
   seek(t: number) { this.log.push(`seek ${t}`); }
@@ -23,7 +33,7 @@ class FakeEngine implements AudioEngine {
   async setSinkId(id: string) { this.log.push(`sink ${id}`); }
   onTime(cb: (p: number, d: number) => void) { this.time = cb; }
   onEnded(cb: () => void) { this.ended = cb; }
-  onError() {}
+  onError(cb: (m: string) => void) { this.err = cb; }
   onLevel() {}
 }
 
@@ -55,7 +65,7 @@ describe("музыкальный плеер", () => {
     await m.getState().playTracks([tr(1), tr(2), tr(3)], 0);
     await vi.waitFor(() => expect(eng.log).toContain("preload http://m/2"));
     // Громкость применяется к аудио-бэкенду ДО загрузки и старта первого трека (без хлопка на 100%)
-    const volIdx = eng.log.indexOf("vol 0.38");
+    const volIdx = eng.log.indexOf("vol 0.50");
     const loadIdx = eng.log.indexOf("load http://m/1");
     expect(volIdx).toBeGreaterThanOrEqual(0);
     expect(loadIdx).toBeGreaterThan(volIdx);
@@ -129,7 +139,7 @@ describe("музыкальный плеер", () => {
     await c("seekBy", 10);
     expect(eng.log).toContain("seek 60");
     await c("volumeBy", -30);
-    expect(m.getState().volume).toBeCloseTo(0.08);
+    expect(m.getState().volume).toBeCloseTo(0.20);
     expect(core.calls.some((x) => x.type === "media_settings" && x.payload.key === "music_volume")).toBe(true);
     await c("mute");
     expect(m.getState().muted).toBe(true);
@@ -377,5 +387,140 @@ describe("единый плеер: голос -> UI без дублей", () => 
     expect(m.getState().current()?.id).toBe("ym:20");
     expect(m.getState().status).toBe("playing");
     expect(eng.log.some((x) => x.includes("http://y/ym:20"))).toBe(true);
+  });
+
+  test("ended -> Just-in-Time pre-fetch за 18с и бесшовный переход по очереди 2041 трека", async () => {
+    const core = new FakeCore();
+    const eng = new FakeEngine();
+    const streamCalls: Record<string, unknown>[] = [];
+    core.handlers.media_yandex = (p) => {
+      if (p.op === "stream") {
+        streamCalls.push(p);
+        return { src: `http://y/${p.id}?v=${streamCalls.length}` };
+      }
+      if (p.op === "likes") return { ids: [] };
+      return { ok: true };
+    };
+    const m = createMusicStore(core, eng);
+    const liked: Track[] = Array.from({ length: 2041 }, (_, i) => ({
+      id: `ym:${i}`,
+      source: "yandex",
+      title: i === 777 ? "JDM бабуля" : `Track ${i}`,
+      artist: "Artist",
+      album: "",
+      duration: 180,
+    }));
+
+    // Голосовой запуск конкретного трека с полным плейлистом «Мне нравится» и start_index=777
+    await m.getState().command("ym_play", { tracks: liked, start_index: 777, shuffle: false });
+    expect(m.getState().queue.items.length).toBe(2041);
+    expect(m.getState().current()?.id).toBe("ym:777");
+    // На 0-й секунде НЕТ раннего preload следующего Яндекс-трека (защита от протухания CDN-ссылки)
+    expect(streamCalls.some((c) => c.id === "ym:778")).toBe(false);
+
+    // За 15с до конца (165 / 180) срабатывает фоновый Just-in-Time pre-fetch для ym:778
+    eng.time(165, 180);
+    await vi.waitFor(() => expect(streamCalls.some((c) => c.id === "ym:778" && c.prefetch === true)).toBe(true));
+
+    // Окончание трека (ended) -> плавно переходит к ym:778 со свежим запросом ссылки
+    eng.ended();
+    await vi.waitFor(() => expect(m.getState().current()?.id).toBe("ym:778"));
+    expect(m.getState().status).toBe("playing");
+  });
+
+  test("ошибка потока 403 -> 1 ретрай с fresh=true, при повторе -> автопереход + стоп после 5 ошибок подряд", async () => {
+    const core = new FakeCore();
+    const eng = new FakeEngine();
+    const streamCalls: Record<string, unknown>[] = [];
+    core.handlers.media_yandex = (p) => {
+      if (p.op === "stream") {
+        streamCalls.push(p);
+        return { src: `http://y/${p.id}${p.fresh ? "?fresh=1" : ""}` };
+      }
+      if (p.op === "likes") return { ids: [] };
+      return { ok: true };
+    };
+    const m = createMusicStore(core, eng);
+    const tracks: Track[] = [1, 2, 3, 4, 5, 6].map((i) => ({
+      id: `ym:${i}`, source: "yandex", title: `T${i}`, artist: "A", album: "", duration: 100,
+    }));
+
+    // Кейс 1: первая загрузка ym:1 падает, но ретрай с fresh=1 успешен!
+    eng.failOnLoad = (src) => (src === "http://y/ym:1" ? new Error("HTTP 403") : null);
+    await m.getState().playTracks(tracks, 0);
+    expect(streamCalls.some((c) => c.id === "ym:1" && c.fresh === true)).toBe(true);
+    expect(m.getState().current()?.id).toBe("ym:1");
+    expect(m.getState().status).toBe("playing");
+
+    // Кейс 2: ym:2 падает даже после ретрая -> автоматически переходим к ym:3!
+    eng.failOnLoad = (src) => (src.includes("ym:2") ? new Error("HTTP 410") : null);
+    await m.getState().next();
+    expect(m.getState().current()?.id).toBe("ym:3");
+    expect(m.getState().status).toBe("playing");
+
+    // Кейс 3: 5 треков подряд падают -> остановка без бесконечного цикла
+    eng.failOnLoad = () => new Error("Network error");
+    await m.getState().playTracks(tracks, 0);
+    expect(m.getState().status).toBe("stopped");
+    expect(m.getState().error).toContain("слишком много ошибок подряд");
+  });
+
+  test("кривая громкости v^1.5 и отсутствие двойного ослабления el.volume * master.gain", async () => {
+    expect(volumeToGain(0)).toBe(0);
+    expect(volumeToGain(0.5)).toBeCloseTo(Math.pow(0.5, 1.5), 4);
+    expect(volumeToGain(1)).toBe(1);
+
+    // Мокаем AudioContext и HTMLAudioElement.play в jsdom
+    const fakeGain = () => ({
+      gain: {
+        value: 1,
+        setValueAtTime(v: number) { this.value = v; },
+        cancelScheduledValues() {},
+        linearRampToValueAtTime(v: number) { this.value = v; },
+      },
+      connect() {},
+    });
+    const fakeCtx = {
+      state: "suspended",
+      currentTime: 0,
+      destination: {},
+      resume: vi.fn(async function (this: { state: string }) { this.state = "running"; }),
+      close: vi.fn(async () => {}),
+      createGain: vi.fn(fakeGain),
+      createAnalyser: vi.fn(() => ({ fftSize: 256, frequencyBinCount: 128, connect() {}, getByteFrequencyData() {} })),
+      createMediaElementSource: vi.fn(() => ({ connect() {} })),
+    };
+    const origAC = globalThis.AudioContext;
+    const origPlay = HTMLMediaElement.prototype.play;
+    const origPause = HTMLMediaElement.prototype.pause;
+    const origLoad = HTMLMediaElement.prototype.load;
+    // @ts-expect-error test mock
+    globalThis.AudioContext = vi.fn(function () { return fakeCtx; });
+    HTMLMediaElement.prototype.play = vi.fn(async () => {});
+    HTMLMediaElement.prototype.pause = vi.fn(() => {});
+    HTMLMediaElement.prototype.load = vi.fn(() => {});
+    try {
+      const eng = new HtmlAudioEngine();
+      // Выставляем громкость ДО создания WebAudio-графа (как при старте приложения!)
+      eng.setVolume(0.5);
+      // После загрузки трека AudioContext должен быть resumed, el.volume ОБЯЗАН быть 1.0 (нет v²!),
+      // а masterGain == volumeToGain(0.5)
+      await eng.load("http://127.0.0.1/yandex/1");
+      expect(fakeCtx.resume).toHaveBeenCalled();
+      const dbg = eng.debugState();
+      expect(dbg.elVolumes).toEqual([1, 1]);
+      expect(dbg.masterGain).toBeCloseTo(volumeToGain(0.5), 4);
+
+      // На 100% громкости masterGain строго 1.0 (0 dB), elVolumes строго [1, 1]
+      eng.setVolume(1.0);
+      expect(eng.debugState().masterGain).toBe(1);
+      expect(eng.debugState().elVolumes).toEqual([1, 1]);
+      eng.dispose();
+    } finally {
+      globalThis.AudioContext = origAC;
+      HTMLMediaElement.prototype.play = origPlay;
+      HTMLMediaElement.prototype.pause = origPause;
+      HTMLMediaElement.prototype.load = origLoad;
+    }
   });
 });

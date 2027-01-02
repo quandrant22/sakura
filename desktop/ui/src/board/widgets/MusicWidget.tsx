@@ -74,7 +74,16 @@ function LocalBar({ onMenu }: { onMenu?(): void }) {
   const isYandex = t?.source === "yandex";
   const liked = useMusic((s) => (t ? s.likedIds.has(t.id) : false));
   const coverSrc = t?.cover ?? (t ? cover : null);
-  const pct = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
+  // Плавный scrubbing без отскока ползунка назад от timeupdate во время перетаскивания.
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
+  const displayPos = scrubPos !== null ? scrubPos : position;
+  const pct = duration > 0 ? Math.min(100, (displayPos / duration) * 100) : 0;
+  const commitScrub = () => {
+    if (scrubPos !== null) {
+      a.seek(scrubPos);
+      setScrubPos(null);
+    }
+  };
 
   return (
     <div className="relative flex h-[100px] shrink-0 items-center gap-3 overflow-hidden py-[18px] pl-[18px] pr-4" aria-label="Мини-плеер">
@@ -150,7 +159,7 @@ function LocalBar({ onMenu }: { onMenu?(): void }) {
       </div>
 
       <div className="relative flex min-w-[90px] flex-1 items-center gap-2 text-[11px] font-mono text-ink-dim">
-        <span className="w-9 text-right tabular-nums">{fmtTime(position)}</span>
+        <span className="w-9 text-right tabular-nums">{fmtTime(displayPos)}</span>
         <div className="relative flex flex-1 items-center">
           <div className="pointer-events-none h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
             <div
@@ -159,8 +168,15 @@ function LocalBar({ onMenu }: { onMenu?(): void }) {
             />
           </div>
           <input type="range" aria-label="Позиция" min={0} max={duration || 0} step={0.5} disabled={none}
-                 value={Math.min(position, duration || 0)}
-                 onChange={(e) => a.seek(Number(e.target.value))}
+                 value={Math.min(displayPos, duration || 0)}
+                 onPointerDown={() => setScrubPos(position)}
+                 onChange={(e) => {
+                   const v = Number(e.target.value);
+                   if (scrubPos !== null) setScrubPos(v);
+                   else a.seek(v);
+                 }}
+                 onPointerUp={commitScrub}
+                 onBlur={commitScrub}
                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />
         </div>
         <span className="w-9 tabular-nums">{fmtTime(duration)}</span>
@@ -180,8 +196,10 @@ function LocalBar({ onMenu }: { onMenu?(): void }) {
 
 export function MusicWidget() {
   const pref = usePrefs((p) => p.musicSource);
-  const embedded = useMediaMeta((m) => !!m.settings?.music_yandex);
-  const source = embedded ? "sakura" : pref;
+  const mediaSettings = useMediaMeta((m) => m.settings);
+  const embedded = !!mediaSettings?.music_yandex;
+  // Пока media_settings ещё не пришли при подключении, не переключаемся на внешний пульт YandexBar.
+  const source = embedded || mediaSettings === null ? "sakura" : pref;
   const [ref, height] = useHeight<HTMLDivElement>();
   const [menu, setMenu] = useState(false);
   const toggle = () => setMenu((m) => !m);

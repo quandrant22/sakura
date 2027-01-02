@@ -144,7 +144,12 @@ class MediaRouter:
             return Route("builtin", "music", "ym", "liked_tracks")
         table = MUSIC_BUILTIN if dom == "music" else YOUTUBE_BUILTIN
         impl = table.get(verb)
-        if impl is None or not self.active(player):
+        if impl is None:
+            return Route("external")
+        # Когда встроенная Яндекс.Музыка включена — ВСЕ музыкальные команды (пауза, след/пред,
+        # громкость, mute, shuffle, repeat, перемотка, лайк) ВСЕГДА идут во встроенный плеер,
+        # даже если статус ещё stopped (никогда не проваливаемся во внешний SMTC / VK_MEDIA_*).
+        if not (dom == "music" and self.yandex_on) and not self.active(player):
             return Route("external")
         cmd, default = impl
         if cmd == "volumeBy":

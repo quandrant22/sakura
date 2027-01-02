@@ -100,11 +100,34 @@ class YandexCommands:
 
     # ── запуск музыки ──────────────────────────────────────────────
     def _play(self, tracks: list[dict], label: str, station: str | None = None, batch_id: str | None = None,
-              shuffle: bool = False):
+              shuffle: bool | None = False, start_index: int | None = None):
         if not tracks:
             return False, f"Не нашла треков: {label}"
-        self._send("ym_play", {"tracks": tracks, "station": station, "batch_id": batch_id, "shuffle": shuffle})
+        payload: dict = {"tracks": tracks, "station": station, "batch_id": batch_id}
+        if shuffle is not None:
+            payload["shuffle"] = bool(shuffle)
+        if start_index is not None:
+            payload["start_index"] = int(start_index)
+        self._send("ym_play", payload)
         return True, f"Включила {label}"
+
+    async def _load_all_liked(self) -> list[dict]:
+        """Полный список «Мне нравится» (2041+ треков) из SQLite-кэша или API."""
+        tracks: list[dict] = []
+        if self._cache is not None:
+            try:
+                tracks = await asyncio.to_thread(self._cache.get_liked)
+            except Exception:
+                tracks = []
+        if not tracks:
+            try:
+                tracks = await asyncio.to_thread(self.y.liked)
+                if tracks and self._cache is not None:
+                    await asyncio.to_thread(self._cache.upsert_tracks, tracks)
+                    await asyncio.to_thread(self._cache.replace_liked_order, [t["id"] for t in tracks])
+            except Exception:
+                tracks = []
+        return tracks
 
     def _search_local_cache(self, q: str) -> list[dict]:
         """Сначала ищем по локальному SQLite-кэшу (лайки/плейлисты) с фонетикой и fuzzy."""
@@ -144,8 +167,30 @@ class YandexCommands:
         hits = await self._search_smart(q, 1)
         if not hits:
             return False, f"Не нашла трек «{q}»"
-        tid = str(hits[0]["id"]).removeprefix("ym:")
-        return self._play(hits[:1], _who(hits[0]), station=f"track:{tid}")
+        target = hits[0]
+        target_id = str(target["id"])
+        tid = target_id.removeprefix("ym:")
+
+        # Непрерывная очередь: подгружаем «Мне нравится» (2041+ треков), чтобы после окончания
+        # трека музыка гарантированно продолжалась, а не обрывалась после 1–6 песен.
+        liked = await self._load_all_liked()
+        if liked:
+            idx = next((i for i, t in enumerate(liked) if str(t.get("id")) == target_id), -1)
+            if idx >= 0:
+                # Трек из «Мне нравится»: играем всю библиотеку, начиная с этого трека (shuffle сохраняется).
+                return self._play(liked, _who(target), station=None, shuffle=None, start_index=idx)
+            # Трек из внешнего поиска: ставим его первым, а следом — «Мне нравится», чтобы не было тишины.
+            combined = [target, *[t for t in liked if str(t.get("id")) != target_id]]
+            return self._play(combined, _who(target), station=None, shuffle=None, start_index=0)
+
+        # Если «Мне нравится» пусто — подкладываем похожие треки + станцию по треку.
+        similar_tracks: list[dict] = []
+        try:
+            similar_tracks = await asyncio.to_thread(self.y.similar, tid, 20)
+        except Exception:
+            similar_tracks = []
+        queue_tracks = [target, *[t for t in similar_tracks if str(t.get("id")) != target_id]]
+        return self._play(queue_tracks, _who(target), station=f"track:{tid}", shuffle=False, start_index=0)
 
     async def _play_artist(self, q: str):
         name, shuffle = self._shuffle(q)
@@ -192,16 +237,11 @@ class YandexCommands:
             pass  # отзыв станции не должен мешать музыке
 
     async def _liked_tracks(self, arg: str):
-        _, shuffle = self._shuffle(arg)
-        tracks: list[dict] = []
-        if self._cache is not None:
-            tracks = await asyncio.to_thread(self._cache.get_liked)
-        if not tracks:
-            tracks = await asyncio.to_thread(self.y.liked)
-            if tracks and self._cache is not None:
-                await asyncio.to_thread(self._cache.upsert_tracks, tracks)
-                await asyncio.to_thread(self._cache.replace_liked_order, [t["id"] for t in tracks])
-        return self._play(tracks, "«Мне нравится»", shuffle=shuffle)
+        _, explicit_shuffle = self._shuffle(arg)
+        tracks = await self._load_all_liked()
+        # Если пользователь не сказал явно «вперемешку», сохраняем текущий режим shuffle из настроек плеера.
+        shuffle_opt: bool | None = True if explicit_shuffle else None
+        return self._play(tracks, "«Мне нравится»", shuffle=shuffle_opt)
 
     async def _station(self, q: str):
         if not q:

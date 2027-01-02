@@ -1176,6 +1176,9 @@ class Agent:
         # общая громкость Windows — только system.volume. Нет сессии — честно «noop».
         if action in ("music.volume_up", "music.volume_down",
                       "music:volume_up", "music:volume_down"):
+            if media is not None and getattr(media.router, "yandex_on", False):
+                await _send_ack(R.failed("Встроенный плеер не обработал изменение громкости"))
+                return
             n = int(arg) if arg.isdigit() and 1 <= int(arg) <= 100 else config.VOLUME_STEP
             up = action.endswith("up")
             await _send_ack(await _yamusic_remote().control("volume_by", n if up else -n))
@@ -1183,6 +1186,9 @@ class Agent:
 
         _music = _music_canonical(action)
         if _music:
+            if media is not None and getattr(media.router, "yandex_on", False):
+                await _send_ack(R.unsupported("Эта музыкальная команда не поддерживается встроенным плеером"))
+                return
             _mbackend, _mcanon, _mlegacy = _music
             _t0 = time.monotonic()
             try:

@@ -27,7 +27,7 @@ class FakeProvider:
         self.calls = []
 
     def search(self, q, limit=30):
-        return [t(1, q)] if q != "пусто" else []
+        return [t(1, q)] if q not in ("пусто", "pusto") else []
 
     def find_album(self, q):
         return {"id": "7", "title": q}
@@ -109,7 +109,8 @@ def test_route_builtin_only_when_enabled():
     r.yandex_on = True
     route = r.plan("music.play_album", "x")
     assert (route.target, route.cmd, route.arg) == ("builtin", "ym", "play_album")
-    assert r.plan("music.next").target == "external"     # плеер молчит — транспорт как раньше
+    # Единый плеер: при yandex_on=True весь транспорт идёт строго во встроенный плеер (без внешнего SMTC).
+    assert r.plan("music.next").target == "builtin"
 
 
 def test_paused_builtin_stays_active_when_yandex_on():
@@ -199,7 +200,8 @@ def test_provider_error_falls_back_or_reports(ym):
         def find_album(self, q):
             raise ProviderError("Яндекс.Музыка: не удалось (поиск альбома)")
     down = YandexCommands(lambda: Down(), lambda e: None, MediaRouter())
-    assert run(down, "play_track", "x") is None               # приложение сможет включить само
+    # Единый встроенный плеер: при ошибке API честно сообщаем об ошибке, не запуская внешнее приложение.
+    assert run(down, "play_track", "x") == (False, "Яндекс.Музыка: не удалось (поиск)")
     assert run(down, "play_album", "x") == (False, "Яндекс.Музыка: не удалось (поиск альбома)")
 
 

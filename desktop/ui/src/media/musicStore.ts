@@ -13,7 +13,13 @@ const WAVE = "user:onyourwave";
 const STATION_LOW_WATER = 2;
 
 interface StationBatch { items: Track[]; batch_id?: string | null }
-interface YandexPlay { tracks: Track[]; station?: string | null; batch_id?: string | null; shuffle?: boolean }
+interface YandexPlay {
+  tracks: Track[];
+  station?: string | null;
+  batch_id?: string | null;
+  shuffle?: boolean;
+  start_index?: number;
+}
 interface YandexEnqueue { tracks: Track[]; next?: boolean }
 
 export interface MusicState {
@@ -68,8 +74,10 @@ export interface MusicState {
 }
 
 const REPORT_EVERY_MS = 5000;
-const DEFAULT_MUSIC_VOLUME = 0.38;
+export const DEFAULT_MUSIC_VOLUME = 0.5;
 const VOLUME_SAVE_DEBOUNCE_MS = 300;
+const PREFETCH_BEFORE_END_S = 18;
+const MAX_CONSECUTIVE_ERRORS = 5;
 
 export function createMusicStore(client: CoreClient, engine: AudioEngine) {
   let lastReport = 0;
@@ -78,8 +86,12 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
   let likesLoaded = false;
   let volSaveTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingVol: number | null = null;
+  let playSeq = 0;
+  let prefetchedForSeq = -1;
+  let consecutiveErrors = 0;
+  let retriedTrackKey: string | null = null;
 
-  // Применяем безопасный дефолт (38%) к движку сразу до любого воспроизведения.
+  // Применяем безопасный дефолт (50%) к движку сразу до любого воспроизведения.
   engine.setVolume(DEFAULT_MUSIC_VOLUME);
   engine.setMuted(false);
 
@@ -117,9 +129,12 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       return q.index >= 0 ? q.items[q.index] ?? null : null;
     };
 
-    async function srcFor(t: Track): Promise<{ src: string; cover: string | null }> {
+    async function srcFor(t: Track, opts?: { fresh?: boolean; prefetch?: boolean }): Promise<{ src: string; cover: string | null }> {
       if (t.source === "yandex") {
-        const r = await client.call<{ src: string }>("media_yandex", { op: "stream", id: t.id });
+        const payload: Record<string, unknown> = { op: "stream", id: t.id };
+        if (opts?.fresh) payload.fresh = true;
+        if (opts?.prefetch) payload.prefetch = true;
+        const r = await client.call<{ src: string }>("media_yandex", payload);
         return { src: r.src, cover: t.cover ?? null };
       }
       const r = await client.call<{ src: string; cover: string | null }>("media_urls", { track_id: t.id });
@@ -169,13 +184,13 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       }
     }
 
-    async function preloadNext() {
+    async function preloadNext(prefetch = true) {
       const q = get().queue;
       const n = Q.nextIndex(q, true);
       const t = n >= 0 ? q.items[n] : undefined;
       if (!t || n === q.index) return engine.preload(null);
       try {
-        engine.preload((await srcFor(t)).src);
+        engine.preload((await srcFor(t, { prefetch })).src);
       } catch {
         engine.preload(null);
       }
@@ -198,39 +213,92 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       }
     }
 
-    async function start(index: number, crossfade = 0) {
+    async function handlePlaybackFailure(index: number, t: Track, message: string, seq: number) {
+      if (seq !== playSeq) return;
+      const trackKey = `${index}:${String(t.id)}`;
+      // 1 автоматический ретрай со свежей ссылкой (fresh=true) для защиты от 403/410 и сетевых обрывов.
+      if (t.source === "yandex" && retriedTrackKey !== trackKey) {
+        retriedTrackKey = trackKey;
+        await start(index, 0, { fresh: true, keepRetryState: true });
+        return;
+      }
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+        engine.pause();
+        set({ status: "stopped", error: `${message} (слишком много ошибок подряд)` });
+        report();
+        return;
+      }
+      set({ error: message });
+      const nextIdx = Q.nextIndex(get().queue, true);
+      if (nextIdx >= 0 && nextIdx !== index) {
+        await start(nextIdx, 0, { keepErrorCount: true });
+      } else {
+        engine.pause();
+        set({ status: "stopped", error: message });
+        report();
+      }
+    }
+
+    async function start(index: number, crossfade = 0, opts?: { fresh?: boolean; keepRetryState?: boolean; keepErrorCount?: boolean }) {
       const q = get().queue;
       const t = q.items[index];
       if (!t) return;
+      const mySeq = ++playSeq;
+      prefetchedForSeq = -1;
+      if (!opts?.keepRetryState) retriedTrackKey = null;
+      if (!opts?.keepErrorCount && !opts?.keepRetryState) consecutiveErrors = 0;
       if (t.source === "yandex") void loadLikes();
       set({ queue: { ...q, index }, error: null, position: 0, duration: t.duration ?? 0 });
       try {
         // Гарантируем применение актуальной громкости/mute к аудио-бэкенду ДО старта трека (0 мс хлопка).
         engine.setVolume(get().volume);
         engine.setMuted(get().muted);
-        const { src, cover } = await srcFor(t);
+        const { src, cover } = await srcFor(t, { fresh: opts?.fresh });
+        if (mySeq !== playSeq) return; // за время ожидания уже запустили другой трек
         set({ cover });
         if (crossfade > 0 || get().status === "playing") await engine.switchTo(src, crossfade);
         else await engine.load(src);
+        if (mySeq !== playSeq) return;
+        consecutiveErrors = 0;
+        retriedTrackKey = null;
         set({ status: "playing" });
         nearEndArmed = true;
         report(true);
         feedback("trackStarted", t);
-        void preloadNext();
+        // Не открываем поток следующего трека на 0-й секунде (CDN-ссылки Яндекса протухают!):
+        // локальные файлы можно предзагружать сразу, а Яндекс-ссылки — за ~18с до конца в onTime.
+        if (t.source !== "yandex") void preloadNext(false);
         void topUpStation();
       } catch (e) {
+        if (mySeq !== playSeq) return;
         const msg = e instanceof CoreError && e.code === "yandex_unavailable"
           ? `${e.message}. Используйте внешний плеер.` : e instanceof Error ? e.message : "Не удалось воспроизвести";
-        set({ status: "stopped", error: msg });
-        report();
+        if (e instanceof CoreError && e.code === "yandex_unavailable") {
+          set({ status: "stopped", error: msg });
+          report();
+          return;
+        }
+        await handlePlaybackFailure(index, t, msg, mySeq);
       }
     }
 
     engine.onTime((position, duration) => {
       set({ position, duration: duration || get().duration });
       const s = get();
+      const effDuration = duration || s.duration;
+      // Just-in-Time pre-fetch свежей ссылки для следующего трека за ~18 с до конца текущего.
+      if (
+        s.status === "playing" &&
+        effDuration > 0 &&
+        effDuration - position <= PREFETCH_BEFORE_END_S &&
+        prefetchedForSeq !== playSeq
+      ) {
+        prefetchedForSeq = playSeq;
+        void preloadNext(true);
+      }
       // Плавный переход: стартуем следующий за crossfade секунд до конца.
-      if (s.crossfade > 0 && nearEndArmed && duration > 0 && duration - position <= s.crossfade) {
+      if (s.crossfade > 0 && nearEndArmed && effDuration > 0 && effDuration - position <= s.crossfade) {
         const n = Q.nextIndex(s.queue, true);
         if (n >= 0 && n !== s.queue.index) {
           nearEndArmed = false;
@@ -245,8 +313,13 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       void get().next(true);
     });
     engine.onError((message) => {
-      set({ error: message });
-      void get().next(true);
+      const q = get().queue;
+      const t = q.index >= 0 ? q.items[q.index] : null;
+      if (t) {
+        void handlePlaybackFailure(q.index, t, message, playSeq);
+      } else {
+        set({ error: message });
+      }
     });
     engine.onLevel((bars) => {
       if (get().status === "playing") void client.call("media_level", { bars }).catch(() => {});
@@ -515,9 +588,13 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
           }
           case "ym_play": {
             const a = arg as YandexPlay;
-            const shuffle = !!a.shuffle;
-            const startAt = shuffle ? Math.floor(Math.random() * a.tracks.length) : 0;
-            set({ queue: Q.setItems({ ...get().queue, shuffle }, a.tracks, startAt),
+            const prevQueue = get().queue;
+            const shuffle = typeof a.shuffle === "boolean" ? a.shuffle : prevQueue.shuffle;
+            const hasExplicitStart = typeof a.start_index === "number" && Number.isFinite(a.start_index);
+            const startAt = hasExplicitStart
+              ? Math.max(0, Math.min(a.tracks.length - 1, Math.floor(a.start_index!)))
+              : (shuffle && a.tracks.length > 0 ? Math.floor(Math.random() * a.tracks.length) : 0);
+            set({ queue: Q.setItems({ ...prevQueue, shuffle }, a.tracks, startAt),
                   station: a.station ? { id: a.station, batchId: a.batch_id ?? null } : null });
             return start(get().queue.index);
           }

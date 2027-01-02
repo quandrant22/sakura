@@ -24,6 +24,10 @@ _MUSIC_PROCESS_KEYWORDS = (
     "foobar2000", "aimp", "vlc", "wmplayer"
 )
 
+# Процессы самой Сакуры (Electron / UI) никогда не приглушаются через WASAPI:
+# для встроенного плеера действует единственный WebAudio-дакер (исключаем двойное ослабление!).
+_SAKURA_OWN_PROCESSES = frozenset({"electron.exe", "sakura.exe"})
+
 # Системные процессы Windows, которые никогда не считаются игрой
 _SYSTEM_PROCESSES = frozenset({
     "explorer.exe", "dwm.exe", "taskmgr.exe", "svchost.exe",
@@ -121,8 +125,14 @@ class WindowsAudioDucker:
         from desktop.core import config
         current_pid = os.getpid()
 
-        # 1. Исключения: текущий процесс Сакуры, Python и голосовые чаты
-        if pid == current_pid or "python" in pname or pname in exclude_set:
+        # 1. Исключения: текущий процесс Сакуры (Python + Electron UI) и голосовые чаты
+        if (
+            pid == current_pid
+            or "python" in pname
+            or pname in _SAKURA_OWN_PROCESSES
+            or "sakura" in pname
+            or pname in exclude_set
+        ):
             return None
 
         # 2. Музыкальное приложение

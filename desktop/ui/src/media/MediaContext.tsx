@@ -6,7 +6,7 @@ import { createStore, type StoreApi, useStore } from "zustand";
 import type { CoreClient } from "../api/client";
 import type { CoreEvent } from "../api/types";
 import { bridge } from "../bridge";
-import { type AudioEngine, HtmlAudioEngine } from "./audioEngine";
+import { acquireSingletonAudioEngine, type AudioEngine } from "./audioEngine";
 import { createMusicStore, type MusicState, type MusicStore } from "./musicStore";
 import type { MediaCommand, MediaSettings } from "./types";
 import { createVideoStore, type VideoState, type VideoStore } from "./videoStore";
@@ -23,6 +23,7 @@ interface Ctx {
   music: MusicStore;
   video: VideoStore;
   meta: StoreApi<MediaMeta>;
+  engine: AudioEngine;
 }
 
 const MediaCtx = createContext<Ctx | null>(null);
@@ -61,12 +62,18 @@ export function MediaProvider({ client, audioOwner, children }: {
   const ctx = useMemo<Ctx>(() => {
     const engine: AudioEngine = !ownsAudio || typeof AudioContext === "undefined"
       ? new NullEngine()
-      : new HtmlAudioEngine();
+      : acquireSingletonAudioEngine();
     const meta = createStore<MediaMeta>()(() => ({ settings: null, scan: null, duck: { music: 1, video: 1 },
                                                    libraryVersion: 0 }));
     const music = createMusicStore(client, engine);
     const video = createVideoStore(client);
-    client.onEvent((ev: CoreEvent) => {
+    return { client, music, video, meta, engine };
+  }, [client, ownsAudio]);
+
+  // Подписка на события ядра строго в useEffect с отпиской — никаких «призрачных» обработчиков при StrictMode/HMR!
+  useEffect(() => {
+    const { music, video, meta, engine } = ctx;
+    const offEv = client.onEvent((ev: CoreEvent) => {
       switch (ev.type) {
         case "media_command": {
           if (!ownsAudio) break;
@@ -88,7 +95,7 @@ export function MediaProvider({ client, audioOwner, children }: {
         case "media_settings": {
           const s = (ev as unknown as { settings: MediaSettings }).settings;
           meta.setState({ settings: s });
-          music.getState().hydrateFromSettings(s);
+          if (ownsAudio) music.getState().hydrateFromSettings(s);
           void bridge().media.setProxy(s.youtube_proxy ?? "");
           break;
         }
@@ -103,8 +110,20 @@ export function MediaProvider({ client, audioOwner, children }: {
           break;
       }
     });
-    return { client, music, video, meta };
-  }, [client, ownsAudio]);
+    const offLink = typeof client.onLink === "function"
+      ? client.onLink((state) => {
+          // При обрыве связи с ядром снимаем ducking, чтобы музыка никогда не застряла приглушённой.
+          if (state === "closed" && ownsAudio) {
+            engine.setDuck(1.0, 400);
+            meta.setState({ duck: { music: 1, video: 1 } });
+          }
+        })
+      : () => {};
+    return () => {
+      offEv();
+      offLink();
+    };
+  }, [client, ctx, ownsAudio]);
 
   // Медиаклавиши и системная плашка Windows (SMTC) для встроенной музыки (только в главном окне).
   useEffect(() => {

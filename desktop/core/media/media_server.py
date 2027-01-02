@@ -200,7 +200,8 @@ class MediaServer:
                     if parts == ["youtube", "player.html"]:
                         return self._player(qs, head)
                     if len(parts) == 2 and parts[0] == "yandex" and YM_ID.fullmatch(parts[1]):
-                        return self._yandex(parts[1], head)
+                        force_fresh = (qs.get("fresh") or ["0"])[0] == "1"
+                        return self._yandex(parts[1], head, force_fresh=force_fresh)
                 except ValueError:
                     return self._deny(400, "bad id")
                 return self._deny(404, "not found")
@@ -294,13 +295,13 @@ class MediaServer:
                             raise
                 return None
 
-            def _yandex(self, track_id: str, head: bool):
+            def _yandex(self, track_id: str, head: bool, force_fresh: bool = False):
                 if server.yandex_link is None:
                     return self._deny(404, "yandex off")
                 orig_range = self.headers.get("Range")
                 base_offset = _parse_range_start(orig_range)
                 try:
-                    up = self._ym_upstream(track_id, head, orig_range)
+                    up = self._ym_upstream(track_id, head, orig_range, force_fresh=force_fresh)
                 except urllib.error.HTTPError as e:
                     if e.code == 416:
                         return self._deny(416, "range")

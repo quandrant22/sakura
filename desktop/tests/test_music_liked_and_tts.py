@@ -132,7 +132,7 @@ def test_media_service_persists_volume_and_player_state_across_restarts(tmp_path
     svc1 = MediaService(emitted.append, s1, data_dir=str(tmp_path))
     snap1 = svc1.snapshot()
     assert snap1["music_volume"] == DEFAULT_MUSIC_VOLUME
-    assert 0.30 <= snap1["music_volume"] <= 0.45
+    assert snap1["music_volume"] == 0.5
     assert snap1["music_muted"] is False
     assert snap1["music_shuffle"] is False
     assert snap1["music_repeat"] == "off"
@@ -192,3 +192,75 @@ def test_open_app_and_autoplay_start_liked_in_builtin_player_only(tmp_path):
     svc2 = MediaService(emitted.append, FakeSettings(), yandex=broken_ym, data_dir=str(tmp_path / "broken"))
     res2 = asyncio.run(svc2.handle_command("music.liked_tracks", ""))
     assert res2 is not None and res2.get("ok") is False
+
+
+def test_voice_play_track_loads_full_2041_liked_queue_and_routes_all_builtin(tmp_path):
+    """Голосовой запуск «Включи трек Джидиэм Бабуля» из 2041 лайкнутых треков:
+    в очередь грузятся ВСЕ 2041 треков с start_index на найденном треке, а все команды
+    music.* маршрутизируются строго во встроенный плеер (0 внешнего SMTC)."""
+    class FakeSettings(dict):
+        def items(self):
+            return dict(self)
+
+        def set(self, k, v):
+            self[k] = v
+
+    liked = [
+        {"id": f"ym:{i}", "source": "yandex", "title": f"Song {i}", "artist": f"Artist {i}", "duration": 180}
+        for i in range(2041)
+    ]
+    liked[777] = {"id": "ym:777", "source": "yandex", "title": "JDM бабуля", "artist": "Svyatosha", "duration": 195}
+
+    emitted = []
+    fake_ym = SimpleNamespace(enabled=True, _token="tok", liked=lambda limit=None: liked)
+    svc = MediaService(emitted.append, FakeSettings(), yandex=fake_ym, data_dir=str(tmp_path))
+    svc.ym_cache.upsert_tracks(liked)
+    svc.ym_cache.replace_liked_order([t["id"] for t in liked])
+
+    # Даже до старта воспроизведения (status=stopped) все команды music.* идут в builtin!
+    for act in ("music.pause", "music.next", "music.prev", "music.volume_up", "music.volume_down", "music.mute",
+                "music.shuffle", "music.repeat", "music.seek_forward"):
+        r = svc.router.plan(act, "")
+        assert r is not None and r.target == "builtin", f"{act} routed to {r}"
+
+    res = asyncio.run(svc.handle_command("music.play_track", "Джидиэм Бабуля"))
+    assert res is not None and res.get("ok") is True
+    play_cmds = [e for e in emitted if e.get("type") == "media_command" and e.get("cmd") == "ym_play"]
+    assert len(play_cmds) == 1
+    arg = play_cmds[0]["arg"]
+    assert len(arg["tracks"]) == 2041
+    assert arg["start_index"] == 777
+    assert arg["tracks"][777]["title"] == "JDM бабуля"
+    assert arg.get("station") is None
+    # Оптимистичный статус в роутере сразу playing
+    assert svc.router.players["music"].status == "playing"
+
+
+def test_ducking_excludes_electron_and_watchdog_restores_gain():
+    """WindowsAudioDucker не трогает electron.exe/sakura.exe (нет двойного ducking),
+    а AudioSession watchdog гарантированно возвращает громкость к 1.0."""
+    import time
+    from desktop.core.media.audio_session import AudioSession
+    from desktop.core.platform.windows_ducking import WindowsAudioDucker
+
+    ducker = object.__new__(WindowsAudioDucker)
+    # Даже если окно Сакуры в фокусе (fg_pid == pid), WASAPI-дакер обязан вернуть None!
+    assert ducker._classify_session(1234, "electron.exe", 1234, "electron.exe", set()) is None
+    assert ducker._classify_session(1235, "sakura.exe", 1235, "sakura.exe", set()) is None
+    # А внешнюю игру на переднем плане — корректно приглушает
+    cat = ducker._classify_session(5555, "palworld-win64-shipping.exe", 5555, "palworld-win64-shipping.exe", set())
+    assert cat is not None and cat[0] == "game"
+
+    events = []
+    sess = AudioSession(duck_pct=30, emit=events.append, watchdog_s=0.06)
+    sess._windows_ducker = None
+    try:
+        sess.set_voice_state("speaking")
+        assert sess.gains["music"] == 0.3
+        # Имитируем потерю state=idle — watchdog обязан вернуть 1.0!
+        time.sleep(0.15)
+        assert sess.gains["music"] == 1.0
+        assert events[-1]["type"] == "audio_duck"
+        assert events[-1]["gains"]["music"] == 1.0
+    finally:
+        sess.close()

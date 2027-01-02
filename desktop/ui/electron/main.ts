@@ -21,6 +21,9 @@ import {
 import { pacFor } from "./pac.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// Разрешаем Web Audio / HTMLAudioElement воспроизведение по голосовой команде сразу после старта,
+// даже если пользователь ещё ни разу не кликал мышкой по окну Sakura.
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 const devUrl = process.env.SAKURA_DEV_URL;
 const dataDir = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "Sakura");
 const tokenFile = process.env.SAKURA_UI_TOKEN ?? path.join(dataDir, "ui.token");
@@ -69,6 +72,7 @@ function createWindow(): BrowserWindow {
       webSecurity: true,
       spellcheck: false,
       webviewTag: true,
+      backgroundThrottling: false,
     },
   });
 

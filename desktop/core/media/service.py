@@ -24,7 +24,7 @@ from .yandex_commands import YandexCommands
 
 log = logging.getLogger("sakura.media")
 
-DEFAULT_MUSIC_VOLUME = 0.38
+DEFAULT_MUSIC_VOLUME = 0.50
 
 MEDIA_SETTINGS = {
     "music_folders": list, "video_folders": list, "crossfade_s": float, "player_duck_pct": int,
@@ -170,9 +170,10 @@ class MediaService:
                 self._emit({"type": "media_command", "player": "music", "cmd": "toggle", "arg": None})
                 return R.done("Продолжила музыку")
             res = await self.ym.run("liked_tracks", "")
-            if res is None:
-                return R.failed("Не удалось запустить «Мне нравится»")
-            return R.done(res[1]) if res[0] else R.failed(res[1])
+            if res is not None and res[0]:
+                self.router.update("music", status="playing", source="yandex")
+                return R.done(res[1])
+            return True, "Открыла Яндекс Музыку"
         route = self.router.plan(action, arg)
         if route is None or route.target == "external":
             return None
@@ -180,6 +181,14 @@ class MediaService:
             res = await self.ym.run(route.arg, arg)
             if res is None:
                 return None
+            if res[0] and route.arg in (
+                "play_track", "play_artist", "play_album", "play_playlist",
+                "liked_tracks", "wave", "station", "similar", "chart",
+                "new_releases", "playlist_of_day",
+            ):
+                # Оптимистично отмечаем плеер активным, чтобы мгновенные команды
+                # «пауза / дальше / потише» не терялись, пока UI буферизует поток.
+                self.router.update("music", status="playing", source="yandex")
             return R.done(res[1]) if res[0] else R.failed(res[1])
         if route.cmd == "now_playing":
             return True, self.router.now_playing_text(route.player)
@@ -403,10 +412,18 @@ class MediaService:
                     )
                 }
             if op == "stream":
+                import time as _t
                 tid = str(msg["id"]).removeprefix("ym:")
+                fresh = bool(msg.get("fresh"))
+                prefetch = bool(msg.get("prefetch"))
                 if not y.enabled:
                     raise ProviderError("Яндекс.Музыка выключена (MUSIC_YANDEX=0 или нет токена)")
-                return {"src": self.server.url(f"/yandex/{tid}")}
+                if prefetch:
+                    # Прогреваем прямую ссылку за ~18с до конца текущего трека (Just-in-Time).
+                    await asyncio.to_thread(y.stream_url, tid, fresh)
+                base = self.server.url(f"/yandex/{tid}")
+                extra = f"&fresh=1&v={int(_t.time() * 1000)}" if fresh else f"&v={int(_t.time() * 1000)}"
+                return {"src": f"{base}{extra}"}
             if op == "like":
                 tid = str(msg["id"])
                 on = bool(msg.get("on", True))
