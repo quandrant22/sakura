@@ -140,6 +140,7 @@ function InterfaceSection() {
   const theme = usePrefs((p) => p.theme);
   const mobility = usePrefs((p) => p.mobility);
   const preset = usePrefs((p) => p.preset);
+  const orbAlwaysVisible = usePrefs((p) => p.orbAlwaysVisible);
   const showCommands = usePrefs((p) => p.showCommandResults);
   const set = usePrefs((p) => p.set);
   return (
@@ -148,6 +149,11 @@ function InterfaceSection() {
         <select value={theme} onChange={(e) => set("theme", e.target.value as Theme)} aria-label="Тема" className={input}>
           {(Object.keys(THEMES) as Theme[]).map((t) => <option key={t} value={t}>{THEMES[t]}</option>)}
         </select>
+      </Row>
+      <Row label="Плавающий 3D-Орб поверх окна" hint="По умолчанию скрывается при открытом главном окне и появляется в трее">
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input type="checkbox" checked={orbAlwaysVisible} onChange={(e) => set("orbAlwaysVisible", e.target.checked)}
+                 className="accent-accent" /> Оставлять поверх всегда</label>
       </Row>
       <Row label="Подвижность ядра" hint="Насколько сильно «булькает» ядро">
         <select value={mobility} onChange={(e) => set("mobility", e.target.value as Mobility)} aria-label="Подвижность ядра" className={input}>

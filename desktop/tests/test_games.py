@@ -50,10 +50,11 @@ def test_levels_and_gate():
     assert not g.should_speak("silent", "victory", 0)
     assert not g.should_speak("reactions", "death", 0)          # смерть на «Реакциях» — только всплывашка
     assert g.should_speak("reactions", "multikill", 100)
-    assert not g.should_speak("reactions", "multikill", 120)    # пауза 45 с
-    assert g.should_speak("reactions", "victory", 106)          # важное — через 5 с
+    assert not g.should_speak("reactions", "multikill", 120)    # глобальный анти-спам 120 с
+    assert not g.should_speak("reactions", "victory", 160)      # < 120 с — заблокировано
+    assert g.should_speak("reactions", "victory", 230)          # >= 120 с — проходит
     c = gp.SpeechGate()
-    assert c.should_speak("commentator", "death", 0) and c.should_speak("commentator", "kill", 20)
+    assert c.should_speak("commentator", "death", 0) and c.should_speak("commentator", "kill", 125)
 
 
 def test_tilt_fires_once_per_cooldown():
@@ -198,16 +199,18 @@ def test_session_lifecycle_and_grace():
 
 def test_events_go_to_stage_and_voice_by_level():
     d, emitted, sent, clock, _ = _director("reactions")
+    d.settings["game_proactive_enabled"] = True
     d.tick()
     d.on_event("death")
     assert emitted[-1]["event"] == "death"
     assert not [m for m in sent if m["type"] == "game_event"]   # смерть на «Реакциях» не озвучивается
     d.on_event("multikill", "3 за раунд")
     assert [m["event"] for m in sent if m["type"] == "game_event"] == ["multikill"]
-    clock.t += 10
+    clock.t += 125
+    d.tick()
     for _ in range(3):
         d.on_event("death")
-    assert any(m.get("event") == "tilt" for m in sent)            # 4 смерти → поддержка
+    assert any(m.get("event") == "tilt" for m in sent)            # 4 смерти → поддержка (после кулдауна 120 с)
     assert d.session.stats["deaths"] == 4
 
 
@@ -250,9 +253,10 @@ def test_known_games_classification():
 
 def test_auto_activate_off_by_default_with_bus():
     bus = FakeBus()
+    # По умолчанию авто-активация включена; при явном game_auto_activate=False ждёт ручного включения
     d, emitted, sent, clock, _ = _director(bus=bus)
+    d.settings["game_auto_activate"] = False
     d.start()
-    # Авто-активация выключена по умолчанию при наличии шины: сессия НЕ должна стартовать сама
     d.tick()
     assert d.session is None
     assert sent == []
@@ -269,6 +273,13 @@ def test_auto_activate_off_by_default_with_bus():
     assert d.session is None
     assert any(e.get("type") == "game_session" and e.get("state") == "end" for e in emitted)
     assert sent[-1]["type"] == "game_session_end"
+
+    # А по умолчанию (без явного False) сессия стартует автоматически
+    d_auto, _, sent_auto, _, _ = _director(bus=FakeBus())
+    d_auto.start()
+    d_auto.tick()
+    assert d_auto.session is not None
+    assert sent_auto[0]["type"] == "game_session_start"
 
 
 def test_manual_mode_waiting_for_game():

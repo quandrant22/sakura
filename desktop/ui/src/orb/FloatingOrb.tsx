@@ -26,6 +26,7 @@ function FloatingOrbInner() {
   const link = useApp((s) => s.link);
   const serverOnline = useApp((s) => s.server.online);
   const coreState = useApp((s) => s.coreState);
+  const gameMode = useApp((s) => s.gameMode);
   const getLevel = useApp((s) => s.getLevel);
   const listenNow = useApp((s) => s.listenNow);
   const stopSpeaking = useApp((s) => s.stopSpeaking);
@@ -111,16 +112,42 @@ function FloatingOrbInner() {
 
   // Синхронизируем размер прозрачного окна Electron под выезжающую HUD-капсулу или меню.
   useEffect(() => {
+    if (gameMode) return;
     const orbPx = ORB_PX[size];
     const expanded = menuOpen || hudVisible;
     const extraW = menuOpen ? Math.max(MENU_EXTRA_W, hudVisible ? HUD_EXTRA_W : 0) : hudVisible ? HUD_EXTRA_W : 0;
     const extraH = menuOpen ? Math.max(0, 210 - orbPx) : 0;
     void bridge().orb.setExpanded(expanded, extraW, extraH).then(setSide);
-  }, [menuOpen, hudVisible, size]);
+  }, [gameMode, menuOpen, hudVisible, size]);
 
   useEffect(() => () => {
     if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
   }, []);
+
+  // В игровом режиме рендерим ультралёгкий SVG/CSS индикатор (~0% GPU, click-through, без WebGL/Canvas)
+  if (gameMode) {
+    const active = visual === "listening" || visual === "speaking" || visual === "thinking";
+    return (
+      <div
+        aria-label={`Сакура в игре: ${st.label}`}
+        className="pointer-events-none flex h-screen w-screen items-center justify-center select-none"
+      >
+        <div
+          className={"relative flex h-10 w-10 items-center justify-center rounded-full border transition-opacity duration-200 " + (active ? "opacity-95" : "opacity-55")}
+          style={{
+            background: "rgba(10, 7, 17, 0.72)",
+            borderColor: `${st.color}88`,
+            boxShadow: active ? `0 0 14px ${st.glow}` : "none",
+          }}
+        >
+          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" fill="none" stroke={st.color} strokeWidth="1.5" strokeOpacity={active ? "0.85" : "0.4"} />
+            <circle cx="12" cy="12" r={active ? "5" : "3.5"} fill={st.color} className={active ? "animate-pulse" : ""} />
+          </svg>
+        </div>
+      </div>
+    );
+  }
 
   const orbPx = ORB_PX[size];
 

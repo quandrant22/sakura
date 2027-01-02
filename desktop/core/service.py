@@ -38,7 +38,13 @@ DEFAULT_SETTINGS = {
     # Оверлей поверх игр и экрана (окно «сцена» в Electron).
     "stage_enabled": True,
     "stage_subtitles_always": False,
-    # Игры: «это игра» / «это не игра» (exe), автоклипы, приглушать игру, пока Сакура говорит.
+    # Игры: «это игра» / «это не игра» (exe), авто-включение, тихий режим по умолчанию (без спама токенов и ложных ХП).
+    "game_auto_activate": True,
+    "game_proactive_enabled": False,
+    "game_proactive_cooldown_s": 120,
+    "game_hp_alerts": False,
+    "game_orb_enabled": True,
+    "game_orb_position": "top-center",
     "game_processes": [],
     "game_not_processes": [],
     "game_autoclip": True,
@@ -48,17 +54,25 @@ DEFAULT_SETTINGS = {
     "watch_gesture_enabled": True,
     "watch_gesture_target": "auto",
     "mic_routing_mode": "auto",
+    "audio_dsp_ns": True,
+    "audio_dsp_aec": False,
+    "stt_mode": "vad_full",
+    "stt_runtime": "auto",
 }
 # Ключи настроек, которые интерфейс может менять (остальное — через .env).
 SETTINGS_KEYS = frozenset(DEFAULT_SETTINGS) | {"autostart", "game_processes", "wake_sensitivity",
-                                               "stt_model", "hotkey_talk", "input_device",
-                                               "output_device", "music_accessibility", "stt_replacements",
-                                               "vision_glance_allowed", "vision_private",
+                                               "stt_model", "stt_mode", "stt_runtime", "hotkey_talk",
+                                               "input_device", "output_device", "music_accessibility",
+                                               "stt_replacements", "vision_glance_allowed", "vision_private",
                                                "voice_volume", "cable_volume", "target_display",
-                                               "game_presence_default", "game_presence", "stage_enabled",
-                                               "stage_subtitles_always", "game_not_processes", "game_autoclip",
-                                               "game_duck", "wake_word_enabled", "watch_gesture_enabled",
-                                               "watch_gesture_target", "mic_routing_mode", "headphones_mode"}
+                                               "game_presence_default", "game_presence", "game_auto_activate",
+                                               "game_proactive_enabled", "game_proactive_cooldown_s", "game_hp_alerts",
+                                               "game_orb_enabled", "game_orb_position",
+                                               "stage_enabled", "stage_subtitles_always", "game_not_processes",
+                                               "game_autoclip", "game_duck", "wake_word_enabled",
+                                               "watch_gesture_enabled", "watch_gesture_target",
+                                               "mic_routing_mode", "headphones_mode",
+                                               "audio_dsp_ns", "audio_dsp_aec"}
 # Встроенный сценарий «Фокус» на сервере.
 FOCUS_SCENARIO_ID = "focus"
 
@@ -84,6 +98,8 @@ class CoreService:
             from desktop.core.settings import Settings
             settings = Settings(os.path.join(config.DATA_DIR, "ui_settings.json"))
         self.settings = settings
+        from desktop.core.config_store import ConfigStore
+        self.config_store = ConfigStore(self.settings, self.bus)
         self._stt_revision = 0
         self._stt_lock = threading.Lock()
         if hands is None:
@@ -310,6 +326,7 @@ class CoreService:
         c("actions_recent", self.cmd_actions_recent)
         c("confirm_answer", self.cmd_confirm_answer)
         c("diagnostics", self.cmd_diagnostics)
+        c("app_version", self.cmd_app_version)
         c("update_status", self.cmd_update_status)
         c("update_pull", self.cmd_update_pull)
         c("problem_report", self.cmd_problem_report)
@@ -452,15 +469,26 @@ class CoreService:
         except envfile.SecretError as e:
             raise ApiError("bad_request", str(e)) from None
         key = str(msg.get("key") or "")
+        val_str = str(msg.get("value") or "")
+        self.config_store.notify_env_change(key, val_str)
         if key == "YANDEX_MUSIC_TOKEN":
             # Токен Яндекс.Музыки применяется сразу: клиенты API пересоздадутся с новым значением.
             from desktop.core import music
-            music.apply_ym_token(str(msg.get("value") or ""))
+            music.apply_ym_token(val_str)
             remote = getattr(self.media, "_ym_remote", None) if getattr(self, "media", None) else None
             if remote is not None:
                 remote._likes = None
             return {"keys": envfile.status(path), "restart_suggested": False}
-        return {"keys": envfile.status(path), "restart_suggested": True}
+        if key in ("WS_TOKEN", "DEVICE_ID", "VPS_WS_URL", "SERVER_TRANSPORT"):
+            if key == "DEVICE_ID" and getattr(self, "chat", None) is not None:
+                self.chat.device = config.DEVICE_ID
+            agent = getattr(self, "_agent", None)
+            if agent is not None and callable(getattr(agent, "reconnect_now", None)):
+                agent.reconnect_now(reason=f"hot_reload:{key}")
+            snap = self.settings_snapshot()
+            self._emit({"type": "settings", "settings": snap})
+            return {"keys": envfile.status(path), "restart_suggested": False, "hot_reloaded": True}
+        return {"keys": envfile.status(path), "restart_suggested": False}
 
     # ── Настройки → «Расширение браузера» ──
     async def cmd_extension_set(self, msg: dict):
@@ -657,6 +685,7 @@ class CoreService:
         return {"inputs": inputs, "outputs": outputs}
 
     async def cmd_settings_set(self, msg: dict):
+        from desktop.core.config_store import ConfigValidationError
         key = msg.get("key")
         if key not in SETTINGS_KEYS:
             raise ApiError("bad_request", f"нельзя менять настройку: {key}")
@@ -666,18 +695,21 @@ class CoreService:
             "vosk", "v2_ctc", "v3_ctc", "v3_e2e_ctc", "multilingual_ctc", "v4_ctc", "v4_rnnt",
         ):
             raise ApiError("bad_request", "неизвестная модель распознавания")
-        self.settings.set(key, msg.get("value"))
-        if key == "computer_control_allowed" and not msg["value"]:
+        try:
+            _old, validated = self.config_store.set(key, msg.get("value"))
+        except ConfigValidationError as e:
+            raise ApiError("bad_request", str(e)) from None
+        if key == "computer_control_allowed" and not validated:
             task = getattr(self._agent, "_window_task", None)
             if task is not None:
                 task.cancelled = True
-        self._apply_voice_settings()
+        self._apply_voice_settings(changed_key=key)
         if key == "target_display":
             from desktop.core import screens
-            screens.set_target(msg.get("value"))
+            screens.set_target(validated)
         if key == "music_accessibility":
             from desktop.core import app_launch
-            app_launch.PREFS["yandex_music"] = bool(msg.get("value"))
+            app_launch.PREFS["yandex_music"] = bool(validated)
         snap = self.settings_snapshot()
         self._emit({"type": "settings", "settings": snap})
         return {"settings": snap}
@@ -690,9 +722,9 @@ class CoreService:
             self.settings, on_look=lambda purpose, active: self.bus.emit(
                 "vision_look", purpose=purpose, active=active))
 
-    def _apply_voice_settings(self):
+    def _apply_voice_settings(self, changed_key: str | None = None):
         """Голос: чувствительность «Сакура» — в слух, таблица замен — в агента,
-        модель STT и устройство ввода — применяются без перезапуска ядра."""
+        модель STT, устройство ввода и устройство вывода — применяются без перезапуска ядра."""
         items = self.settings.items()
         if "voice_volume" in items:
             try:
@@ -706,6 +738,21 @@ class CoreService:
                 pass
         agent = getattr(self, "_agent", None)
         hearing = getattr(agent, "hearing", None)
+        player = getattr(agent, "player", None)
+        if "output_device" in items:
+            out_pref = items.get("output_device")
+            out_norm = "default" if (out_pref is None or str(out_pref).strip() == "") else str(out_pref).strip()
+            prev_out = str(getattr(config, "AUDIO_OUTPUT_DEVICE", "default") or "default").strip()
+            config.AUDIO_OUTPUT_DEVICE = out_norm
+            if player is not None and (changed_key == "output_device" or prev_out != out_norm):
+                def _swap_out(p=player, dev=out_norm):
+                    try:
+                        self._emit({"type": "audio_reopening", "device": dev})
+                        p.switch_device(dev)
+                        self._emit({"type": "audio_ready", "device": dev})
+                    except Exception as e:
+                        log.warning("[voice] ошибка hot-swap вывода %r: %s", dev, e)
+                threading.Thread(target=_swap_out, daemon=True).start()
         if "input_device" in items:
             dev_pref = items.get("input_device")
             if dev_pref is None or str(dev_pref).strip() == "":
@@ -717,8 +764,8 @@ class CoreService:
                 if prev_dev != dev_pref and hasattr(hearing, "request_reopen"):
                     log.info("[voice] смена микрофона: %r → %r", prev_dev, dev_pref)
                     hearing.request_reopen()
-        if "stt_model" in items:
-            m = str(items["stt_model"] or "").strip().lower()
+        if "stt_model" in items or "stt_mode" in items or "stt_runtime" in items:
+            m = str(items.get("stt_model") or "").strip().lower()
             if m:
                 if m == "vosk":
                     want_engine, want_model = "vosk", config.GIGAAM_MODEL
@@ -732,15 +779,21 @@ class CoreService:
                 if want_engine == "gigaam":
                     config.GIGAAM_MODEL = want_model
                 rec = getattr(hearing, "recognizer", None) if hearing is not None else None
+                if rec is not None and "stt_mode" in items and hasattr(rec, "set_mode"):
+                    rec.set_mode(str(items.get("stt_mode") or "vad_full"))
+                if rec is not None and "stt_runtime" in items and hasattr(rec, "set_runtime"):
+                    rec.set_runtime(str(items.get("stt_runtime") or "auto"))
                 if changed and rec is not None and callable(getattr(rec, "reload", None)):
                     self._stt_revision += 1
                     revision = self._stt_revision
 
                     def _do_reload(r=rec, eng=want_engine, mdl=want_model):
                         try:
+                            self._emit({"type": "stt_reloading", "engine": eng, "model": mdl})
                             with self._stt_lock:
                                 if revision == self._stt_revision:
                                     r.reload(engine=eng, model_name=mdl if eng == "gigaam" else None)
+                            self._emit({"type": "stt_ready", "engine": eng, "model": mdl})
                         except Exception as e:
                             log.warning("[STT] ошибка переключения модели на %s/%s: %s", eng, mdl, e)
                     threading.Thread(target=_do_reload, daemon=True).start()
@@ -753,8 +806,20 @@ class CoreService:
         if hearing is not None:
             hearing.wake_sensitivity = str(items.get("wake_sensitivity") or "auto")
             hearing.wake_word_enabled = bool(items.get("wake_word_enabled", True))
+            if "mic_routing_mode" in items:
+                hearing.mic_routing_mode = str(items.get("mic_routing_mode") or "auto")
+            hearing.audio_dsp_ns = bool(items.get("audio_dsp_ns", True))
+            hearing.audio_dsp_aec = bool(items.get("audio_dsp_aec", False))
+            dsp = getattr(hearing, "_dsp", None)
+            if dsp is not None:
+                dsp.enable_hpf = hearing.audio_dsp_ns
+                dsp.enable_ns = hearing.audio_dsp_ns
+                dsp.enable_agc = hearing.audio_dsp_ns
+                dsp.enable_aec = hearing.audio_dsp_aec
         if agent is not None:
             agent.watch_gesture_enabled = bool(items.get("watch_gesture_enabled", True))
+            if "watch_gesture_target" in items:
+                agent.watch_gesture_target = str(items.get("watch_gesture_target") or "auto")
             pairs = items.get("stt_replacements") or []
             agent.stt_replacements = [p for p in pairs if isinstance(p, (list, tuple)) and len(p) == 2][:200]
 
@@ -777,12 +842,14 @@ class CoreService:
         from desktop.core.game_presence import LEVEL_NAMES, LEVELS
         d = getattr(self, "_games", None)
         gsi = await asyncio.to_thread(lambda: [gi.gsi_status(g) for g in gi.GSI_GAMES])
+        snap = d.snapshot() if d else {"active": False, "recent_windows": []}
         return {
-            "session": d.snapshot() if d else {"active": False},
+            "session": snap,
+            "recent_windows": snap.get("recent_windows", []),
             "levels": [{"id": lv, "name": LEVEL_NAMES[lv]} for lv in LEVELS],
             "presence": self.settings.get("game_presence", {}) or {},
             "presence_default": self.settings.get("game_presence_default", "reactions"),
-            "auto_activate": bool(self.settings.get("game_auto_activate", False)),
+            "auto_activate": bool(self.settings.get("game_auto_activate", True)),
             "games": self.settings.get("game_processes", []) or [],
             "not_games": self.settings.get("game_not_processes", []) or [],
             "gsi": gsi,
@@ -1072,6 +1139,11 @@ class CoreService:
             news = [ln[:140] for ln in out.splitlines() if ln.strip()]
         return {"branch": branch, "behind": behind, "ahead": ahead, "dirty": bool(dirty), "news": news}
 
+    async def cmd_app_version(self, msg: dict):
+        """Динамическая версия приложения из Git или метаданных релиза."""
+        from desktop.core.version_provider import get_version_info
+        return await asyncio.to_thread(get_version_info)
+
     async def cmd_update_pull(self, msg: dict):
         """Обновить по кнопке: только перемотка вперёд (git pull --ff-only), без локальных изменений."""
         st = await self.cmd_update_status({})
@@ -1084,6 +1156,11 @@ class CoreService:
         log.info("[update] %s", out.get("detail"))
         if not out.get("updated") and not out.get("rolled_back"):
             raise ApiError("failed", out["detail"])
+        if out.get("updated"):
+            from desktop.core.version_provider import get_version_info
+            vinfo = await asyncio.to_thread(get_version_info)
+            out["version"] = vinfo.get("version")
+            self._emit({"type": "version_updated", **vinfo})
         return out
 
     async def cmd_problem_report(self, msg: dict):

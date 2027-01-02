@@ -502,13 +502,29 @@ class SpeechRecognizer:
             log.warning("[STT] Не удалось переключить на GigaAM — остался на %s", self.backend)
             return self.backend
 
+    def set_mode(self, mode: str) -> None:
+        m = str(mode or "vad_full").strip().lower()
+        self.stt_mode = m if m in ("vad_full", "streaming") else "vad_full"
+        config.STT_MODE = self.stt_mode
+
+    def set_runtime(self, runtime: str) -> None:
+        rt = str(runtime or "auto").strip().lower()
+        self.stt_runtime = rt if rt in ("auto", "onnx_int8", "torch_cpu") else "auto"
+        config.STT_RUNTIME = self.stt_runtime
+
     def diagnostics(self) -> dict:
         wanted = config.GIGAAM_MODEL if _gigaam_wanted() else "vosk"
         active = self._gigaam_name or self.backend
+        metrics = getattr(self, "metrics", None)
+        extra = metrics.as_dict() if metrics is not None else {}
         return {
             "requested": wanted, "active": active,
             "reason": (self._fallback_reason or "основная модель недоступна") if active != wanted else "",
             "recovering": self._recovering, "last_ms": self._last_stt_ms, "failures": self._failures,
+            "mode": getattr(self, "stt_mode", getattr(config, "STT_MODE", "vad_full")),
+            "runtime": getattr(self, "stt_runtime", getattr(config, "STT_RUNTIME", "auto")),
+            "gpu_used": False,
+            **extra,
         }
 
     def _retry_primary(self):
@@ -886,8 +902,8 @@ def _resolve_input_device(preferred) -> tuple[int | None, str]:
         dname = str(d.get("name", ""))
         dlow = dname.lower()
         api_name = str(apis[d["hostapi"]]["name"]).lower() if 0 <= d.get("hostapi", -1) < len(apis) else ""
-        # Предпочитаем MME/DirectSound/WASAPI для стабильного захвата 16 кГц (WDM-KS часто капризен)
-        score = 3 if "mme" in api_name else (2 if "directsound" in api_name else (1 if "wasapi" in api_name else 0))
+        # Предпочитаем WASAPI для минимальной задержки и чистого захвата (далее DirectSound / MME)
+        score = 3 if "wasapi" in api_name else (2 if "directsound" in api_name else (1 if "mme" in api_name else 0))
         if dlow == pref_low:
             exact.append((score, i, dname))
         elif pref_low in dlow:
@@ -1326,9 +1342,15 @@ class Hearing(threading.Thread):
             pass
 
     def _capture(self, stream, timeline: dict | None = None, initial_pcm: bytes | bytearray | None = None):
+        from desktop.core.audio_dsp import AudioPreprocessor, RingPreRollBuffer, is_silence_audio
+        from desktop.core.intent_router import is_false_trigger_text
+        from desktop.core.stt_onnx import SttMetrics, set_current_thread_below_normal
+
+        set_current_thread_below_normal()
         self.agent.set_state("listening")
         self.vad.reset()
         pcm       = bytearray(initial_pcm) if initial_pcm else bytearray()
+        preroll   = RingPreRollBuffer(duration_ms=384, frame_ms=32)
         speaking  = bool(initial_pcm)
         silence   = 0.0
         now_ts    = time.monotonic()
@@ -1336,6 +1358,7 @@ class Hearing(threading.Thread):
         speech_t1 = now_ts if speaking else 0.0
         start     = now_ts
         frame_dur = SileroVAD.FRAME / config.MIC_RATE
+        vad_total_ms = 0.0
 
         while True:
             if self._stop_event.is_set() or self._reopen_event.is_set():
@@ -1352,14 +1375,18 @@ class Hearing(threading.Thread):
             data    = bytes(stream.read(config.MIC_BLOCK)[0])
             elapsed = time.monotonic() - start
 
+            t_vad = time.perf_counter()
             speech_probability = self.vad.speech_prob(data)
+            vad_total_ms += (time.perf_counter() - t_vad) * 1000.0
             frame_checked_at = time.monotonic()
             if speech_probability >= config.VAD_THRESHOLD:
-                if not speaking and timeline is not None:
-                    timeline["vad_start"] = frame_checked_at
-                    log.info("[timeline] id=%s phase=vad_start", timeline["id"])
                 if not speaking:
+                    if timeline is not None:
+                        timeline["vad_start"] = frame_checked_at
+                        log.info("[timeline] id=%s phase=vad_start", timeline["id"])
                     speech_t0 = frame_checked_at
+                    # Вставляем кольцевой pre-roll (384 мс), чтобы начало фразы никогда не обрезалось.
+                    pcm.extend(preroll.drain())
                 speech_t1 = frame_checked_at
                 speaking, silence = True, 0.0
                 if timeline is not None:
@@ -1370,9 +1397,11 @@ class Hearing(threading.Thread):
                 silence += frame_dur
                 if silence >= _end_silence_for(speech_t1 - speech_t0):
                     break
-            elif elapsed >= config.VAD_START_TIMEOUT:
-                self.agent.set_state("idle")
-                return
+            else:
+                preroll.push(data)
+                if elapsed >= config.VAD_START_TIMEOUT:
+                    self.agent.set_state("idle")
+                    return
 
             if elapsed >= config.MAX_UTTER_SEC:
                 break
@@ -1389,23 +1418,61 @@ class Hearing(threading.Thread):
             log.info("[timeline] id=%s phase=recording_end", timeline["id"])
 
         self.agent.set_state("thinking")
-        audio = np.frombuffer(bytes(pcm), dtype=np.int16).astype(np.float32) / 32768.0
+        raw_audio = np.frombuffer(bytes(pcm), dtype=np.int16).astype(np.float32) / 32768.0
+        ns_on = bool(getattr(self, "audio_dsp_ns", True))
+        aec_on = bool(getattr(self, "audio_dsp_aec", False))
+        dsp = getattr(self, "_dsp", None)
+        if dsp is None:
+            dsp = AudioPreprocessor(enable_hpf=ns_on, enable_ns=ns_on, enable_agc=ns_on, enable_aec=aec_on)
+            self._dsp = dsp
+        else:
+            dsp.enable_hpf = ns_on
+            dsp.enable_ns = ns_on
+            dsp.enable_agc = ns_on
+            dsp.enable_aec = aec_on
+        if ns_on or aec_on:
+            audio = dsp.process_utterance(raw_audio)
+            audio_prep_ms = dsp.last_prep_ms
+        else:
+            audio = raw_audio
+            audio_prep_ms = 0.0
 
+        # В тишине или при коротком щелчке декодер GigaAM-v4 простаивает (0% нагрузки)
+        if is_silence_audio(audio):
+            self.agent.set_state("idle")
+            return False
+
+        t_stt = time.perf_counter()
         try:
             text = self.recognizer.transcribe(audio)
         except Exception as e:
             log.error(f"Распознавание не удалось: {e}")
             self.agent.set_state("idle")
             return
+        stt_infer_ms = (time.perf_counter() - t_stt) * 1000.0
+
+        metrics = getattr(self.recognizer, "metrics", None)
+        if metrics is None:
+            metrics = SttMetrics()
+            self.recognizer.metrics = metrics
+        metrics.record(
+            audio_prep_ms=audio_prep_ms,
+            vad_ms=vad_total_ms,
+            stt_infer_ms=stt_infer_ms,
+            audio_sec=float(audio.size) / float(config.MIC_RATE),
+            backend=getattr(self.recognizer, "backend", "gigaam"),
+            model=getattr(self.recognizer, "_gigaam_name", "") or getattr(config, "GIGAAM_MODEL", ""),
+            mode=getattr(self.recognizer, "stt_mode", getattr(config, "STT_MODE", "vad_full")),
+        )
 
         stt_ready_at = time.monotonic()
         if timeline is not None:
             timeline["stt_ready"] = stt_ready_at
             log.info("[timeline] id=%s phase=stt_ready", timeline["id"])
 
-        if not text:
+        if not text or is_false_trigger_text(text):
             self.agent.set_state("idle")
-            return
+            return False
 
         # (лог "[STT] 'текст' (N.NNс, модель, аудио N.Nс)" уже пишет transcribe())
 

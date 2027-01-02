@@ -18,6 +18,8 @@ interface Session { active: boolean; game?: string; key?: string; level?: Level;
                     stats?: Record<string, number> }
 interface GamesState {
   session: Session;
+  auto_activate?: boolean;
+  recent_windows?: { exe: string; title: string; is_game: boolean }[];
   presence: Record<string, Level>;
   presence_default: Level;
   games: string[];
@@ -156,6 +158,63 @@ export function GamesSection() {
         </div>
       )}
 
+      <Row label="Авто-включение" hint="Автоматически включать Игровой режим при запуске любой игры (Steam, Epic, GOG, standalone .exe)">
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={st?.auto_activate !== false}
+            onChange={(e) => void run("settings_set", { key: "game_auto_activate", value: e.target.checked }, "Применено на лету")}
+          />
+          Включать автоматически
+        </label>
+      </Row>
+
+      <Row label="Проактивные комментарии" hint="По умолчанию Сакура молчит и отвечает только когда ты сам к ней обращаешься (0 лишних токенов)">
+        <div className="flex flex-col gap-2 text-sm text-ink">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={Boolean(settings?.game_proactive_enabled ?? false)}
+              onChange={(e) => void run("settings_set", { key: "game_proactive_enabled", value: e.target.checked },
+                e.target.checked ? "Проактивные комментарии включены (кулдаун ≥ 120 с)" : "Тихий режим: только по твоему запросу")}
+            />
+            {Boolean(settings?.game_proactive_enabled ?? false) ? "Включены (анти-спам ≥ 120 с)" : "Выключены (только по запросу)"}
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={Boolean(settings?.game_hp_alerts ?? false)}
+              onChange={(e) => void run("settings_set", { key: "game_hp_alerts", value: e.target.checked },
+                e.target.checked ? "Алерты по ХП включены" : "Алерты по ХП отключены")}
+            />
+            Предупреждать о низком ХП (экспериментально, может ошибаться в разных играх)
+          </label>
+        </div>
+      </Row>
+
+      <Row label="Лёгкий Орб в игре" hint="Ультралёгкий SVG-индикатор поверх игры (click-through, ~0% GPU, не забирает фокус)">
+        <div className="flex flex-wrap items-center gap-3 text-sm text-ink">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={settings?.game_orb_enabled !== false}
+              onChange={(e) => void run("settings_set", { key: "game_orb_enabled", value: e.target.checked }, "Применено на лету")}
+            />
+            Показывать в игре
+          </label>
+          <select
+            aria-label="Позиция игрового Орба"
+            value={String(settings?.game_orb_position ?? "top-center")}
+            onChange={(e) => void run("settings_set", { key: "game_orb_position", value: e.target.value }, "Позиция обновлена")}
+          >
+            <option value="top-center">По центру сверху (не мешает прицелу)</option>
+            <option value="top-left">Слева сверху</option>
+            <option value="top-right">Справа сверху</option>
+            <option value="bottom-right">Справа снизу</option>
+          </select>
+        </div>
+      </Row>
+
       <Row label="По умолчанию" hint="Для игр, где уровень не выбран">
         <LevelSwitch label="Присутствие по умолчанию" value={st?.presence_default ?? "reactions"} onChange={(l) => void setDefault(l)} />
       </Row>
@@ -186,6 +245,22 @@ export function GamesSection() {
           <ExeList label="Игры" items={st?.games ?? []} onRemove={(x) => void unlist("game_processes", x)} />
           <div className="text-xs text-ink-dim">Не игры:</div>
           <ExeList label="Не игры" items={st?.not_games ?? []} onRemove={(x) => void unlist("game_not_processes", x)} />
+          {st?.recent_windows && st.recent_windows.length > 0 && (
+            <div className="mt-1 flex flex-col gap-1.5">
+              <div className="text-xs text-ink-dim">Недавние окна (в 1 клик):</div>
+              <div className="flex flex-wrap gap-1.5">
+                {st.recent_windows.map((w) => (
+                  <span key={w.exe} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-panel2 px-2.5 py-1 text-xs text-ink" title={w.title}>
+                    <span className="max-w-[140px] truncate font-mono">{w.exe}</span>
+                    <button type="button" className="text-online hover:underline" title="Добавить в игры"
+                            onClick={() => void run("game_mark", { exe: w.exe, is_game: true }, `Добавлено в игры: ${w.exe}`)}>+ Игра</button>
+                    <button type="button" className="text-ink-dim hover:text-coral-alert" title="Исключить из игр"
+                            onClick={() => void run("game_mark", { exe: w.exe, is_game: false }, `Исключено: ${w.exe}`)}>✕</button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </Row>
 

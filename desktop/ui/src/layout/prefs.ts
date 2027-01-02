@@ -26,6 +26,8 @@ interface Persisted {
   locked: boolean;
   mobility: Mobility;
   preset: MergePreset;
+  /** Оставлять плавающий 3D-Орб видимым даже когда открыто главное окно Sakura. */
+  orbAlwaysVisible: boolean;
   /** Показывать в чате строки результатов команд («Громкость 70%»). */
   showCommandResults: boolean;
   /** Источник панели музыки: приложение Яндекс.Музыки (пульт) или медиатека Сакуры. */
@@ -69,6 +71,7 @@ const DEFAULTS = (): Persisted => ({
   locked: false,
   mobility: "normal",
   preset: "soft",
+  orbAlwaysVisible: false,
   showCommandResults: true,
   musicSource: "yandex",
   musicBarStyle: "yandex",
@@ -96,6 +99,7 @@ export function parsePersisted(raw: Record<string, unknown> | null): Persisted {
     locked: raw.locked === true,
     mobility: pick(raw.mobility, MOBILITY, d.mobility),
     preset: pick(raw.preset, MERGE_PRESETS, d.preset),
+    orbAlwaysVisible: raw.orbAlwaysVisible === true,
     showCommandResults: raw.showCommandResults !== false,
     musicSource: pick(raw.musicSource, MUSIC_SOURCES, d.musicSource),
     musicBarStyle: pick(raw.musicBarStyle, BAR_STYLES, d.musicBarStyle),
@@ -118,7 +122,7 @@ function parseViews(raw: unknown): Persisted["captureViews"] {
 
 const persisted = (s: PrefsState): Persisted => ({
   theme: s.theme, board: s.board, boardMode: s.boardMode, autoGamePage: s.autoGamePage, chatWidth: s.chatWidth, chatCollapsed: s.chatCollapsed,
-  locked: s.locked, mobility: s.mobility, preset: s.preset, showCommandResults: s.showCommandResults,
+  locked: s.locked, mobility: s.mobility, preset: s.preset, orbAlwaysVisible: s.orbAlwaysVisible, showCommandResults: s.showCommandResults,
   musicSource: s.musicSource, musicBarStyle: s.musicBarStyle, videoFit: s.videoFit,
   captureFps: s.captureFps, captureViews: s.captureViews,
 });
@@ -149,14 +153,31 @@ export function createPrefsStore(api: () => SakuraBridge["layout"], saveDelayMs 
 
   // Сохранение с задержкой: перетаскивание и разделитель чата не пишут файл на каждый кадр.
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let dirty = false;
+  const flush = () => {
+    if (!dirty) return;
+    const s = store.getState();
+    if (!s.deviceId || !s.loaded) return;
+    clearTimeout(timer);
+    timer = undefined;
+    dirty = false;
+    void api().set(s.deviceId, { ...persisted(s) }).catch(() => {});
+  };
   store.subscribe((s, prev) => {
+    if (s.orbAlwaysVisible !== prev.orbAlwaysVisible || (!prev.loaded && s.loaded)) {
+      void bridge().orb.setAlwaysVisible(s.orbAlwaysVisible).catch(() => {});
+    }
     // Сама загрузка (prev.loaded = false) и несохраняемые поля (editing) запись не вызывают.
     if (!s.deviceId || !prev.loaded) return;
     if (JSON.stringify(persisted(s)) === JSON.stringify(persisted(prev))) return;
+    dirty = true;
     clearTimeout(timer);
-    const id = s.deviceId;
-    timer = setTimeout(() => void api().set(id, { ...persisted(store.getState()) }).catch(() => {}), saveDelayMs);
+    timer = setTimeout(flush, saveDelayMs);
   });
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", flush);
+    window.addEventListener("pagehide", flush);
+  }
   return store;
 }
 

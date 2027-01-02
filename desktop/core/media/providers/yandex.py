@@ -171,12 +171,51 @@ class YandexProvider:
             return [_track_dict(t) for t in items[:limit]]
         return self._call("поиск", f)
 
-    def liked(self, limit: int = 200) -> list[dict]:
+    def fetch_tracks_by_ids(self, track_ids: list[str], batch_size: int = 120, on_progress=None) -> list[dict]:
+        """Чанковая загрузка метаданных треков по списку ID (без лимита 200)."""
+        clean = [str(tid).removeprefix("ym:") for tid in track_ids if str(tid).strip()]
+        if not clean:
+            return []
+        step = max(1, int(batch_size))
+
+        def f(c):
+            out: list[dict] = []
+            total = len(clean)
+            for i in range(0, total, step):
+                chunk = clean[i:i + step]
+                batch = [_track_dict(t) for t in (c.tracks(chunk) or []) if t is not None]
+                out.extend(batch)
+                if on_progress:
+                    try:
+                        on_progress(min(i + len(chunk), total), total, batch)
+                    except Exception:
+                        pass
+            return out
+        return self._call("загрузка треков", f)
+
+    def liked(self, limit: int | None = None, batch_size: int = 120, on_progress=None) -> list[dict]:
+        """Загрузить всю библиотеку «Мне нравится» чанками (без жёсткого лимита 200)."""
         def f(c):
             likes = c.users_likes_tracks()
-            short = list(likes)[:limit] if likes else []
-            tracks = c.tracks([s.track_id for s in short]) if short else []
-            return [_track_dict(t) for t in tracks]
+            short = list(likes) if likes else []
+            if limit is not None:
+                short = short[:max(0, int(limit))]
+            if not short:
+                return []
+            ids = [s.track_id for s in short if getattr(s, "track_id", None)]
+            step = max(1, int(batch_size))
+            out: list[dict] = []
+            total = len(ids)
+            for i in range(0, total, step):
+                chunk = ids[i:i + step]
+                batch = [_track_dict(t) for t in (c.tracks(chunk) or []) if t is not None]
+                out.extend(batch)
+                if on_progress:
+                    try:
+                        on_progress(min(i + len(chunk), total), total, batch)
+                    except Exception:
+                        pass
+            return out
         return self._call("«Мне нравится»", f)
 
     def playlists(self) -> list[dict]:
@@ -184,12 +223,40 @@ class YandexProvider:
             return [_playlist_dict(p) for p in (c.users_playlists_list() or [])]
         return self._call("плейлисты", f)
 
-    def playlist_tracks(self, pid) -> list[dict]:
+    def playlist_tracks(self, pid, batch_size: int = 120) -> list[dict]:
         owner, kind = parse_playlist_id(pid)
 
         def f(c):
             p = c.users_playlists(kind, owner) if owner else c.users_playlists(kind)
-            return [_track_dict(s.track or s.fetch_track()) for s in (p.tracks or [])]
+            shorts = list(p.tracks or [])
+            if not shorts:
+                return []
+            # Собираем недостающие TrackShort и грузим батчами вместо N+1 fetch_track().
+            missing_ids: list[str] = []
+            for s in shorts:
+                if getattr(s, "track", None) is None and getattr(s, "track_id", None):
+                    missing_ids.append(str(s.track_id))
+            fetched_by_id: dict[str, dict] = {}
+            step = max(1, int(batch_size))
+            for i in range(0, len(missing_ids), step):
+                for t in (c.tracks(missing_ids[i:i + step]) or []):
+                    if t is not None:
+                        td = _track_dict(t)
+                        fetched_by_id[td["id"].removeprefix("ym:")] = td
+            out: list[dict] = []
+            for s in shorts:
+                if getattr(s, "track", None) is not None:
+                    out.append(_track_dict(s.track))
+                elif getattr(s, "track_id", None):
+                    tid = str(s.track_id).split(":")[0]
+                    td = fetched_by_id.get(str(s.track_id)) or fetched_by_id.get(tid)
+                    if td is not None:
+                        out.append(td)
+                    else:
+                        t = s.fetch_track()
+                        if t is not None:
+                            out.append(_track_dict(t))
+            return out
         return self._call("плейлист", f)
 
     # ── поиск по каталогу ──────────────────────────────────────────

@@ -123,7 +123,16 @@ class MediaRouter:
     def plan(self, action: str, arg: str = "") -> Route | None:
         """None — действие не медиа. Иначе маршрут: встроенный плеер или внешний путь."""
         if not arg and action in ("music.play", "music:play", "music.pause", "music:pause"):
-            return Route("builtin", "music", action[6:], None) if self.active("music") else Route("external")
+            verb = action[6:]
+            if self.active("music"):
+                return Route("builtin", "music", verb, None)
+            # Когда встроенная Яндекс.Музыка активна — НИКОГДА не запускаем внешний плеер / VK_MEDIA_PLAY_PAUSE.
+            # «Включи музыку» при пустой очереди запускает «Мне нравится» во встроенном плеере.
+            if self.yandex_on:
+                if verb == "play":
+                    return Route("builtin", "music", "ym", "liked_tracks")
+                return Route("builtin", "music", "pause", None)
+            return Route("external")
         c = canonical(action)
         if c is None:
             return None
@@ -131,6 +140,8 @@ class MediaRouter:
         player = "music" if dom == "music" else "video"
         if dom == "music" and self.yandex_on and verb in YANDEX_VERBS:
             return Route("builtin", "music", "ym", verb)
+        if dom == "music" and self.yandex_on and verb == "play_pause" and not self.active("music"):
+            return Route("builtin", "music", "ym", "liked_tracks")
         table = MUSIC_BUILTIN if dom == "music" else YOUTUBE_BUILTIN
         impl = table.get(verb)
         if impl is None or not self.active(player):

@@ -108,7 +108,13 @@ function useWindowWidth() {
 /** Раскладка этого устройства: грузим по device_id, без него — под FALLBACK_DEVICE. */
 function usePrefsLoader() {
   const deviceId = useApp((s) => s.settings?.device_id);
+  const gameMode = useApp((s) => s.gameMode);
+  const gameOrbEnabled = useApp((s) => s.settings?.game_orb_enabled !== false);
+  const gameOrbPosition = useApp((s) => String(s.settings?.game_orb_position ?? "top-center"));
   const theme = usePrefs((s) => s.theme);
+  useEffect(() => {
+    void bridge().orb.setGameMode(gameMode, { enabled: gameOrbEnabled, position: gameOrbPosition }).catch(() => {});
+  }, [gameMode, gameOrbEnabled, gameOrbPosition]);
   useEffect(() => {
     const p = prefsStore.getState();
     // ?theme=sketch — тема для снимков экранов (scripts/screens.mjs пишет во временный layout.json).

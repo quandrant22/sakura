@@ -37,27 +37,27 @@ export const CATALOG: Record<WidgetType, WidgetMeta> = {
   window: { title: "Окно приложения", description: "Показ окна внутри Сакуры по вашему выбору", category: "media",
             singleton: true, sizes: { S: { w: 12, h: 9 }, M: { w: 24, h: 11 }, L: { w: 24, h: 18 } }, min: { w: 8, h: 6 } },
   system: { title: "Система", description: "CPU, RAM, GPU и устройства", category: "system", singleton: true,
-            sizes: { S: { w: 6, h: 8 }, M: { w: 9, h: 16 }, L: { w: 12, h: 16 } }, min: { w: 6, h: 8 } },
+            sizes: { S: { w: 6, h: 10 }, M: { w: 9, h: 16 }, L: { w: 12, h: 16 } }, min: { w: 6, h: 10 } },
   scenarios: { title: "Сценарии", description: "Быстрый запуск сценариев", category: "assistant", singleton: true,
                sizes: { S: { w: 6, h: 8 }, M: { w: 9, h: 12 }, L: { w: 12, h: 16 } }, min: { w: 6, h: 6 } },
   today: { title: "Сегодня", description: "Дата, время и настроение Сакуры", category: "assistant", singleton: true,
-           sizes: { S: { w: 6, h: 6 }, M: { w: 8, h: 8 }, L: { w: 12, h: 10 } }, min: { w: 5, h: 5 } },
+           sizes: { S: { w: 6, h: 7 }, M: { w: 8, h: 8 }, L: { w: 12, h: 10 } }, min: { w: 5, h: 6 } },
   server: { title: "Сервер", description: "Связь с ядром и сервером", category: "system", singleton: true,
-            sizes: { S: { w: 6, h: 6 }, M: { w: 8, h: 8 }, L: { w: 12, h: 8 } }, min: { w: 5, h: 5 } },
+            sizes: { S: { w: 6, h: 7 }, M: { w: 8, h: 8 }, L: { w: 12, h: 9 } }, min: { w: 6, h: 7 } },
   notes: { title: "Заметки", description: "Короткие заметки этого устройства", category: "assistant", singleton: false,
            sizes: { S: { w: 6, h: 8 }, M: { w: 8, h: 12 }, L: { w: 12, h: 16 } }, min: { w: 5, h: 6 } },
   notifications: { title: "Уведомления", description: "Лента уведомлений Сакуры", category: "assistant",
                    singleton: true, sizes: { S: { w: 6, h: 8 }, M: { w: 8, h: 12 }, L: { w: 12, h: 16 } },
                    min: { w: 5, h: 6 } },
   "focus-timer": { title: "Фокус-таймер", description: "Работа 25 минут, отдых 5", category: "assistant",
-                   singleton: false, sizes: { S: { w: 6, h: 6 }, M: { w: 8, h: 8 }, L: { w: 10, h: 10 } },
-                   min: { w: 5, h: 5 } },
+                   singleton: false, sizes: { S: { w: 6, h: 7 }, M: { w: 8, h: 8 }, L: { w: 10, h: 10 } },
+                   min: { w: 5, h: 6 } },
   "quick-actions": { title: "Быстрые действия", description: "Скриншот, фокус, микрофон, игровой режим",
                      category: "system", singleton: true,
-                     sizes: { S: { w: 6, h: 6 }, M: { w: 9, h: 8 }, L: { w: 12, h: 8 } }, min: { w: 5, h: 5 } },
+                     sizes: { S: { w: 6, h: 7 }, M: { w: 9, h: 8 }, L: { w: 12, h: 9 } }, min: { w: 5, h: 6 } },
   companion: { title: "Компаньон", description: "Husk-агент, клипы, чернила, звонки и забота",
                category: "assistant", singleton: true,
-               sizes: { S: { w: 6, h: 8 }, M: { w: 9, h: 12 }, L: { w: 12, h: 14 } }, min: { w: 5, h: 6 } },
+               sizes: { S: { w: 8, h: 12 }, M: { w: 10, h: 16 }, L: { w: 12, h: 20 } }, min: { w: 7, h: 10 } },
 };
 export const WIDGET_TYPES = Object.keys(CATALOG) as WidgetType[];
 
@@ -390,19 +390,22 @@ export function nudgeWidget(b: Board, id: string, bp: Breakpoint, dx: number, dy
   }));
 }
 
-/** Раскладка точки после перетаскивания/ресайза в сетке. */
+/** Раскладка точки после перетаскивания/ресайза в сетке (с защитой от перекрытий). */
 export function setLayout(b: Board, bp: Breakpoint, items: Pick<WidgetItem, "id" | "x" | "y" | "w" | "h">[],
                           pageId = b.active_page): Board {
-  return mapPage(b, pageId, (p) => ({
-    ...p,
-    breakpoints: {
-      ...p.breakpoints,
-      [bp]: p.breakpoints[bp].map((x) => {
-        const n = items.find((i) => i.id === x.id);
-        return n ? clampItem({ ...x, x: n.x, y: n.y, w: n.w, h: n.h }, bp) : x;
-      }),
-    },
-  }));
+  return mapPage(b, pageId, (p) => {
+    const nextBp = resolveCollisions(p.breakpoints[bp].map((x) => {
+      const n = items.find((i) => i.id === x.id);
+      return n ? clampItem({ ...x, x: n.x, y: n.y, w: n.w, h: n.h }, bp) : x;
+    }));
+    const breakpoints: Layouts = { ...p.breakpoints, [bp]: nextBp };
+    // При правке основной раскладки lg синхронизируем порядок/геометрию md и sm, если они не менялись отдельно.
+    if (bp === "lg") {
+      breakpoints.md = deriveLayout(nextBp, "md");
+      breakpoints.sm = deriveLayout(nextBp, "sm");
+    }
+    return { ...p, breakpoints };
+  });
 }
 
 // ── страницы ─────────────────────────────────────────────────────────────

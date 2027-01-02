@@ -113,7 +113,7 @@ export function Widget({ title, icon, editing, fixed, pinned, collapsed, bare, a
           {editing && remove}
         </div>
       </header>
-      {!collapsed && <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>}
+      {!collapsed && <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>}
       {menu && <Menu title={title} pinned={pinned} collapsed={collapsed} actions={actions} onClose={() => setMenu(false)} />}
     </section>
   );

@@ -19,13 +19,17 @@ from .providers import ProviderError, remote_smtc
 from .providers import video as video_provider
 from .providers.yandex import UNOFFICIAL_NOTE, YandexProvider
 from .router import MediaRouter
+from .yandex_cache import YandexCache
 from .yandex_commands import YandexCommands
 
 log = logging.getLogger("sakura.media")
 
+DEFAULT_MUSIC_VOLUME = 0.38
+
 MEDIA_SETTINGS = {
     "music_folders": list, "video_folders": list, "crossfade_s": float, "player_duck_pct": int,
     "youtube_mode": str, "youtube_proxy": str, "music_yandex": bool,
+    "music_volume": float, "music_muted": bool, "music_shuffle": bool, "music_repeat": str,
 }
 
 
@@ -35,15 +39,17 @@ class MediaService:
         self.settings = settings
         data_dir = data_dir or config.DATA_DIR
         self.library = MediaLibrary(os.path.join(data_dir, "media.db"))
+        self.ym_cache = YandexCache(os.path.join(data_dir, "yandex_cache.db"))
         self.server = MediaServer(self.library)
         self.router = MediaRouter(volume_step=config.VOLUME_STEP)
         self.audio = AudioSession(duck_pct=self.get("player_duck_pct"), emit=emit)
         self._yandex_injected = yandex is not None
         self.yandex = yandex or YandexProvider(config.YANDEX_MUSIC_TOKEN, self.get("music_yandex"))
-        self.ym = YandexCommands(lambda: self.yandex, emit, self.router)
+        self.ym = YandexCommands(lambda: self.yandex, emit, self.router, cache=self.ym_cache)
         self.server.yandex_link = lambda track_id, fresh: self.yandex.stream_url(track_id, fresh)
         self.router.yandex_on = self.yandex.enabled
         self._scan_task: asyncio.Task | None = None
+        self._ym_sync_task: asyncio.Task | None = None
         self._apply_folders()
 
     # ── настройки ──────────────────────────────────────────────────
@@ -52,7 +58,11 @@ class MediaService:
                     "crossfade_s": config.CROSSFADE_S, "player_duck_pct": config.PLAYER_DUCK_PCT,
                     "youtube_mode": config.YOUTUBE_MODE, "youtube_proxy": config.YOUTUBE_PROXY,
                     "music_yandex": config.MUSIC_YANDEX or (config.MUSIC_YANDEX_AUTO
-                                                            and bool(config.YANDEX_MUSIC_TOKEN.strip()))}
+                                                            and bool(config.YANDEX_MUSIC_TOKEN.strip())),
+                    "music_volume": DEFAULT_MUSIC_VOLUME,
+                    "music_muted": False,
+                    "music_shuffle": False,
+                    "music_repeat": "off"}
         v = self.settings.items().get(key)
         return defaults[key] if v is None else v
 
@@ -72,7 +82,16 @@ class MediaService:
             value = bool(value)
         else:
             value = typ(value)
+        if key == "music_volume":
+            value = round(max(0.0, min(1.0, float(value))), 3)
+        elif key == "music_repeat" and value not in ("off", "all", "one"):
+            value = "off"
         self.settings.set(key, value)
+        if hasattr(self.settings, "save"):
+            try:
+                self.settings.save()
+            except Exception:
+                pass
         if key in ("music_folders", "video_folders"):
             self._apply_folders()
         elif key == "player_duck_pct":
@@ -167,9 +186,8 @@ class MediaService:
         if not self.router.yandex_on:
             return action, arg
         if action == "music.autoplay":
-            return {"liked": "music.liked_tracks", "playlist_of_day": "music.playlist_of_day"}.get(
-                arg, "music.wave"
-            ), ""
+            return {"liked": "music.liked_tracks", "playlist_of_day": "music.playlist_of_day",
+                    "wave": "music.wave"}.get(arg, "music.liked_tracks"), ""
         target = action.split(":", 1)[1] if action.startswith(("open_app:", "switch_to_app:")) else \
             (arg or "яндекс музыка") if action == "open.app" else \
             arg if action in ("app.switch", "app.switch_open") else None
@@ -208,9 +226,14 @@ class MediaService:
 
     async def cmd_queue(self, msg):
         """Окно сообщает очередь — чтобы Сакура могла сказать, что играет дальше."""
-        items = [{"title": str(t.get("title", "")), "artist": str(t.get("artist", ""))}
-                 for t in (msg.get("items") or [])]
-        self.ym.set_queue(items, int(msg.get("index", -1)))
+        idx = int(msg.get("index", -1))
+        if "items" in msg and msg["items"] is not None:
+            items = [{"title": str(t.get("title", "")), "artist": str(t.get("artist", ""))}
+                     for t in (msg.get("items") or [])]
+            self.ym.set_queue(items, idx)
+        else:
+            # Компактное обновление индекса без пересылки тысяч треков по WS.
+            self.ym.set_queue(list(self.ym.queue), idx)
 
     def _with_covers(self, items: list[dict]) -> list[dict]:
         # URL обложки с токеном медиасервера — интерфейс показывает её как есть.
@@ -312,11 +335,38 @@ class MediaService:
             if op == "search":
                 return {"items": await asyncio.to_thread(y.search, str(msg.get("q", "")))}
             if op == "liked":
-                return {"items": await asyncio.to_thread(y.liked)}
+                offset = int(msg.get("offset") or 0)
+                limit = int(msg["limit"]) if msg.get("limit") is not None else None
+                q = str(msg.get("q") or "")
+                force = bool(msg.get("force"))
+                cached = self.ym_cache.get_liked(offset=offset, limit=limit, query=q) if not force else []
+                if cached and not self._yandex_injected:
+                    self._schedule_liked_sync()
+                    return {"items": cached, "total": self.ym_cache.count_liked(), "cached": True, "syncing": True}
+                items = await asyncio.to_thread(self._load_and_cache_liked, limit)
+                if q:
+                    ql = q.lower()
+                    items = [t for t in items if ql in (t.get("title") or "").lower()
+                             or ql in (t.get("artist") or "").lower() or ql in (t.get("album") or "").lower()]
+                if offset or limit is not None:
+                    items = items[offset : offset + limit] if limit is not None else items[offset:]
+                return {"items": items, "total": self.ym_cache.count_liked() or len(items), "cached": False}
             if op == "playlists":
-                return {"items": await asyncio.to_thread(y.playlists)}
+                items = await asyncio.to_thread(y.playlists)
+                self.ym_cache.replace_playlists(items)
+                return {"items": items}
             if op == "playlist":
-                return {"items": await asyncio.to_thread(y.playlist_tracks, str(msg["id"]))}
+                pid = str(msg["id"])
+                force = bool(msg.get("force"))
+                cached = self.ym_cache.get_playlist_tracks(pid) if not force else []
+                if cached and not self._yandex_injected:
+                    self._schedule_playlist_sync(pid)
+                    return {"items": cached, "total": len(cached), "cached": True}
+                items = await asyncio.to_thread(y.playlist_tracks, pid)
+                self.ym_cache.upsert_tracks(items)
+                self.ym_cache.replace_playlist_tracks(pid, [t["id"] for t in items])
+                self.ym_cache.mark_synced(f"playlist:{pid}")
+                return {"items": items, "total": len(items), "cached": False}
             if op == "wave":
                 return {"items": await asyncio.to_thread(y.wave)}
             if op == "search_all":
@@ -344,9 +394,21 @@ class MediaService:
                     raise ProviderError("Яндекс.Музыка выключена (MUSIC_YANDEX=0 или нет токена)")
                 return {"src": self.server.url(f"/yandex/{tid}")}
             if op == "like":
-                return {"ok": await asyncio.to_thread(y.like, str(msg["id"]), bool(msg.get("on", True)))}
+                tid = str(msg["id"])
+                on = bool(msg.get("on", True))
+                ok = await asyncio.to_thread(y.like, tid, on)
+                if ok:
+                    if on:
+                        self.ym_cache.add_liked(tid)
+                    else:
+                        self.ym_cache.remove_liked(tid)
+                return {"ok": ok}
             if op == "unlike":
-                return {"ok": await asyncio.to_thread(y.unlike, str(msg["id"]))}
+                tid = str(msg["id"])
+                ok = await asyncio.to_thread(y.unlike, tid)
+                if ok:
+                    self.ym_cache.remove_liked(tid)
+                return {"ok": ok}
             if op == "likes":
                 return {"ids": await asyncio.to_thread(y.liked_ids)}
             if op == "lyrics":
@@ -417,3 +479,86 @@ class MediaService:
 
     async def cmd_clear_covers(self, msg):
         return {"removed": self.library.clear_cover_cache()}
+
+    # ── фоновая инкрементальная синхронизация Яндекс.Музыки ──────────
+    def _load_and_cache_liked(self, limit: int | None = None) -> list[dict]:
+        items = self.yandex.liked(limit=limit) if limit is not None else self.yandex.liked()
+        if items:
+            self.ym_cache.upsert_tracks(items)
+            if limit is None:
+                self.ym_cache.replace_liked_order([t["id"] for t in items])
+                self.ym_cache.mark_synced("liked")
+        return items
+
+    YM_SYNC_TTL_S = 180.0
+
+    def _schedule_liked_sync(self, force: bool = False) -> None:
+        if self._ym_sync_task and not self._ym_sync_task.done():
+            return
+        if not force:
+            import time as _t
+            if (_t.time() - self.ym_cache.last_sync("liked")) < self.YM_SYNC_TTL_S:
+                return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _run():
+            try:
+                old_ids = self.ym_cache.get_liked_ids()
+                all_ids = await asyncio.to_thread(self.yandex.liked_ids)
+                if not all_ids:
+                    return
+                present = self.ym_cache.present_track_ids(all_ids)
+                missing = [tid for tid in all_ids if tid not in present]
+                changed = (all_ids != old_ids) or bool(missing)
+                if changed:
+                    self.ym_cache.replace_liked_order(all_ids)
+                if missing:
+                    self._emit({"type": "media_yandex_sync", "scope": "liked", "state": "running",
+                                "loaded": len(all_ids) - len(missing), "total": len(all_ids)})
+
+                    def _on_batch(done, total, batch):
+                        self.ym_cache.upsert_tracks(batch)
+                        loop.call_soon_threadsafe(
+                            self._emit,
+                            {"type": "media_yandex_sync", "scope": "liked", "state": "running",
+                             "loaded": len(all_ids) - len(missing) + done, "total": len(all_ids)},
+                        )
+
+                    await asyncio.to_thread(self.yandex.fetch_tracks_by_ids, missing, 120, _on_batch)
+                self.ym_cache.mark_synced("liked")
+                self._emit({"type": "media_yandex_sync", "scope": "liked", "state": "done",
+                            "total": self.ym_cache.count_liked(), "changed": changed})
+            except Exception as e:
+                log.debug("[media] фоновая синхронизация liked: %s", e)
+
+        self._ym_sync_task = loop.create_task(_run())
+
+    def _schedule_playlist_sync(self, pid: str, force: bool = False) -> None:
+        if not force:
+            import time as _t
+            if (_t.time() - self.ym_cache.last_sync(f"playlist:{pid}")) < self.YM_SYNC_TTL_S:
+                return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _run():
+            try:
+                old_ids = [t["id"] for t in self.ym_cache.get_playlist_tracks(pid)]
+                items = await asyncio.to_thread(self.yandex.playlist_tracks, pid)
+                new_ids = [t["id"] for t in items]
+                changed = new_ids != old_ids
+                self.ym_cache.upsert_tracks(items)
+                if changed:
+                    self.ym_cache.replace_playlist_tracks(pid, new_ids)
+                self.ym_cache.mark_synced(f"playlist:{pid}")
+                self._emit({"type": "media_yandex_sync", "scope": f"playlist:{pid}", "state": "done",
+                            "total": len(items), "changed": changed})
+            except Exception as e:
+                log.debug("[media] фоновая синхронизация playlist %s: %s", pid, e)
+
+        loop.create_task(_run())

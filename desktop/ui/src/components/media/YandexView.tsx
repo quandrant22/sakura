@@ -3,9 +3,10 @@
 // похожие треки по кнопке, синхронный текст (LRC-караоке) и поиск по всему каталогу.
 import {
   ArrowLeft, CalendarDays, Compass, Disc3, Flame, Heart, History, ListEnd, ListMusic, ListPlus,
-  Mic2, Radio, SlidersHorizontal, Sparkles, Subtitles,
+  Mic2, Radio, RefreshCw, SlidersHorizontal, Sparkles, Subtitles,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { List, type RowComponentProps } from "react-window";
 
 import { errorText } from "../../store";
 import { useMediaClient, useMusic } from "../../media/MediaContext";
@@ -64,71 +65,186 @@ const chip = "liquid-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-
 const chipActive = "border border-accent/45 bg-accent/[0.16] text-accent-light shadow-[0_0_14px_rgba(255,100,164,0.22)]";
 const rowBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-dim opacity-0 transition-opacity hover:bg-white/[0.07] hover:text-accent-light focus:opacity-100 group-hover:opacity-100";
 
-function TrackList({ tracks }: { tracks: Track[] }) {
+function useStableHeight(ref: React.RefObject<HTMLDivElement | null>): number | null {
+  const [height, setHeight] = useState<number | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = (raw: number) => {
+      const next = Math.floor(raw);
+      if (next <= 0) return;
+      setHeight((prev) => (prev !== null && Math.abs(prev - next) < 2 ? prev : next));
+    };
+    update(el.clientHeight);
+    const ro = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height;
+      if (typeof h === "number") update(h);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return height;
+}
+
+function tracksEqual(a: Track[] | undefined, b: Track[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.id !== b[i]!.id || a[i]!.title !== b[i]!.title) return false;
+  }
+  return true;
+}
+
+interface YmTrackRowProps {
+  tracks: Track[];
+  currentId: Track["id"] | undefined;
+  isPlaying: boolean;
+  likedIds: ReadonlySet<Track["id"]>;
+  busySim: string | null;
+  onPlay(i: number): void;
+  onToggleLike(t: Track): void;
+  onSimilar(t: Track): void;
+  onEnqueue(t: Track, next?: boolean): void;
+}
+
+const YmTrackRowInner = memo(function YmTrackRowInner({
+  index, tracks, currentId, isPlaying, likedIds, busySim, onPlay, onToggleLike, onSimilar, onEnqueue,
+}: YmTrackRowProps & { index: number }) {
+  const t = tracks[index];
+  if (!t) return null;
+  const active = t.id === currentId;
+  const liked = likedIds.has(t.id);
+  return (
+    <div
+      role="listitem"
+      data-track-id={String(t.id)}
+      className={"group flex h-full min-w-0 items-center gap-1.5 rounded-xl px-2.5 text-sm transition-colors " +
+        (active ? "border border-accent/30 bg-accent/[0.12] text-accent-light shadow-[0_0_16px_rgba(255,100,164,0.16)]" : "border border-transparent text-ink hover:bg-white/[0.05]")}
+    >
+      <button type="button" onClick={() => onPlay(index)} aria-label={`Играть ${t.title}`}
+              title={`${t.title} — ${t.artist}`}
+              className="flex min-w-0 flex-1 items-center gap-3 py-1 text-left">
+        <span className="relative h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
+          {t.cover ? <img src={t.cover} alt="" loading="lazy" className="h-full w-full object-cover" />
+            : <span className="block h-full w-full bg-white/[0.05]" />}
+          {active && isPlaying && (
+            <span className="absolute inset-0 flex items-center justify-center bg-black/50" aria-hidden>
+              <span className="inline-flex h-3 items-end gap-[2px]">
+                <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
+                <span className="eq-bar h-full w-[2px] rounded-full bg-cyan-neural" style={{ animationDelay: "180ms" }} />
+                <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "360ms" }} />
+              </span>
+            </span>
+          )}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium leading-tight">{t.title}</span>
+          <span className="block truncate text-xs leading-tight text-ink-dim">{t.artist}</span>
+        </span>
+        <span className="shrink-0 font-mono text-xs tabular-nums text-ink-dim">{fmtTime(t.duration)}</span>
+      </button>
+      <button type="button"
+              className={rowBtn + (liked ? " !opacity-100 !text-accent-light" : "")}
+              title={liked ? "Убрать из «Мне нравится»" : "Нравится"}
+              aria-label={liked ? `Убрать лайк: ${t.title}` : `Нравится: ${t.title}`}
+              onClick={() => onToggleLike(t)}>
+        <Heart size={14} fill={liked ? "currentColor" : "none"} />
+      </button>
+      <button type="button" className={rowBtn} title="Похожие треки" aria-label={`Похожие на ${t.title}`}
+              disabled={busySim === String(t.id)}
+              onClick={() => onSimilar(t)}><Sparkles size={14} /></button>
+      <button type="button" className={rowBtn} title="Играть следующим" aria-label={`Играть следующим: ${t.title}`}
+              onClick={() => onEnqueue(t, true)}><ListPlus size={15} /></button>
+      <button type="button" className={rowBtn} title="В конец очереди" aria-label={`В конец очереди: ${t.title}`}
+              onClick={() => onEnqueue(t)}><ListEnd size={15} /></button>
+    </div>
+  );
+});
+
+function YmTrackRow({ style, ariaAttributes: _a, ...rest }: RowComponentProps<YmTrackRowProps>) {
+  return (
+    <div style={style} className="py-0.5">
+      <YmTrackRowInner {...rest} />
+    </div>
+  );
+}
+
+export const TrackList = memo(function TrackList({ tracks, virtual = true }: { tracks: Track[]; virtual?: boolean }) {
   const client = useMediaClient();
   const playTracks = useMusic((s) => s.playTracks);
   const enqueue = useMusic((s) => s.enqueue);
+  const toggleLikeTrack = useMusic((s) => s.toggleLikeTrack);
   const currentId = useMusic((s) => s.current()?.id);
-  const status = useMusic((s) => s.status);
+  const isPlaying = useMusic((s) => s.status === "playing");
   const likedIds = useMusic((s) => s.likedIds);
-  const [busyLike, setBusyLike] = useState<string | null>(null);
   const [busySim, setBusySim] = useState<string | null>(null);
-  const [localLikes, setLocalLikes] = useState<Record<string, boolean>>({});
+  const listWrapRef = useRef<HTMLDivElement | null>(null);
+  const stableHeight = useStableHeight(listWrapRef);
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+  const busySimRef = useRef(busySim);
+  busySimRef.current = busySim;
 
-  const isLiked = (id: Track["id"]) => {
-    const k = String(id);
-    return k in localLikes ? localLikes[k]! : likedIds.has(id);
-  };
+  const onPlay = useCallback((i: number) => {
+    void playTracks(tracksRef.current, i);
+  }, [playTracks]);
 
-  const toggleRowLike = async (t: Track) => {
+  const onToggleLike = useCallback((t: Track) => {
+    void toggleLikeTrack(t);
+  }, [toggleLikeTrack]);
+
+  const onSimilar = useCallback((t: Track) => {
     const k = String(t.id);
-    if (busyLike === k) return;
-    const next = !isLiked(t.id);
-    setBusyLike(k);
-    setLocalLikes((prev) => ({ ...prev, [k]: next }));
-    try {
-      await client.call("media_yandex", next ? { op: "like", id: t.id, on: true } : { op: "unlike", id: t.id });
-    } catch {
-      setLocalLikes((prev) => ({ ...prev, [k]: !next }));
-    } finally {
-      setBusyLike(null);
-    }
-  };
-
-  const playSimilar = async (t: Track) => {
-    const k = String(t.id);
-    if (busySim === k) return;
+    if (busySimRef.current === k) return;
     setBusySim(k);
-    try {
-      const r = await client.call<{ items: Track[] }>("media_yandex", { op: "similar", id: t.id });
-      if (r?.items?.length) await playTracks(r.items, 0);
-    } finally {
-      setBusySim(null);
-    }
-  };
+    void client.call<{ items: Track[] }>("media_yandex", { op: "similar", id: t.id })
+      .then((r) => { if (r?.items?.length) return playTracks(r.items, 0); })
+      .finally(() => setBusySim(null));
+  }, [client, playTracks]);
+
+  const onEnqueue = useCallback((t: Track, next?: boolean) => {
+    void enqueue([t], next);
+  }, [enqueue]);
+
+  const rowProps = useMemo<YmTrackRowProps>(() => ({
+    tracks,
+    currentId,
+    isPlaying,
+    likedIds,
+    busySim,
+    onPlay,
+    onToggleLike,
+    onSimilar,
+    onEnqueue,
+  }), [tracks, currentId, isPlaying, likedIds, busySim, onPlay, onToggleLike, onSimilar, onEnqueue]);
+
+  if (virtual) {
+    return (
+      <div ref={listWrapRef} role="list" className="min-h-0 flex-1 overflow-hidden">
+        <List
+          rowComponent={YmTrackRow}
+          rowCount={tracks.length}
+          rowHeight={52}
+          rowProps={rowProps}
+          style={{ height: stableHeight ?? "100%", width: "100%" }}
+        />
+      </div>
+    );
+  }
 
   return (
     <ul className="space-y-1">
       {tracks.map((t, i) => {
         const active = t.id === currentId;
-        const liked = isLiked(t.id);
+        const liked = likedIds.has(t.id);
         return (
-          <li key={`${t.id}-${i}`} className={"group flex items-center gap-1.5 rounded-xl px-2.5 text-sm transition-all " +
+          <li key={`${t.id}-${i}`} className={"group flex items-center gap-1.5 rounded-xl px-2.5 text-sm transition-colors " +
             (active ? "border border-accent/30 bg-accent/[0.12] text-accent-light shadow-[0_0_16px_rgba(255,100,164,0.16)]" : "border border-transparent text-ink hover:bg-white/[0.05]")}>
-            <button type="button" onClick={() => void playTracks(tracks, i)} aria-label={`Играть ${t.title}`}
+            <button type="button" onClick={() => onPlay(i)} aria-label={`Играть ${t.title}`}
+                    title={`${t.title} — ${t.artist}`}
                     className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left">
               <span className="relative h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
                 {t.cover ? <img src={t.cover} alt="" loading="lazy" className="h-full w-full object-cover" />
                   : <span className="block h-full w-full bg-white/[0.05]" />}
-                {active && status === "playing" && (
-                  <span className="absolute inset-0 flex items-center justify-center bg-black/50" aria-hidden>
-                    <span className="inline-flex h-3 items-end gap-[2px]">
-                      <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
-                      <span className="eq-bar h-full w-[2px] rounded-full bg-cyan-neural" style={{ animationDelay: "180ms" }} />
-                      <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "360ms" }} />
-                    </span>
-                  </span>
-                )}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-medium">{t.title}</span>
@@ -140,22 +256,22 @@ function TrackList({ tracks }: { tracks: Track[] }) {
                     className={rowBtn + (liked ? " !opacity-100 !text-accent-light" : "")}
                     title={liked ? "Убрать из «Мне нравится»" : "Нравится"}
                     aria-label={liked ? `Убрать лайк: ${t.title}` : `Нравится: ${t.title}`}
-                    onClick={() => void toggleRowLike(t)}>
+                    onClick={() => onToggleLike(t)}>
               <Heart size={14} fill={liked ? "currentColor" : "none"} />
             </button>
             <button type="button" className={rowBtn} title="Похожие треки" aria-label={`Похожие на ${t.title}`}
                     disabled={busySim === String(t.id)}
-                    onClick={() => void playSimilar(t)}><Sparkles size={14} /></button>
+                    onClick={() => onSimilar(t)}><Sparkles size={14} /></button>
             <button type="button" className={rowBtn} title="Играть следующим" aria-label={`Играть следующим: ${t.title}`}
-                    onClick={() => void enqueue([t], true)}><ListPlus size={15} /></button>
+                    onClick={() => onEnqueue(t, true)}><ListPlus size={15} /></button>
             <button type="button" className={rowBtn} title="В конец очереди" aria-label={`В конец очереди: ${t.title}`}
-                    onClick={() => void enqueue([t])}><ListEnd size={15} /></button>
+                    onClick={() => onEnqueue(t)}><ListEnd size={15} /></button>
           </li>
         );
       })}
     </ul>
   );
-}
+});
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -264,21 +380,52 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
   const playStation = useMusic((s) => s.playStation);
   const playTracks = useMusic((s) => s.playTracks);
   const showLyrics = useMusic((s) => s.showLyrics);
-  const current = useMusic((s) => s.current());
+  const isYandexCurrent = useMusic((s) => s.current()?.source === "yandex");
   const [open, setOpen] = useState<Open | null>(startOn === "playlists" ? { kind: "playlists" } : null);
   const [showWaveTune, setShowWaveTune] = useState(false);
   const [reload, setReload] = useState(0);
-  // Поиск идёт в сеть: ждём, пока закончат печатать.
+  const [syncInfo, setSyncInfo] = useState<{ loaded?: number; total?: number } | null>(null);
+  // Поиск по каталогу (в сеть) с debounce, а внутри открытого списка — мгновенная локальная фильтрация.
   const [q, setQ] = useState(query.trim());
   useEffect(() => {
     const t = setTimeout(() => setQ(query.trim()), 400);
     return () => clearTimeout(t);
   }, [query]);
-  // Результат привязан к ключу запроса: пока ключ не совпал — показываем загрузку.
-  const key = JSON.stringify({ q, open, reload });
+  // При открытом разделе (liked / playlist / ...) сетевой запрос не зависит от строки поиска — фильтруем локально.
+  const netQuery = open ? "" : q;
+  const key = JSON.stringify({ q: netQuery, open, reload });
   const [res, setRes] = useState<{ key: string; data?: Data; error?: string } | null>(null);
   const data = res?.key === key ? res.data ?? null : null;
   const error = res?.key === key ? res.error ?? null : null;
+
+  // Подписка на фоновую инкрементальную синхронизацию: обновляем треки ТИХО (без Skeleton и без сброса скролла)
+  // и только если состав коллекции реально изменился.
+  useEffect(() => {
+    let alive = true;
+    return client.onEvent((ev) => {
+      if (ev.type !== "media_yandex_sync") return;
+      if (ev.state === "running") {
+        setSyncInfo({ loaded: Number(ev.loaded) || 0, total: Number(ev.total) || 0 });
+      } else if (ev.state === "done") {
+        setSyncInfo(null);
+        if (ev.changed === false) return;
+        const payload = open?.kind === "liked"
+          ? { op: "liked" }
+          : open?.kind === "playlist"
+            ? { op: "playlist", id: open.id }
+            : null;
+        if (!payload) return;
+        void client.call<{ items: Track[] }>("media_yandex", payload).then((r) => {
+          if (!alive || !r?.items) return;
+          setRes((prev) => {
+            if (!prev || prev.key !== key) return prev;
+            if (tracksEqual(prev.data?.tracks, r.items)) return prev;
+            return { key, data: { ...prev.data, tracks: r.items } };
+          });
+        }).catch(() => {});
+      }
+    });
+  }, [client, open, key]);
 
   useEffect(() => {
     let alive = true;
@@ -286,9 +433,9 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
       client.call<{ items: Track[] }>("media_yandex", payload).then((r) => ({ tracks: r.items }));
     const load = async (): Promise<Data> => {
       if (open?.kind === "liked") return items({ op: "liked" });
-      if (open?.kind === "chart") return items({ op: "chart", limit: 50 });
-      if (open?.kind === "new_releases") return items({ op: "new_releases", albums: 6 });
-      if (open?.kind === "history") return items({ op: "history", limit: 40 });
+      if (open?.kind === "chart") return items({ op: "chart", limit: 100 });
+      if (open?.kind === "new_releases") return items({ op: "new_releases", albums: 10 });
+      if (open?.kind === "history") return items({ op: "history", limit: 100 });
       if (open?.kind === "album" || open?.kind === "artist" || open?.kind === "playlist") {
         return items({ op: open.kind, id: open.id });
       }
@@ -298,7 +445,7 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
       if (open?.kind === "stations") {
         return { stations: (await client.call<{ items: Station[] }>("media_yandex", { op: "stations" })).items };
       }
-      if (q) return { found: await client.call<Found>("media_yandex", { op: "search_all", q }) };
+      if (netQuery) return { found: await client.call<Found>("media_yandex", { op: "search_all", q: netQuery }) };
       // Главная Яндекс.Музыки: подгружаем «Плейлист дня» (мягко, без ошибки на экране при сбое).
       const pod = await client.call<{ playlist?: Playlist | null }>("media_yandex", { op: "playlist_of_day" })
         .then((r) => r.playlist ?? null)
@@ -308,15 +455,27 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
     load().then((d) => alive && setRes({ key, data: d }))
       .catch((e) => alive && setRes({ key, error: errorText(e) || String(e) }));
     return () => { alive = false; };
-  }, [client, q, open, key]);
+  }, [client, netQuery, open, key]);
+
+  const localFilter = query.trim().toLowerCase();
+  const visibleTracks = useMemo(() => {
+    const list = data?.tracks;
+    if (!list) return null;
+    if (!localFilter) return list;
+    return list.filter((t) =>
+      t.title.toLowerCase().includes(localFilter)
+      || t.artist.toLowerCase().includes(localFilter)
+      || (t.album || "").toLowerCase().includes(localFilter),
+    );
+  }, [data?.tracks, localFilter]);
 
   const showPlaylist = (p: Playlist) => setOpen({ kind: "playlist", id: p.id, title: p.name });
   const title = open ? ("title" in open ? open.title : SECTION_TITLE[open.kind]) : null;
-  const isHome = !open && !q;
+  const isHome = !open && !netQuery;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto px-2">
-      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+    <div className={"flex h-full min-h-0 flex-col gap-2 px-2 " + (visibleTracks ? "overflow-hidden" : "overflow-y-auto")}>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 pt-1">
         {open ? (
           <button type="button" className={chip} onClick={() => setOpen(null)}><ArrowLeft size={14} /> Назад</button>
         ) : (
@@ -333,15 +492,30 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
             <button type="button" className={chip} onClick={() => setOpen({ kind: "history" })}><History size={14} /> История</button>
           </>
         )}
-        {title && <span className="truncate text-sm font-semibold text-ink">{title}</span>}
+        {title && (
+          <span className="truncate text-sm font-semibold text-ink">
+            {title}
+            {data?.tracks && (
+              <span className="ml-2 font-mono text-xs font-normal tabular-nums text-ink-dim">
+                {localFilter && visibleTracks ? `${visibleTracks.length} / ${data.tracks.length}` : data.tracks.length}
+              </span>
+            )}
+          </span>
+        )}
+        {syncInfo && (
+          <span className="flex items-center gap-1 text-[11px] text-accent-light">
+            <RefreshCw size={11} className="animate-spin" />
+            Синхронизация {syncInfo.loaded}/{syncInfo.total}
+          </span>
+        )}
         <div className="ml-auto flex items-center gap-1.5">
-          {current?.source === "yandex" && (
+          {isYandexCurrent && (
             <button type="button" className={chip} title="Синхронный текст (караоке)" onClick={() => void showLyrics()}>
               <Subtitles size={14} /> Текст
             </button>
           )}
-          {data?.tracks?.length ? (
-            <button type="button" className={chip} onClick={() => void playTracks(data.tracks!)}>Играть всё</button>
+          {visibleTracks?.length ? (
+            <button type="button" className={chip} onClick={() => void playTracks(visibleTracks)}>Играть всё</button>
           ) : null}
         </div>
       </div>
@@ -352,7 +526,7 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
 
       {error ? <ErrorState text={error} onRetry={() => setReload((x) => x + 1)} />
         : !data ? <Skeleton lines={6} />
-        : data.tracks ? (data.tracks.length ? <TrackList tracks={data.tracks} /> : <EmptyState text="Здесь пока пусто" />)
+        : visibleTracks ? (visibleTracks.length ? <TrackList tracks={visibleTracks} virtual /> : <EmptyState text={localFilter ? "По фильтру ничего не найдено" : "Здесь пока пусто"} />)
         : data.playlists ? (
           data.playlists.length ? (
             <ul>{data.playlists.map((p) => <Tile key={p.id} label={p.name} sub={`${p.tracks} треков`} icon={<ListMusic size={15} />} onClick={() => showPlaylist(p)} />)}</ul>
@@ -374,7 +548,7 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
             ? <EmptyState text="Ничего не найдено" />
             : (
               <div>
-                {data.found.tracks.length > 0 && <Section title="Треки"><TrackList tracks={data.found.tracks} /></Section>}
+                {data.found.tracks.length > 0 && <Section title="Треки"><TrackList tracks={data.found.tracks} virtual={false} /></Section>}
                 {data.found.artists.length > 0 && <Section title="Исполнители"><ul>{data.found.artists.map((a) => (
                   <Tile key={a.id} label={a.name} icon={<Mic2 size={15} />} onClick={() => setOpen({ kind: "artist", id: a.id, title: a.name })} />))}</ul></Section>}
                 {data.found.albums.length > 0 && <Section title="Альбомы"><ul>{data.found.albums.map((a) => (

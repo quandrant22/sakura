@@ -175,11 +175,45 @@ export function VoiceSection() {
                placeholder={DEFAULT_TALK} onBlur={(e) => void setHotkey(e.target.value.trim())} />
       </div>
       <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
+        <div>
+          <div className="text-ink">Шумоподавление и AGC (DSP)</div>
+          <div className="text-xs text-ink-dim">Очистка микрофона (HPF 80 Гц + шумодав + выравнивание громкости) — отключается на лету</div>
+        </div>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input
+            type="checkbox"
+            aria-label="Шумоподавление и AGC"
+            checked={Boolean(s?.audio_dsp_ns ?? true)}
+            onChange={(e) => void set("audio_dsp_ns", e.target.checked, e.target.checked ? "Шумодав DSP включён" : "Шумодав DSP выключен (чистый звук)")}
+          />
+          <span className="text-xs text-ink-dim">
+            {(s?.audio_dsp_ns ?? true) ? "Включено" : "Выключено (сырой микрофон)"}
+          </span>
+        </label>
+      </div>
+      <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
+        <div>
+          <div className="text-ink">Эхоподавление (AEC)</div>
+          <div className="text-xs text-ink-dim">Подавление эха при выводе на колонки (для наушников лучше держать выключенным)</div>
+        </div>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input
+            type="checkbox"
+            aria-label="Эхоподавление AEC"
+            checked={Boolean(s?.audio_dsp_aec ?? false)}
+            onChange={(e) => void set("audio_dsp_aec", e.target.checked, e.target.checked ? "AEC включён" : "AEC выключен")}
+          />
+          <span className="text-xs text-ink-dim">
+            {Boolean(s?.audio_dsp_aec ?? false) ? "Включено" : "Выключено"}
+          </span>
+        </label>
+      </div>
+      <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
         <div><div className="text-ink">Модель распознавания (STT)</div><SpeechStatus /></div>
-        <select aria-label="Модель распознавания STT" className={input} value={String(s?.stt_model ?? "v4_ctc")}
+        <select aria-label="Модель распознавания STT" className={input} value={String(s?.stt_model ?? "v4_rnnt")}
                 onChange={(e) => void set("stt_model", e.target.value)}>
-          <option value="v4_rnnt">GigaAM v4 RNN-T (RU+EN)</option>
-          <option value="v4_ctc">GigaAM v4 CTC (RU+EN, по умолчанию)</option>
+          <option value="v4_rnnt">GigaAM v4 RNN-T (RU+EN, по умолчанию)</option>
+          <option value="v4_ctc">GigaAM v4 CTC (RU+EN)</option>
           <option value="multilingual_ctc">GigaAM Multilingual CTC (RU+EN)</option>
           <option value="v3_e2e_ctc">GigaAM v3 E2E (RU, с пунктуацией)</option>
           <option value="v3_ctc">GigaAM v3 CTC (RU)</option>

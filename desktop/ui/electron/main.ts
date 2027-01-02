@@ -74,6 +74,10 @@ function createWindow(): BrowserWindow {
 
   w.on("maximize", () => w.webContents.send("window:maximized", true));
   w.on("unmaximize", () => w.webContents.send("window:maximized", false));
+  w.on("show", () => syncOrbVisibility());
+  w.on("restore", () => syncOrbVisibility());
+  w.on("minimize", () => syncOrbVisibility());
+  w.on("hide", () => syncOrbVisibility());
   // Крестик прячет окно в трей; выход — из меню трея.
   w.on("close", (e) => {
     if (!quitting) {
@@ -83,6 +87,7 @@ function createWindow(): BrowserWindow {
   });
   w.on("closed", () => {
     win = null;
+    syncOrbVisibility();
   });
 
   // Никакой навигации и новых окон внутри приложения; внешние http(s)-ссылки — в браузер.
@@ -217,7 +222,7 @@ ipcMain.handle("layout:import", async () => {
 
 // «В отдельное окно»: виджет в своём окне (тот же интерфейс, ?view=widget).
 const WIDGET_TYPES = new Set(["music", "video", "window", "system", "scenarios", "today", "server", "notes",
-                              "notifications", "focus-timer", "quick-actions"]);
+                              "notifications", "focus-timer", "quick-actions", "companion"]);
 ipcMain.handle("widget:popout", (_e, type: unknown, id: unknown) => {
   if (typeof type !== "string" || !WIDGET_TYPES.has(type) || typeof id !== "string" || id.length > 64) return;
   const w = new BrowserWindow({
@@ -369,6 +374,64 @@ let orbSizePreset: OrbSizePreset = "M";
 let orbAnchor = { x: 0, y: 0, initialized: false };
 let orbExpanded = { on: false, extraW: 0, extraH: 0 };
 let orbDragOrigin: { x: number; y: number } | null = null;
+let orbAlwaysVisible = false;
+let orbUserEnabled = true;
+let orbGameMode = false;
+let orbGameEnabled = true;
+let orbGamePosition: "top-center" | "top-left" | "top-right" | "bottom-right" = "top-center";
+
+function isMainWindowVisible(): boolean {
+  return Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+}
+
+function applyGameOrbPlacement(): void {
+  if (!orbWin || orbWin.isDestroyed()) return;
+  const area = screen.getPrimaryDisplay().workArea;
+  const px = 64;
+  let x = area.x + Math.round((area.width - px) / 2);
+  let y = area.y + 14;
+  if (orbGamePosition === "top-left") {
+    x = area.x + 18;
+    y = area.y + 14;
+  } else if (orbGamePosition === "top-right") {
+    x = area.x + area.width - px - 18;
+    y = area.y + 14;
+  } else if (orbGamePosition === "bottom-right") {
+    x = area.x + area.width - px - 24;
+    y = area.y + area.height - px - 24;
+  }
+  orbWin.setBounds({ x: Math.round(x), y: Math.round(y), width: px, height: px });
+  orbWin.setFocusable(false);
+  orbWin.setIgnoreMouseEvents(true, { forward: true });
+  orbWin.setAlwaysOnTop(true, "screen-saver");
+}
+
+function syncOrbVisibility(): void {
+  if (process.env.SAKURA_E2E || process.env.SAKURA_SCREENSHOT_SPECS) return;
+  const mainVis = isMainWindowVisible();
+  if (orbGameMode && orbGameEnabled && !mainVis) {
+    const w = ensureOrbWindow();
+    applyGameOrbPlacement();
+    if (!w.isVisible()) w.showInactive();
+    notifyOrbState();
+    return;
+  }
+  // Вне игрового режима снимаем click-through
+  if (orbWin && !orbWin.isDestroyed()) {
+    orbWin.setIgnoreMouseEvents(false);
+    orbWin.setFocusable(true);
+    orbWin.setAlwaysOnTop(true, "floating");
+  }
+  if (!orbUserEnabled) {
+    hideOrbWindow();
+    return;
+  }
+  if (orbAlwaysVisible || !mainVis) {
+    showOrbWindow();
+  } else {
+    hideOrbWindow();
+  }
+}
 
 function inferOrbPreset(px: number): OrbSizePreset {
   if (px <= (ORB_PRESETS.S + ORB_PRESETS.M) / 2) return "S";
@@ -500,7 +563,12 @@ function hideOrbWindow(): boolean {
 }
 
 function toggleOrbWindow(): boolean {
-  return isOrbVisible() ? hideOrbWindow() : showOrbWindow();
+  if (isOrbVisible()) {
+    orbUserEnabled = false;
+    return hideOrbWindow();
+  }
+  orbUserEnabled = true;
+  return showOrbWindow();
 }
 
 function setOrbSize(preset: OrbSizePreset): { visible: boolean; size: OrbSizePreset; side: "left" | "right" } {
@@ -524,8 +592,23 @@ function setOrbSize(preset: OrbSizePreset): { visible: boolean; size: OrbSizePre
 }
 
 ipcMain.handle("orb:toggle", () => toggleOrbWindow());
-ipcMain.handle("orb:show", () => showOrbWindow());
-ipcMain.handle("orb:hide", () => hideOrbWindow());
+ipcMain.handle("orb:show", () => { orbUserEnabled = true; return showOrbWindow(); });
+ipcMain.handle("orb:hide", () => { orbUserEnabled = false; return hideOrbWindow(); });
+ipcMain.handle("orb:set-always-visible", (_e, on: unknown) => {
+  orbAlwaysVisible = Boolean(on);
+  syncOrbVisibility();
+  return orbAlwaysVisible;
+});
+ipcMain.handle("orb:set-game-mode", (_e, on: unknown, opts?: { enabled?: unknown; position?: unknown }) => {
+  orbGameMode = Boolean(on);
+  if (opts && typeof opts.enabled === "boolean") orbGameEnabled = opts.enabled;
+  if (opts && typeof opts.position === "string" &&
+      (opts.position === "top-center" || opts.position === "top-left" || opts.position === "top-right" || opts.position === "bottom-right")) {
+    orbGamePosition = opts.position;
+  }
+  syncOrbVisibility();
+  return { gameMode: orbGameMode, enabled: orbGameEnabled, position: orbGamePosition };
+});
 ipcMain.handle("orb:set-size", (_e, preset: unknown) =>
   setOrbSize(preset === "S" || preset === "M" || preset === "L" ? preset : "M"),
 );
@@ -895,7 +978,7 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
     createStage();
     await loadPage(win);
     if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS) {
-      showOrbWindow();
+      syncOrbVisibility();
     }
   });
   app.on("before-quit", () => {

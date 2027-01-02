@@ -30,7 +30,7 @@ export class HtmlAudioEngine implements AudioEngine {
   private master: GainNode | null = null;
   private duck: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
-  private volume = 1;
+  private volume = 0.38;
   private muted = false;
   private timeCb: (p: number, d: number) => void = () => {};
   private endedCb: () => void = () => {};

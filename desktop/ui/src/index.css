@@ -112,8 +112,8 @@ body {
 
 /* Мягкое затухание верхнего/нижнего края при прокрутке чата */
 .chat-scroll-fade {
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 18px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 12px, #000 calc(100% - 10px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 12px, #000 calc(100% - 10px), transparent 100%);
 }
 
 /* ── Живой эквалайзер активного трека ── */
@@ -150,8 +150,23 @@ body .react-grid-item > .react-resizable-handle {
 body .react-grid-item:hover > .react-resizable-handle {
   opacity: 1;
 }
-body .react-grid-item > .react-resizable-handle::after {
-  display: none;
+body .board-editing .react-grid-item > .react-resizable-handle-se::before,
+body .board-editing .react-grid-item > .react-resizable-handle-sw::before,
+body .board-editing .react-grid-item > .react-resizable-handle-ne::before,
+body .board-editing .react-grid-item > .react-resizable-handle-nw::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 3px;
+  border: 2px solid rgba(255, 100, 164, 0.75);
+  opacity: 0.85;
+}
+body .board-editing .react-grid-item > .react-resizable-handle-se::before { border-top: 0; border-left: 0; }
+body .board-editing .react-grid-item > .react-resizable-handle-sw::before { border-top: 0; border-right: 0; }
+body .board-editing .react-grid-item > .react-resizable-handle-ne::before { border-bottom: 0; border-left: 0; }
+body .board-editing .react-grid-item > .react-resizable-handle-nw::before { border-bottom: 0; border-right: 0; }
+body .board-editing .react-grid-item > .react-resizable-handle {
+  opacity: 0.85;
 }
 body .react-grid-item > .react-resizable-handle-se,
 body .react-grid-item > .react-resizable-handle-sw,

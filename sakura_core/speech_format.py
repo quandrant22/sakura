@@ -166,8 +166,96 @@ def spell_date_ordinals_for_tts(text: str) -> str:
     return _DAY_BEFORE_MONTH_RE.sub(_repl, text)
 
 
-def prepare_for_tts(text: str, *, current_year: int | None = None) -> str:
-    """Полная подготовка текста к озвучке в TTS (даты/сокращения + порядковые числительные)."""
+# Порядковые числительные (средний род) для озвучки нумерованных списков в TTS:
+# «1. Текст» → «Первое: Текст», «2) Текст» → «Второе: Текст» и т.д.
+_LIST_ORDINALS_NEUT: dict[int, str] = {
+    1: "Первое",
+    2: "Второе",
+    3: "Третье",
+    4: "Четвёртое",
+    5: "Пятое",
+    6: "Шестое",
+    7: "Седьмое",
+    8: "Восьмое",
+    9: "Девятое",
+    10: "Десятое",
+    11: "Одиннадцатое",
+    12: "Двенадцатое",
+    13: "Тринадцатое",
+    14: "Четырнадцатое",
+    15: "Пятнадцатое",
+    16: "Шестнадцатое",
+    17: "Семнадцатое",
+    18: "Восемнадцатое",
+    19: "Девятнадцатое",
+    20: "Двадцатое",
+}
+
+# Строго маркер нумерованного списка в начале строки (не трогает 1.5, v2.0.0, 01.01.2027, числа в тексте):
+# Допускает: «1. Текст», «2) Текст», «3 — Текст», «4 - Текст» (после маркера обязательно пробел и не-цифра/текст).
+_NUMBERED_ITEM_RE = re.compile(
+    r"(?m)^[ \t]*(\d{1,3})(?:\.|(?:\))|[ \t]*[—–-])[ \t]+(?=\S)"
+)
+_MD_HEADING_RE = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_MD_BULLET_RE = re.compile(r"(?m)^[ \t]*(?:[-*•–—])[ \t]+(?=\S)")
+
+
+def normalize_lists_and_markdown_for_tts(text: str) -> str:
+    """Преобразует нумерованные списки в «Первое: ... Второе: ...» и мягко чистит Markdown
+    СТРОГО для синтеза речи (не изменяя Markdown в чате).
+
+    Не трогает десятичные дроби (1.5, 3.14), версии (v2.0.0), даты (01.01.2027) и числа внутри предложений.
+    """
     if not text:
         return text
-    return spell_date_ordinals_for_tts(humanize_dates_and_abbrevs(text, current_year=current_year))
+
+    out = text
+    # 1. Заголовки Markdown: ### Заголовок → Заголовок.
+    def _heading(m: re.Match[str]) -> str:
+        body = m.group(1).strip()
+        if body and body[-1] not in ".!?:…":
+            body += "."
+        return body
+
+    out = _MD_HEADING_RE.sub(_heading, out)
+
+    # 2. Нумерованные пункты в начале строки: 1. Текст / 2) Текст / 3 — Текст → Первое: Текст
+    def _num_item(m: re.Match[str]) -> str:
+        n = int(m.group(1))
+        if n <= 0:
+            return m.group(0)
+        word = _LIST_ORDINALS_NEUT.get(n)
+        return f"{word}: " if word else f"Пункт {n}: "
+
+    out = _NUMBERED_ITEM_RE.sub(_num_item, out)
+
+    # 3. Маркированные списки (- / • / *) в начале строки → чистый текст с паузой
+    out = _MD_BULLET_RE.sub("", out)
+
+    # 4. Оставшаяся инлайн-разметка Markdown (**жирный**, *курсив*, `код`)
+    out = re.sub(r"\*\*([^*]+)\*\*", r"\1", out)
+    out = re.sub(r"__([^_]+)__", r"\1", out)
+    out = re.sub(r"`([^`]+)`", r"\1", out)
+    out = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", out)
+
+    # 5. Переносы строк между пунктами превращаем в естественную паузу (точку/пробел),
+    # не добавляя лишнюю точку к однострочному тексту или последней строке без точки.
+    if "\n" not in out:
+        return out.strip()
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return lines[0] if lines else ""
+    joined: list[str] = []
+    for idx, ln in enumerate(lines):
+        if idx < len(lines) - 1 and ln[-1] not in ".!?:…;":
+            ln += "."
+        joined.append(ln)
+    return " ".join(joined)
+
+
+def prepare_for_tts(text: str, *, current_year: int | None = None) -> str:
+    """Полная подготовка текста к озвучке в TTS (списки/Markdown + даты/сокращения + порядковые числительные)."""
+    if not text:
+        return text
+    step1 = normalize_lists_and_markdown_for_tts(text)
+    return spell_date_ordinals_for_tts(humanize_dates_and_abbrevs(step1, current_year=current_year))

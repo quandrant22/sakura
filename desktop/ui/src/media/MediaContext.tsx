@@ -72,7 +72,7 @@ export function MediaProvider({ client, children }: { client: CoreClient; childr
         case "media_settings": {
           const s = (ev as unknown as { settings: MediaSettings }).settings;
           meta.setState({ settings: s });
-          music.getState().setCrossfade(s.crossfade_s);
+          music.getState().hydrateFromSettings(s);
           void bridge().media.setProxy(s.youtube_proxy ?? "");
           break;
         }

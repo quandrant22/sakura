@@ -108,6 +108,9 @@ const api = {
     toggle: (): Promise<boolean> => ipcRenderer.invoke("orb:toggle"),
     show: (): Promise<boolean> => ipcRenderer.invoke("orb:show"),
     hide: (): Promise<boolean> => ipcRenderer.invoke("orb:hide"),
+    setAlwaysVisible: (on: boolean): Promise<boolean> => ipcRenderer.invoke("orb:set-always-visible", on),
+    setGameMode: (on: boolean, opts?: { enabled?: boolean; position?: string }): Promise<{ gameMode: boolean; enabled: boolean; position: string }> =>
+      ipcRenderer.invoke("orb:set-game-mode", on, opts),
     setSize: (preset: "S" | "M" | "L"): Promise<{ visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }> =>
       ipcRenderer.invoke("orb:set-size", preset),
     focusMain: (): Promise<void> => ipcRenderer.invoke("orb:focus-main"),

@@ -54,7 +54,11 @@ describe("музыкальный плеер", () => {
     const m = createMusicStore(core, eng);
     await m.getState().playTracks([tr(1), tr(2), tr(3)], 0);
     await vi.waitFor(() => expect(eng.log).toContain("preload http://m/2"));
-    expect(eng.log[0]).toBe("load http://m/1");
+    // Громкость применяется к аудио-бэкенду ДО загрузки и старта первого трека (без хлопка на 100%)
+    const volIdx = eng.log.indexOf("vol 0.38");
+    const loadIdx = eng.log.indexOf("load http://m/1");
+    expect(volIdx).toBeGreaterThanOrEqual(0);
+    expect(loadIdx).toBeGreaterThan(volIdx);
     expect(m.getState().status).toBe("playing");
     expect(core.states()[0]).toMatchObject({ player: "music", status: "playing", title: "T1", track_id: 1, new_track: true });
   });
@@ -125,7 +129,8 @@ describe("музыкальный плеер", () => {
     await c("seekBy", 10);
     expect(eng.log).toContain("seek 60");
     await c("volumeBy", -30);
-    expect(m.getState().volume).toBeCloseTo(0.5);
+    expect(m.getState().volume).toBeCloseTo(0.08);
+    expect(core.calls.some((x) => x.type === "media_settings" && x.payload.key === "music_volume")).toBe(true);
     await c("mute");
     expect(m.getState().muted).toBe(true);
     await c("shuffle");

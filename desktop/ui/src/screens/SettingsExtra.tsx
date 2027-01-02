@@ -51,7 +51,7 @@ export function SoundSection() {
   }, [client]);
   const setDevice = (key: string, value: unknown) =>
     client.call("settings_set", { key, value }).then(() =>
-      setMsg(key === "input_device" ? "Микрофон сохранён и переподключается." : "Сохранено. Применится после перезапуска ядра."),
+      setMsg(key === "input_device" ? "Микрофон сохранён и переподключается." : "Устройство вывода обновлено на лету."),
       (e: unknown) => setMsg(errorText(e)));
   const setVol = (key: string, value: number) =>
     client.call("settings_set", { key, value }).then(() => setMsg("Громкость обновлена."),

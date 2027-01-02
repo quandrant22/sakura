@@ -665,9 +665,12 @@ class Player:
             return len(self._buf)
 
     def switch_device(self, device_id=None):
-        if device_id is not None:
-            import os
-            os.environ["AUDIO_OUTPUT_DEVICE"] = str(device_id)
+        """Бесшовное переключение устройства вывода голоса на лету (без перезапуска ядра)."""
+        import os
+        val = "default" if (device_id is None or str(device_id).strip() == "") else str(device_id).strip()
+        config.AUDIO_OUTPUT_DEVICE = val
+        os.environ["AUDIO_OUTPUT_DEVICE"] = val
+        log.info("[voice] переключение устройства вывода на лету: %r", val)
         self._open_stream()
 
     def is_playing(self) -> bool:

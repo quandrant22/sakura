@@ -1,7 +1,7 @@
 // Экран «Медиа → Музыка»: медиатека (Треки / Альбомы / Исполнители / Плейлисты,
 // Яндекс.Музыка при MUSIC_YANDEX=1), поиск, сканирование, очередь с перетаскиванием.
 import { GripVertical, ListMusic, ListPlus, Music2, RefreshCw, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { List, type RowComponentProps } from "react-window";
 
 import { errorText } from "../../store";
@@ -201,37 +201,138 @@ export function MusicView({ initialView = "tracks", initialQuery = "", initialYa
   );
 }
 
-function QueuePanel() {
-  const queue = useMusic((s) => s.queue);
+interface QueueRowProps {
+  items: Track[];
+  order: number[];
+  activeIndex: number;
+  onDragStart(i: number): void;
+  onDropAt(i: number): void;
+  onPlayAt(i: number): void;
+  onRemove(i: number): void;
+}
+
+const QueueRowInner = memo(function QueueRowInner({
+  index, items, order, activeIndex, onDragStart, onDropAt, onPlayAt, onRemove,
+}: QueueRowProps & { index: number }) {
+  const realIndex = order[index] ?? index;
+  const t = items[realIndex];
+  if (!t) return null;
+  const active = realIndex === activeIndex;
+  return (
+    <div
+      role="listitem"
+      data-track-id={String(t.id)}
+      draggable
+      onDragStart={() => onDragStart(realIndex)}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={() => onDropAt(realIndex)}
+      className={"group relative flex h-full min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-sm transition-colors " +
+        (active ? "border border-accent/30 bg-accent/[0.12] text-accent-light" : "border border-transparent text-ink hover:bg-white/[0.05]")}
+    >
+      <GripVertical size={14} className="shrink-0 cursor-grab text-ink-dim" aria-hidden="true" />
+      <button
+        type="button"
+        onClick={() => onPlayAt(realIndex)}
+        title={`${t.title} — ${t.artist}`}
+        className="min-w-0 flex-1 text-left group-hover:pr-6"
+        aria-label={`${t.title} — ${t.artist}`}
+      >
+        <span className="block truncate leading-tight">{t.title}</span>
+        <span className="block truncate text-xs leading-tight text-ink-dim">{t.artist}</span>
+      </button>
+      <button
+        type="button"
+        aria-label="Убрать из очереди"
+        onClick={() => onRemove(realIndex)}
+        className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg bg-panel2/90 p-1 text-ink-dim opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+});
+
+function QueueRow({ style, ariaAttributes: _a, ...rest }: RowComponentProps<QueueRowProps>) {
+  return (
+    <div style={style} className="px-2 py-0.5">
+      <QueueRowInner {...rest} />
+    </div>
+  );
+}
+
+const QueuePanel = memo(function QueuePanel() {
+  const items = useMusic((s) => s.queue.items);
+  const queueOrder = useMusic((s) => s.queue.order);
+  const shuffle = useMusic((s) => s.queue.shuffle);
+  const activeIndex = useMusic((s) => s.queue.index);
   const playAt = useMusic((s) => s.playAt);
   const move = useMusic((s) => s.move);
   const remove = useMusic((s) => s.remove);
-  const [drag, setDrag] = useState<number | null>(null);
+  const dragRef = useRef<number | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [listHeight, setListHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = (raw: number) => {
+      const next = Math.floor(raw);
+      if (next <= 0) return;
+      setListHeight((prev) => (prev !== null && Math.abs(prev - next) < 2 ? prev : next));
+    };
+    update(el.clientHeight);
+    const ro = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height;
+      if (typeof h === "number") update(h);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [items.length]);
+
+  const order = useMemo(
+    () => (shuffle && queueOrder.length === items.length ? queueOrder : items.map((_, i) => i)),
+    [shuffle, queueOrder, items],
+  );
+
+  const onDragStart = useCallback((i: number) => { dragRef.current = i; }, []);
+  const onDropAt = useCallback((i: number) => {
+    if (dragRef.current !== null) move(dragRef.current, i);
+    dragRef.current = null;
+  }, [move]);
+  const onPlayAt = useCallback((i: number) => { void playAt(i); }, [playAt]);
+  const onRemove = useCallback((i: number) => { remove(i); }, [remove]);
+
+  const rowProps = useMemo<QueueRowProps>(() => ({
+    items,
+    order,
+    activeIndex,
+    onDragStart,
+    onDropAt,
+    onPlayAt,
+    onRemove,
+  }), [items, order, activeIndex, onDragStart, onDropAt, onPlayAt, onRemove]);
+
   return (
-    <section className="liquid-glass flex w-[clamp(220px,20vw,300px)] shrink-0 flex-col rounded-panel" aria-label="Очередь">
-      <header className="border-b border-white/[0.05] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-ink">
-        Очередь <span className="ml-1 font-mono font-normal tabular-nums text-ink-dim">{queue.items.length || ""}</span>
+    <section className="liquid-glass flex min-h-0 w-[clamp(220px,20vw,300px)] shrink-0 flex-col rounded-panel" aria-label="Очередь">
+      <header className="flex items-center justify-between border-b border-white/[0.05] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-ink">
+        <span>Очередь</span>
+        <span className="font-mono font-normal tabular-nums text-ink-dim">
+          {items.length ? `${items.length}` : ""}
+        </span>
       </header>
-      {queue.items.length === 0 ? (
+      {items.length === 0 ? (
         <EmptyState text="Очередь пуста — выберите трек" />
       ) : (
-        <ol className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-          {queue.items.map((t, i) => (
-            <li key={`${t.id}-${i}`} draggable onDragStart={() => setDrag(i)} onDragOver={(e) => e.preventDefault()}
-                onDrop={() => { if (drag !== null) move(drag, i); setDrag(null); }}
-                className={"group flex items-center gap-2 rounded-xl px-2 py-1.5 text-sm transition-colors " + (i === queue.index ? "border border-accent/30 bg-accent/[0.12] text-accent-light" : "border border-transparent text-ink hover:bg-white/[0.05]")}>
-              <GripVertical size={14} className="shrink-0 cursor-grab text-ink-dim" aria-hidden="true" />
-              <button type="button" onClick={() => void playAt(i)}
-                      className="min-w-0 flex-1 text-left" aria-label={`${t.title} — ${t.artist}`}>
-                <span className="block truncate">{t.title}</span>
-                <span className="block truncate text-xs text-ink-dim">{t.artist}</span>
-              </button>
-              <button type="button" aria-label="Убрать из очереди" onClick={() => remove(i)}
-                      className="text-ink-dim opacity-0 hover:text-ink group-hover:opacity-100"><X size={14} /></button>
-            </li>
-          ))}
-        </ol>
+        <div ref={wrapRef} role="list" className="min-h-0 flex-1 overflow-hidden py-1">
+          <List
+            rowComponent={QueueRow}
+            rowCount={order.length}
+            rowHeight={48}
+            rowProps={rowProps}
+            style={{ height: listHeight ?? "100%", width: "100%" }}
+          />
+        </div>
       )}
     </section>
   );
-}
+});

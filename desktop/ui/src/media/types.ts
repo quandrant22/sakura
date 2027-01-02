@@ -60,6 +60,10 @@ export interface MediaSettings {
   youtube_mode: "embedded" | "remote";
   youtube_proxy: string;
   music_yandex: boolean;
+  music_volume?: number;
+  music_muted?: boolean;
+  music_shuffle?: boolean;
+  music_repeat?: RepeatMode;
   yandex_note?: string;
   media_origin?: string | null;
 }

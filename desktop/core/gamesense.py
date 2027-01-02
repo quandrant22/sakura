@@ -42,9 +42,11 @@ class GameSenseDetector:
         self,
         on_event: Optional[Callable[[GameSenseEvent], None]] = None,
         cooldown: float = 2.5,
+        enable_hp_alerts: bool = False,
     ):
         self.on_event = on_event or (lambda ev: log.info("GameSense Event: %s (%f)", ev.kind, ev.strength))
         self.cooldown = cooldown
+        self.enable_hp_alerts = enable_hp_alerts
         self.last_event_time: dict[str, float] = {
             "hurt": 0.0,
             "flash": 0.0,
@@ -111,7 +113,12 @@ class GameSenseDetector:
         green = sample[:, :, 1].astype(np.float32)
         red = sample[:, :, 2].astype(np.float32)
 
-        mean_val = float(np.mean((blue + green + red) / 3.0))
+        luma = (blue + green + red) / 3.0
+        mean_val = float(np.mean(luma))
+        std_val = float(np.std(luma))
+        # Чёрный или однотонный кадр — полностью отбрасываем (никогда не трактуем как 0 HP или смерть)
+        if mean_val < 3.0 or std_val < 2.0:
+            return []
 
         # 1. Dark / Death: >90% пикселей почти черные (<15) и средняя яркость < 12
         black_pixels = np.sum((red < 15) & (green < 15) & (blue < 15))
@@ -161,9 +168,10 @@ class GameSenseDetector:
             if ts - self.last_event_time["hurt"] >= self.cooldown:
                 events.append(GameSenseEvent(kind="hurt", strength=red_ratio, timestamp=ts, message="Получен урон!"))
 
-        # 4. HP Bar Tracker: полоска здоровья в HUD (Scrap Mechanic, Souls, RPG, Action)
-        hp_events = self._check_health_bar(sample, blue, green, red, ts)
-        events.extend(hp_events)
+        # 4. HP Bar Tracker: ТОЛЬКО если явно включены ХП-алерты (game_hp_alerts=True)
+        if self.enable_hp_alerts:
+            hp_events = self._check_health_bar(sample, blue, green, red, ts)
+            events.extend(hp_events)
 
         self.old_mean = mean_val
         self.old_red_ratio = red_ratio

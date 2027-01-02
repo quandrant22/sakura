@@ -108,23 +108,25 @@ export function CompanionWidget(_props: WidgetProps) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4 text-xs select-none">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4 pt-3 text-xs select-none">
       {/* 1. Header / AI Companion & Husk Bridge */}
-      <div className="relative overflow-hidden rounded-2xl border border-white/[0.06] bg-gradient-to-br from-panel2/90 via-panel2/60 to-panel/80 p-3 shadow-soft backdrop-blur-md transition-all duration-300 hover:border-accent/40">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="grid h-7 w-7 place-items-center rounded-xl bg-accent/15 text-accent shadow-[0_0_12px_rgba(255,42,133,0.3)]">
+      <div className="relative shrink-0 overflow-hidden rounded-2xl border border-white/[0.06] bg-gradient-to-br from-panel2/90 via-panel2/60 to-panel/80 p-3 shadow-soft backdrop-blur-md transition-all duration-300 hover:border-accent/40">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="grid h-7 w-7 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent shadow-[0_0_12px_rgba(255,42,133,0.3)]">
               <Bot size={15} />
             </div>
-            <div>
-              <div className="text-xs font-semibold text-ink flex items-center gap-1.5">
-                <span>Companion Suite</span>
-                <span className="text-[10px] text-ink-dim font-normal">(Capri & Husk AI)</span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                <span className="truncate">Companion Suite</span>
+                <span className="hidden truncate text-[10px] font-normal text-ink-dim sm:inline">(Capri &amp; Husk AI)</span>
               </div>
-              <p className="text-[10px] text-ink-dim">Клипы, GameSense, чернила Ink и вызовы</p>
+              <p className="truncate text-[10px] text-ink-dim" title="Клипы, GameSense, чернила Ink и вызовы">
+                Клипы, GameSense, чернила Ink и вызовы
+              </p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-online/20 bg-online/10 px-2 py-0.5 text-[10px] font-medium text-online shadow-sm">
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-online/20 bg-online/10 px-2 py-0.5 text-[10px] font-medium text-online shadow-sm">
             <span className="h-1.5 w-1.5 rounded-full bg-online animate-pulse" />
             Active
           </span>
@@ -133,14 +135,14 @@ export function CompanionWidget(_props: WidgetProps) {
 
       {/* 2. GameSense & Gaming Hero Card */}
       <div
-        className={`relative overflow-hidden rounded-2xl border transition-all duration-300 p-3.5 shadow-soft backdrop-blur-md ${
+        className={`relative shrink-0 overflow-hidden rounded-2xl border transition-all duration-300 p-3 shadow-soft backdrop-blur-md ${
           game
             ? "border-accent/80 bg-accent/10 shadow-[0_0_20px_rgba(255,42,133,0.25)]"
             : "border-line/70 bg-panel2/60 hover:border-line"
         }`}
       >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <div
               className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl transition-all ${
                 game
@@ -151,22 +153,22 @@ export function CompanionWidget(_props: WidgetProps) {
               <Gamepad2 size={16} />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-ink">
-                  {game ? "Игровой режим (GameSense)" : "GameSense"}
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-xs font-semibold text-ink">
+                  {game ? "Игровой режим" : "GameSense"}
                 </span>
                 {game && (
-                  <span className="rounded-full bg-accent/20 px-1.5 py-0.2 text-[9px] font-bold text-accent uppercase tracking-wider animate-pulse">
+                  <span className="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.2 text-[9px] font-bold text-accent uppercase tracking-wider animate-pulse">
                     LIVE
                   </span>
                 )}
                 {recentGameEvent && (
-                  <span className="rounded-full bg-red-500/20 px-1.5 py-0.2 text-[9px] font-bold text-red-400 uppercase tracking-wider animate-bounce">
+                  <span className="shrink-0 rounded-full bg-red-500/20 px-1.5 py-0.2 text-[9px] font-bold text-red-400 uppercase tracking-wider animate-bounce">
                     {recentGameEvent === "hurt" ? "Урон!" : recentGameEvent === "flash" ? "Вспышка!" : "Смерть!"}
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-ink-dim truncate">
+              <p className="truncate text-[10px] text-ink-dim" title={game ? "Анализ экрана: урон, вспышки, авто-клипы и фразы Сакуры" : "Мгновенные выкрики при уроне и буфер клипов MP4"}>
                 {game
                   ? "Анализ экрана: урон, вспышки, авто-клипы и фразы Сакуры"
                   : "Мгновенные выкрики при уроне и буфер клипов MP4"}
@@ -177,7 +179,7 @@ export function CompanionWidget(_props: WidgetProps) {
           <button
             type="button"
             onClick={() => void handleToggleGame()}
-            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-200 cursor-pointer ${
+            className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-200 cursor-pointer ${
               game
                 ? "bg-accent text-white shadow-[0_0_15px_rgba(255,42,133,0.5)] hover:brightness-110 active:scale-95"
                 : "border border-line/80 bg-panel text-ink hover:border-accent hover:text-accent active:scale-95"
@@ -190,14 +192,14 @@ export function CompanionWidget(_props: WidgetProps) {
 
       {/* 3. Discord Call Mode Card */}
       <div
-        className={`relative overflow-hidden rounded-2xl border transition-all duration-300 p-3 shadow-soft backdrop-blur-md ${
+        className={`relative shrink-0 overflow-hidden rounded-2xl border transition-all duration-300 p-3 shadow-soft backdrop-blur-md ${
           callActive
             ? "border-accent/80 bg-accent/10 shadow-[0_0_20px_rgba(255,42,133,0.2)]"
             : "border-white/[0.06] bg-panel2/60 hover:border-line"
         }`}
       >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <div
               className={`grid h-7 w-7 shrink-0 place-items-center rounded-xl transition-all ${
                 callActive
@@ -208,17 +210,17 @@ export function CompanionWidget(_props: WidgetProps) {
               <PhoneCall size={14} />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-ink">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-xs font-semibold text-ink">
                   {callActive ? "В звонке Discord" : "Звонок Discord"}
                 </span>
                 {callActive && (
-                  <span className="rounded-full bg-accent/20 px-1.5 py-0.2 text-[9px] font-bold text-accent uppercase tracking-wider animate-pulse">
+                  <span className="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.2 text-[9px] font-bold text-accent uppercase tracking-wider animate-pulse">
                     LIVE
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-ink-dim truncate">
+              <p className="truncate text-[10px] text-ink-dim">
                 {callActive
                   ? callerName
                     ? `Слушает: ${callerName} · говорит в кабель`
@@ -243,15 +245,15 @@ export function CompanionWidget(_props: WidgetProps) {
       </div>
 
       {/* 4. Interactive Actions (Clips, Screen Ink, Watch) */}
-      <div className="rounded-2xl border border-white/[0.06] bg-panel2/50 p-3 shadow-soft backdrop-blur-md">
+      <div className="shrink-0 rounded-2xl border border-white/[0.06] bg-panel2/50 p-3 shadow-soft backdrop-blur-md">
         <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink">
-          <div className="flex items-center gap-1.5">
-            <Activity size={13} className="text-accent" />
-            <span>Экранный интерактив</span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Activity size={13} className="shrink-0 text-accent" />
+            <span className="truncate">Экранный интерактив</span>
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(66px,1fr))] gap-1.5">
           {/* 1. Clip That */}
           <button
             type="button"
@@ -303,105 +305,105 @@ export function CompanionWidget(_props: WidgetProps) {
       </div>
 
       {/* 5. Audio Routing & Volume Mixer */}
-      <div className="rounded-2xl border border-white/[0.06] bg-panel2/50 p-3 shadow-soft backdrop-blur-md">
-        <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink">
-          <div className="flex items-center gap-1.5">
-            <Sliders size={13} className="text-accent" />
-            <span>Микшер громкости</span>
+      <div className="shrink-0 rounded-2xl border border-white/[0.06] bg-panel2/50 p-3 shadow-soft backdrop-blur-md">
+        <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-ink">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Sliders size={13} className="shrink-0 text-accent" />
+            <span className="truncate">Микшер громкости</span>
           </div>
-          <span className="text-[10px] font-normal text-ink-dim">
+          <span className="shrink-0 text-[10px] font-normal text-ink-dim">
             {callActive ? "Кабель активен" : "Кабель заглушен"}
           </span>
         </div>
 
         <div className="flex flex-col gap-2">
           {/* Headphones Slider */}
-          <div className="flex items-center justify-between gap-3 rounded-xl bg-panel/70 px-2.5 py-1.5 border border-white/[0.06]">
-            <div className="flex items-center gap-2 min-w-0">
-              <Headphones size={13} className="text-accent shrink-0" />
-              <span className="text-[11px] text-ink font-medium">Наушники:</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={voiceVol}
-                aria-label="Громкость в наушниках"
-                onChange={(e) => updateVol("voice_volume", Number(e.target.value))}
-                className="h-1.5 w-24 cursor-pointer accent-accent"
-              />
-              <span className="w-8 text-right font-mono text-[11px] font-semibold tabular-nums text-accent-light">
+          <div className="flex flex-col gap-1.5 rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Headphones size={13} className="shrink-0 text-accent" />
+                <span className="truncate text-[11px] font-medium text-ink" title="Наушники">Наушники</span>
+              </div>
+              <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-accent-light">
                 {voiceVol}%
               </span>
             </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={voiceVol}
+              aria-label="Громкость в наушниках"
+              onChange={(e) => updateVol("voice_volume", Number(e.target.value))}
+              className="h-1.5 w-full cursor-pointer accent-accent"
+            />
           </div>
 
           {/* Cable Slider */}
           <div
-            className={`flex items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 border transition-all ${
+            className={`flex flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition-all ${
               callActive
-                ? "bg-accent/10 border-accent/40"
-                : "bg-panel/70 border-white/[0.06] opacity-80"
+                ? "border-accent/40 bg-accent/10"
+                : "border-white/[0.06] bg-panel/70 opacity-80"
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <Volume2
-                size={13}
-                className={callActive ? "text-accent shrink-0" : "text-ink-dim shrink-0"}
-              />
-              <span className="text-[11px] text-ink font-medium">Discord кабель:</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={cableVol}
-                aria-label="Громкость в Discord кабеле"
-                onChange={(e) => updateVol("cable_volume", Number(e.target.value))}
-                className="h-1.5 w-24 cursor-pointer accent-accent"
-              />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Volume2
+                  size={13}
+                  className={callActive ? "shrink-0 text-accent" : "shrink-0 text-ink-dim"}
+                />
+                <span className="truncate text-[11px] font-medium text-ink" title="Discord кабель">Discord кабель</span>
+              </div>
               <span
-                className={`w-8 text-right font-mono text-[11px] font-semibold tabular-nums ${
+                className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${
                   callActive ? "text-accent-light" : "text-ink-dim"
                 }`}
               >
                 {cableVol}%
               </span>
             </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={cableVol}
+              aria-label="Громкость в Discord кабеле"
+              onChange={(e) => updateVol("cable_volume", Number(e.target.value))}
+              className="h-1.5 w-full cursor-pointer accent-accent"
+            />
           </div>
         </div>
       </div>
 
       {/* 6. Health & Care Metrics */}
-      <div className="rounded-2xl border border-white/[0.06] bg-panel2/50 p-3 shadow-soft backdrop-blur-md">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 font-semibold text-ink text-xs">
-            <HeartPulse size={13} className="text-accent" />
-            <span>Забота о здоровье (Care)</span>
+      <div className="shrink-0 rounded-2xl border border-white/[0.06] bg-panel2/50 p-3 shadow-soft backdrop-blur-md">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-ink">
+            <HeartPulse size={13} className="shrink-0 text-accent" />
+            <span className="truncate">Забота о здоровье (Care)</span>
           </div>
-          <Sparkles size={12} className="text-accent" />
+          <Sparkles size={12} className="shrink-0 text-accent" />
         </div>
 
-        <div className="grid grid-cols-2 gap-2 text-[11px]">
-          <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
-            <span className="text-ink-dim">💧 Вода</span>
-            <span className="font-semibold text-online">В норме</span>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(115px,1fr))] gap-2 text-[11px]">
+          <div className="flex items-center justify-between gap-1.5 rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
+            <span className="truncate text-ink-dim">💧 Вода</span>
+            <span className="shrink-0 font-semibold text-online">В норме</span>
           </div>
-          <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
-            <span className="text-ink-dim">🧘 Разминка</span>
-            <span className="font-semibold text-ink">~45 мин</span>
+          <div className="flex items-center justify-between gap-1.5 rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
+            <span className="truncate text-ink-dim">🧘 Разминка</span>
+            <span className="shrink-0 font-semibold text-ink">~45 мин</span>
           </div>
-          <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
-            <span className="text-ink-dim">👀 Глаза 20/20</span>
-            <span className="font-semibold text-accent">Активно</span>
+          <div className="flex items-center justify-between gap-1.5 rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
+            <span className="truncate text-ink-dim">👀 Глаза 20/20</span>
+            <span className="shrink-0 font-semibold text-accent">Активно</span>
           </div>
-          <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
-            <span className="text-ink-dim">🌙 Сон</span>
-            <span className="font-semibold text-ink">до 01:00</span>
+          <div className="flex items-center justify-between gap-1.5 rounded-xl border border-white/[0.06] bg-panel/70 px-2.5 py-1.5">
+            <span className="truncate text-ink-dim">🌙 Сон</span>
+            <span className="shrink-0 font-semibold text-ink">до 01:00</span>
           </div>
         </div>
       </div>

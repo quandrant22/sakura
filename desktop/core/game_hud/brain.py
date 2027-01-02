@@ -27,11 +27,17 @@ class GameHudDirector:
         self,
         on_event: Optional[Callable[[str, str], None]] = None,
         on_state_update: Optional[Callable[[dict], None]] = None,
-        fps: float = 3.0,
+        fps: float = 2.0,
+        is_hp_alerts_enabled: Optional[Callable[[], bool]] = None,
+        is_proactive_enabled: Optional[Callable[[], bool]] = None,
+        is_game_focused: Optional[Callable[[], bool]] = None,
     ):
         self.on_event = on_event or (lambda kind, detail: log.info("[hud_brain] Event: %s (%s)", kind, detail))
         self.on_state_update = on_state_update or (lambda state_dict: None)
         self.fps = fps
+        self.is_hp_alerts_enabled = is_hp_alerts_enabled or (lambda: False)
+        self.is_proactive_enabled = is_proactive_enabled or (lambda: False)
+        self.is_game_focused = is_game_focused or (lambda: True)
         self.active = False
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
@@ -47,17 +53,19 @@ class GameHudDirector:
         self.last_state: Optional[GameState] = None
         self.last_sent_state: Optional[GameState] = None
         self.last_heartbeat_time: float = 0.0
-        self.heartbeat_interval: float = 12.0  # Редкий heartbeat (12 сек)
+        self.heartbeat_interval: float = 120.0  # Редкий heartbeat (120 сек, не жжёт токены)
+        self._prev_thumb: Optional[np.ndarray] = None
+        self._last_valid_hp: Optional[float] = None
 
-        # Кулдауны событий
+        # Кулдауны событий (анти-спам)
         self.cooldowns: dict[str, float] = {
-            "low_hp": 15.0,
-            "hurt": 2.5,
-            "out_of_ammo": 10.0,
-            "overspeed": 20.0,
-            "crash": 15.0,
-            "low_fuel": 45.0,
-            "damage": 12.0,
+            "low_hp": 600.0,
+            "hurt": 120.0,
+            "out_of_ammo": 120.0,
+            "overspeed": 120.0,
+            "crash": 120.0,
+            "low_fuel": 600.0,
+            "damage": 180.0,
         }
         self.last_event_time: dict[str, float] = {k: 0.0 for k in self.cooldowns}
         self.low_hp_warned: bool = False
@@ -65,6 +73,19 @@ class GameHudDirector:
 
         # Windows DPI Awareness
         ensure_dpi_aware()
+
+    @staticmethod
+    def is_valid_frame(bgr: Optional[np.ndarray]) -> bool:
+        """Строгая проверка кадра: чёрный (mean < 3) или однотонный (std < 2) кадр отбрасывается."""
+        if bgr is None or not isinstance(bgr, np.ndarray) or bgr.size == 0:
+            return False
+        mean_val = float(np.mean(bgr))
+        if mean_val < 3.0:
+            return False
+        std_val = float(np.std(bgr))
+        if std_val < 2.0:
+            return False
+        return True
 
     def start_session(self, game_key: str, game_name: str, fg_info: Optional[dict] = None):
         """Запуск сессии слежения за игрой."""
@@ -152,6 +173,11 @@ class GameHudDirector:
                 try:
                     state: Optional[GameState] = None
 
+                    # Если проактивные комментарии и ХП-алерты выключены или игра свёрнута — спим (0% CPU/токенов)
+                    if not self.is_game_focused() or (not self.is_proactive_enabled() and not self.is_hp_alerts_enabled()):
+                        time.sleep(1.0)
+                        continue
+
                     # Вариант А: Чтение из TelemetryProvider
                     if self.telemetry_provider:
                         state = self.telemetry_provider.get_state()
@@ -159,8 +185,23 @@ class GameHudDirector:
                     # Вариант Б: Захват экрана и локальный HUD Tracker
                     else:
                         pil_img = grabber.grab()
+                        if pil_img is None:
+                            time.sleep(interval)
+                            continue
                         arr_rgb = np.array(pil_img)
                         bgr = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2BGR)
+                        # Строгая проверка валидности кадра (чёрный / однотонный — отбрасываем!)
+                        if not self.is_valid_frame(bgr):
+                            time.sleep(interval)
+                            continue
+                        # Проверка perceptual diff: если экран статичен, не гоняем трекер/VLM
+                        thumb = cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA).astype(np.float32)
+                        if self._prev_thumb is not None:
+                            diff = float(np.mean(np.abs(thumb - self._prev_thumb)))
+                            if diff < 1.5:
+                                time.sleep(interval)
+                                continue
+                        self._prev_thumb = thumb
 
                         if self.active_profile is None:
                             self.active_profile = self.mapper.get_or_create_profile(
@@ -192,26 +233,36 @@ class GameHudDirector:
             log.info("[hud_brain] Цикл HUD-трекинга завершен")
 
     def _check_triggers(self, state: GameState, now: float):
-        """Проверка пороговых значений и запуск реплик Сакуры с защитой от спама."""
+        """Проверка пороговых значений и запуск реплик Сакуры с жёсткой защитой от ложных ХП и спама."""
         metrics = state.metrics
         trends = state.trends
 
-        # 1. Здоровье: критически мало (low_hp)
-        hp = metrics.get("hp") or metrics.get("hp_bar") or metrics.get("health")
-        if hp is not None and isinstance(hp, (int, float)):
-            if hp <= 25.0:
-                if not self.low_hp_warned or (now - self.last_event_time["low_hp"] >= self.cooldowns["low_hp"]):
-                    self.low_hp_warned = True
-                    self.last_event_time["low_hp"] = now
-                    self.on_event("low_hp", f"{int(hp)}% HP")
-            elif hp > 40.0:
-                self.low_hp_warned = False
+        # 1. Здоровье: ТОЛЬКО если явно включены ХП-алерты (game_hp_alerts = True)
+        if self.is_hp_alerts_enabled():
+            hp = metrics.get("hp")
+            if hp is None:
+                hp = metrics.get("hp_bar")
+            if hp is None:
+                hp = metrics.get("health")
+            if hp is not None and isinstance(hp, (int, float)):
+                # Игнорируем ложный 0% HP, если раньше не видели валидное HP > 0
+                if hp == 0 and (self._last_valid_hp is None or self._last_valid_hp <= 0):
+                    hp = None
+                elif hp > 0:
+                    self._last_valid_hp = float(hp)
+            if hp is not None and isinstance(hp, (int, float)):
+                if hp <= 25.0:
+                    if not self.low_hp_warned and (now - self.last_event_time["low_hp"] >= self.cooldowns["low_hp"]):
+                        self.low_hp_warned = True
+                        self.last_event_time["low_hp"] = now
+                        self.on_event("low_hp", f"{int(hp)}% HP")
+                elif hp > 45.0:
+                    self.low_hp_warned = False
 
-            # Резкое падение ХП
-            if trends.get("hp") == "dropping_fast" or trends.get("hp_bar") == "dropping_fast":
-                if now - self.last_event_time["hurt"] >= self.cooldowns["hurt"]:
-                    self.last_event_time["hurt"] = now
-                    self.on_event("hurt", f"резко упало до {int(hp)}%")
+                if trends.get("hp") == "dropping_fast" or trends.get("hp_bar") == "dropping_fast":
+                    if now - self.last_event_time["hurt"] >= self.cooldowns["hurt"]:
+                        self.last_event_time["hurt"] = now
+                        self.on_event("hurt", f"резко упало до {int(hp)}%")
 
         # 2. Патроны: закончились
         ammo = metrics.get("ammo") or metrics.get("ammo_counter")
@@ -251,7 +302,9 @@ class GameHudDirector:
                 self.on_event("damage", f"повреждения {int(dmg)}%")
 
     def _check_diff_broadcast(self, state: GameState, now: float):
-        """Отправка состояния только при реальном изменении (diff) или по таймеру heartbeat."""
+        """Отправка состояния только при включённой проактивности и без недостоверных hp=0 метрик."""
+        if not self.is_proactive_enabled():
+            return
         should_send = False
 
         if state.has_changed_significantly(self.last_sent_state):
@@ -262,14 +315,24 @@ class GameHudDirector:
         if should_send:
             self.last_sent_state = state
             self.last_heartbeat_time = now
+            safe_metrics = dict(state.metrics)
+            # Никогда не подмешиваем недостоверные/нулевые метрики ХП в контекст LLM
+            if not self.is_hp_alerts_enabled():
+                for k in ("hp", "hp_bar", "health", "health_bar"):
+                    safe_metrics.pop(k, None)
+            else:
+                for k in ("hp", "hp_bar", "health", "health_bar"):
+                    v = safe_metrics.get(k)
+                    if isinstance(v, (int, float)) and v <= 0 and (self._last_valid_hp is None or self._last_valid_hp <= 0):
+                        safe_metrics.pop(k, None)
             payload = {
                 "type": "game_state_update",
                 "game_id": state.game_id,
                 "game_name": state.game_name,
                 "source": state.source,
-                "metrics": dict(state.metrics),
+                "metrics": safe_metrics,
                 "trends": dict(state.trends),
-                "summary": state.summary,
+                "summary": state.summary if self.is_hp_alerts_enabled() else "",
                 "timestamp": state.timestamp,
             }
             try:

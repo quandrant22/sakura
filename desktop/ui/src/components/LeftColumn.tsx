@@ -2,6 +2,7 @@
 import { Brain, Cpu, Home, MicOff, Settings as SettingsIcon, UserRound, Workflow } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 
+import { useMediaClient } from "../media/MediaContext";
 import { bridge } from "../bridge";
 import { useT } from "../i18n";
 import type { CoreVisualState } from "../core-gfx/coreFrame";
@@ -165,12 +166,36 @@ export function CoreCard() {
 }
 
 export function MenuCard({ section, onSection }: { section: Section; onSection(s: Section): void }) {
+  const client = useMediaClient();
   const [version, setVersion] = useState(__APP_VERSION__);
+  const [versionHint, setVersionHint] = useState<string>("");
+  const link = useApp((s) => s.link);
   const server = useApp((s) => s.link === "open" && s.server.online);
   const t = useT();
   useEffect(() => {
-    void bridge().version().then((v) => v !== "dev" && setVersion(v));
-  }, []);
+    let alive = true;
+    const applyInfo = (info: { version?: string; branch?: string; commit?: string; source?: string } | null | undefined) => {
+      if (!alive || !info?.version) return;
+      setVersion(info.version);
+      const parts = [info.branch, info.commit, info.source].filter(Boolean);
+      if (parts.length) setVersionHint(parts.join(" · "));
+    };
+    if (link === "open") {
+      void client.call<{ version?: string; branch?: string; commit?: string; source?: string }>("app_version")
+        .then(applyInfo)
+        .catch(() => {});
+    } else {
+      void bridge().version().then((v) => {
+        if (alive && v && v !== "dev" && v !== "1.0.0") setVersion(v);
+      });
+    }
+    const unsub = client.onEvent((ev) => {
+      if (ev.type === "version_updated" && typeof ev.version === "string") {
+        applyInfo(ev as { version?: string; branch?: string; commit?: string; source?: string });
+      }
+    });
+    return () => { alive = false; unsub(); };
+  }, [client, link]);
 
   return (
     <nav
@@ -221,7 +246,9 @@ export function MenuCard({ section, onSection }: { section: Section; onSection(s
       </div>
 
       <div className="mt-auto flex h-7 shrink-0 items-center gap-2 border-t border-white/[0.06] px-2 pt-3 text-xs text-ink-dim">
-        <span className="font-mono text-[11px] tracking-wide text-ink-dim/90">Sakura v{version}</span>
+        <span className="truncate font-mono text-[11px] tracking-wide text-ink-dim/90" title={versionHint ? `Sakura v${version} (${versionHint})` : `Sakura v${version}`}>
+          Sakura v{version}
+        </span>
         <span className="ml-auto flex items-center gap-1.5 text-[11px]">
           <span
             className={

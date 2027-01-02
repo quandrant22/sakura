@@ -281,7 +281,7 @@ export function Chat({ onCollapse }: { onCollapse(): void }) {
         </div>
       )}
 
-      <div ref={listRef} className="chat-scroll-fade flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4" aria-live="polite">
+      <div ref={listRef} className="chat-scroll-fade flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-4 pb-7" aria-live="polite">
         {found ? (
           <div aria-label="Результаты поиска" className="flex flex-col gap-3">
             <div className="text-xs text-ink-dim">Найдено: {found.length}</div>

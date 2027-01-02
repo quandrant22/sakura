@@ -61,6 +61,11 @@ def update_with_rollback(branch: str, data_dir: str, git_fn=git, build_fn=npm_bu
     os.makedirs(data_dir, exist_ok=True)
     with open(pending_path(data_dir), "w", encoding="utf-8") as f:
         json.dump({"prev": prev, "new": new, "ts": clock()}, f)
+    try:
+        from desktop.core.version_provider import write_version_metadata
+        write_version_metadata()
+    except Exception:
+        pass
     return {"updated": True, "restart": True, "detail": "обновлено. Перезапустите Сакуру — если она не запустится, "
                                                          "при следующем запуске вернётся прежняя версия"}
 
@@ -88,10 +93,17 @@ def problem_report(log_dir: str, out_dir: str, extra: dict | None = None, clock=
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(clock()))
     path = os.path.join(out_dir, f"sakura-report-{stamp}.zip")
     try:
-        commit = git("rev-parse", "--short", "HEAD")[1]
-    except (OSError, subprocess.SubprocessError):
-        commit = ""
-    info = {"time": stamp, "commit": commit, "python": sys.version.split()[0], "os": platform.platform(),
+        from desktop.core.version_provider import get_version_info
+        vinfo = get_version_info()
+    except Exception:
+        vinfo = {"version": "", "commit": ""}
+    commit = vinfo.get("commit") or ""
+    if not commit:
+        try:
+            commit = git("rev-parse", "--short", "HEAD")[1]
+        except (OSError, subprocess.SubprocessError):
+            commit = ""
+    info = {"time": stamp, "version": vinfo.get("version", ""), "commit": commit, "python": sys.version.split()[0], "os": platform.platform(),
             **(extra or {})}
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("versions.json", json.dumps(info, ensure_ascii=False, indent=1))

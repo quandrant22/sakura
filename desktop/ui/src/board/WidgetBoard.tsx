@@ -56,10 +56,11 @@ export function WidgetBoard({ galleryOpen, onCloseGallery }: { galleryOpen: bool
     const min = minFor(it.type, bp);
     const max = CATALOG[it.type].max;
     return { i: it.id, x: it.x, y: it.y, w: it.w, h: it.h, minW: min.w, minH: it.collapsed ? it.h : min.h,
-             maxH: it.collapsed ? it.h : undefined, maxW: bp === "lg" ? max?.w : undefined, static: locked || !!it.locked };
-  }), [items, bp, locked]);
+             maxH: it.collapsed ? it.h : undefined, maxW: bp === "lg" ? max?.w : undefined, static: !editing || locked || !!it.locked };
+  }), [items, bp, editing, locked]);
 
   const onLayoutChange = (next: Layout) => {
+    if (!editing || locked) return;
     const changed = next.some((n) => {
       const it = items.find((x) => x.id === n.i);
       return it && (it.x !== n.x || it.y !== n.y || it.w !== n.w || it.h !== n.h);
@@ -92,7 +93,7 @@ export function WidgetBoard({ galleryOpen, onCloseGallery }: { galleryOpen: bool
 
   return (
     <div className="relative h-full min-w-0">
-      <div ref={containerRef} className="h-full min-w-0 overflow-y-auto overflow-x-hidden" aria-label="Доска виджетов"
+      <div ref={containerRef} className={"h-full min-w-0 overflow-y-auto overflow-x-hidden pb-4 " + (editing ? "board-editing" : "")} aria-label="Доска виджетов"
            data-breakpoint={bp}
            onDragOver={(e) => { if (e.dataTransfer.types.includes(GALLERY_MIME)) e.preventDefault(); }}>
         {items.length === 0 && (
@@ -102,17 +103,15 @@ export function WidgetBoard({ galleryOpen, onCloseGallery }: { galleryOpen: bool
         )}
         {mounted && (
           <GridLayout
+            key={`${page.id}-${bp}`}
             width={width}
             layout={gridLayout}
             gridConfig={{ cols: COLS[bp], rowHeight: ROW_HEIGHT, margin: MARGIN, containerPadding: [0, 0] }}
-            dragConfig={{ enabled: !locked, handle: "." + DRAG_HANDLE, cancel: "." + NO_DRAG }}
-            resizeConfig={{ enabled: !locked, handles: HANDLES }}
+            dragConfig={{ enabled: editing && !locked, handle: "." + DRAG_HANDLE, cancel: "." + NO_DRAG }}
+            resizeConfig={{ enabled: editing && !locked, handles: HANDLES }}
             dropConfig={{ enabled: !!drop, defaultItem: dropSize ?? { w: 6, h: 6 } }}
             compactor={mode === "free" ? freeCompactor : packCompactor}
             positionStrategy={absoluteStrategy}
-            // Высота сетки у react-grid-layout включает отступ под последним рядом (+20 px) — без
-            // компенсации раскладка наброска (890 px) давала полосу прокрутки и сужала доску.
-            style={{ marginBottom: -MARGIN[1] }}
             onLayoutChange={onLayoutChange}
             onDragStart={interacting(true)} onDragStop={interacting(false)}
             onResizeStart={interacting(true)} onResizeStop={interacting(false)}

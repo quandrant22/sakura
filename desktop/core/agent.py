@@ -41,10 +41,11 @@ from desktop.core.voice import Player
 
 log = logging.getLogger("sakura.agent")
 
-# Возврат в idle после tts_end: ждём опустошения буфера плеера
-_DRAIN_POLL_SEC = 0.08   # опрос буфера
-_DRAIN_MAX_SEC  = 15.0   # дольше не ждём
-_DRAIN_TAIL_SEC = 0.15   # хвост в звуковой карте после пустого буфера
+# Возврат в idle после tts_end: ждём ПОЛНОГО опустошения буфера плеера (без обрыва длинных реплик на 15с!)
+_DRAIN_POLL_SEC = 0.08    # опрос буфера
+_DRAIN_MAX_SEC  = 600.0   # абсолютный предохранитель (10 мин для длинных объяснений)
+_DRAIN_STALL_SEC = 12.0   # таймаут только если буфер реально перестал уменьшаться
+_DRAIN_TAIL_SEC = 0.15    # хвост в звуковой карте после пустого буфера
 
 # Страховка от зависших состояний (сервер не прислал tts_end / ответ)
 _WATCH_PERIOD_SEC   = 0.5
@@ -287,6 +288,9 @@ class Agent:
         self._abort_flag = False     # аварийный тормоз (abort_all)
         self.browser_agent = None    # desktop.core.browser_agent.BrowserAgent (лениво)
         self.uploads = None          # desktop.core.upload_store.UploadStore (page.upload)
+        from desktop.core.intent_router import ContextualIntentRouter, LastActionMemory
+        self.action_memory = LastActionMemory(ttl_s=25.0)
+        self.intent_router = ContextualIntentRouter(self.action_memory)
 
     @property
     def state(self) -> str:
@@ -333,13 +337,30 @@ class Agent:
                          source: str = "mic"):
         """source — откуда фраза: mic (голос), ui (окно чата), e2e (проверка), api (прочие клиенты)."""
         text = text.strip()
-        if source == "mic":  # таблица замен распознанного (Настройки → Голос): «вал хейм» → «Valheim»
+        if source == "mic":  # словарь фонетических замен + пользовательские замены (Настройки → Голос)
+            from desktop.core.intent_router import DEFAULT_PHONETIC_REPLACEMENTS
             from desktop.core.voice_tuning import apply_replacements
-            text = apply_replacements(text, getattr(self, "stt_replacements", None)).strip()
+            merged_repl = list(DEFAULT_PHONETIC_REPLACEMENTS) + list(getattr(self, "stt_replacements", None) or [])
+            text = apply_replacements(text, merged_repl).strip()
         if not text:
             return
         self.bus.emit("user_text", text=text, source=source)
         self._set_state("thinking")
+
+        # Контекстная маршрутизация коротких уточняющих команд (TTL 25 с: «не то, давай дальше», «ещё раз», «потише»)
+        router = getattr(self, "intent_router", None)
+        loop = getattr(self, "_loop", None)
+        if router is not None and loop is not None and loop.is_running():
+            media_playing = False
+            try:
+                media_playing = bool(self._media_playing())
+            except Exception:
+                media_playing = False
+            routed = router.route(text, media_playing=media_playing)
+            if routed is not None:
+                log.info("[intent_router] локальный перехват %r → %s (%s)", text, routed.command, routed.reason)
+                asyncio.run_coroutine_threadsafe(self._execute_routed_intent(routed), loop)
+                return
 
         # Перехват локальных команд для игр (Scrap Mechanic / SnowRunner)
         if hasattr(self, "hearing") and self.hearing:
@@ -348,7 +369,6 @@ class Agent:
             if hasattr(self.hearing, "_maybe_snowrunner_command") and self.hearing._maybe_snowrunner_command(text):
                 return
 
-        loop = getattr(self, "_loop", None)
         # Перехват любых просьб нарисовать что-либо на экране (Screen Ink) — без нравоучений и морали
         from desktop.core.ink import resolve_drawing_request
         draw_plan = resolve_drawing_request(text)
@@ -873,18 +893,37 @@ class Agent:
             return False
 
     async def _idle_after_playback(self, gen: int, listen=None):
-        """После tts_end: дождаться опустошения буфера, затем idle.
+        """После tts_end: дождаться ПОЛНОГО опустошения буфера, затем idle.
 
-        Если за время ожидания началась новая реплика (_turn_gen
-        изменился) — ничего не делаем. Окно дослушивания открываем
-        только после idle.
+        Не обрывает длинные объяснения по короткому 15с таймауту: пока буфер
+        уменьшается (идёт воспроизведение), ждём до самого конца последнего предложения.
+        Если за время ожидания началась новая реплика (_turn_gen изменился) — выходим.
         """
-        deadline = time.monotonic() + _DRAIN_MAX_SEC
-        while not self.player.is_drained() and time.monotonic() < deadline:
+        now = time.monotonic()
+        abs_deadline = now + _DRAIN_MAX_SEC
+        last_bytes = self.player.buffer_bytes()
+        last_progress = now
+        stop_reason = "completed"
+        while not self.player.is_drained():
+            if self._turn_gen != gen:
+                return
+            now = time.monotonic()
+            cur_bytes = self.player.buffer_bytes()
+            if cur_bytes != last_bytes:
+                last_bytes = cur_bytes
+                last_progress = now
+            if now >= abs_deadline or (now - last_progress) >= _DRAIN_STALL_SEC:
+                stop_reason = "timeout"
+                log.warning(
+                    "[TTS-drain] таймаут доигрывания (осталось %d байт, stall=%.1fс)",
+                    cur_bytes, now - last_progress,
+                )
+                break
             await asyncio.sleep(_DRAIN_POLL_SEC)
         await asyncio.sleep(_DRAIN_TAIL_SEC)
         if self._turn_gen != gen:
             return
+        log.info("[TTS-drain] завершено: stop_reason=%s", stop_reason)
         self._set_state("idle")
         if listen is not None and self._media_playing():
             log.info("[voice] окно дослушивания не открываю: играет музыка или видео")
@@ -959,6 +998,9 @@ class Agent:
         action = _legacy_action(action, arg)
         if action in ("music.play_pause", "music_play_pause", "music:play_pause") and arg in ("pause", "play"):
             action, arg = "music." + arg, ""
+        mem = getattr(self, "action_memory", None)
+        if mem is not None:
+            mem.remember_raw_command(action)
         log.info("command: %s (id=%s)", action.partition(":")[0], cmd_id)
 
         async def _send_ack(res: dict, extra: dict | None = None):
@@ -1515,22 +1557,28 @@ class Agent:
             await asyncio.Event().wait()
             return
 
-        # ── Основной цикл: подключение к VPS ──────────────────────────
-        log.info("[agent] Запускаю подключение к VPS: %s", config.VPS_WS_URL)
+        # ── Основной цикл: подключение к VPS (пересоздание транспорта при hot-reload конфига) ──
         from desktop.core import transport as _tr
-        try:
-            _transport = _tr.make_transport(config.SERVER_TRANSPORT, config.VPS_WS_URL, config.SERVER_CERT_SHA256,
-                                            pubkey_sha256=config.SERVER_PUBKEY_SHA256,
-                                            connect_host=getattr(config, "VPS_CONNECT_HOST", ""))
-            if getattr(config, "VPS_CONNECT_HOST", ""):
-                log.info("[agent] TCP напрямую на %s (имя для TLS — из VPS_WS_URL)", config.VPS_CONNECT_HOST)
-            self.transport = _transport
-        except _tr.TransportError as e:
-            log.error("[agent] транспорт: %s", e)
-            self.bus.emit("agent_alert", text=f"Не удалось подключиться к серверу: {e}")
-            return
+        self._reconnect_event = asyncio.Event()
         _backoff = config.RECONNECT_SEC
         while True:
+            self._reconnect_event.clear()
+            log.info("[agent] Запускаю подключение к VPS: %s", config.VPS_WS_URL)
+            try:
+                _transport = _tr.make_transport(config.SERVER_TRANSPORT, config.VPS_WS_URL, config.SERVER_CERT_SHA256,
+                                                pubkey_sha256=config.SERVER_PUBKEY_SHA256,
+                                                connect_host=getattr(config, "VPS_CONNECT_HOST", ""))
+                if getattr(config, "VPS_CONNECT_HOST", ""):
+                    log.info("[agent] TCP напрямую на %s (имя для TLS — из VPS_WS_URL)", config.VPS_CONNECT_HOST)
+                self.transport = _transport
+            except _tr.TransportError as e:
+                log.error("[agent] транспорт: %s", e)
+                self.bus.emit("agent_alert", text=f"Не удалось подключиться к серверу: {e}")
+                try:
+                    await asyncio.wait_for(self._reconnect_event.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             try:
                 log.info("[agent] Подключаюсь к %s (%s)...", config.VPS_WS_URL, _transport.kind)
                 async with _tr.session(_transport) as ws:
@@ -1554,5 +1602,47 @@ class Agent:
             if self.server_link is not None:
                 self.server_link.on_disconnected()
             self.bus.emit("connection", online=False)
-            await asyncio.sleep(_backoff)
-            _backoff = min(_backoff * 2, 15)
+            if self._reconnect_event.is_set():
+                _backoff = config.RECONNECT_SEC
+                continue
+            try:
+                await asyncio.wait_for(self._reconnect_event.wait(), timeout=_backoff)
+                _backoff = config.RECONNECT_SEC
+            except asyncio.TimeoutError:
+                _backoff = min(_backoff * 2, 15)
+
+    async def _execute_routed_intent(self, routed):
+        """Быстрое локальное выполнение короткой контекстной команды (без обращения к LLM)."""
+        try:
+            self.action_memory.remember(routed.domain, routed.action)
+            media = getattr(self, "media", None)
+            handled = None
+            if media is not None and routed.command.startswith("music:"):
+                handled = await media.handle_command(routed.command, "")
+            if handled is None:
+                await asyncio.to_thread(hands.execute_command, routed.command)
+            self.bus.emit("command_result", action=routed.command, status="done", detail=routed.reply)
+        except Exception as e:
+            log.warning("[intent_router] ошибка выполнения %s: %s", routed.command, e)
+            self.bus.emit("command_result", action=routed.command, status="failed", detail=str(e))
+        finally:
+            self._set_state("idle")
+
+    def reconnect_now(self, reason: str = "config_changed") -> None:
+        """Бесшовное переподключение к VPS с новыми параметрами конфига без перезапуска ядра."""
+        log.info("[agent] hot-reload: переподключение к VPS (%s)", reason)
+        loop = getattr(self, "_loop", None)
+        ws = self._ws
+        ev = getattr(self, "_reconnect_event", None)
+        if ev is not None:
+            if loop and not loop.is_closed():
+                loop.call_soon_threadsafe(ev.set)
+            else:
+                ev.set()
+        if ws is not None and loop and not loop.is_closed():
+            async def _close():
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+            asyncio.run_coroutine_threadsafe(_close(), loop)

@@ -79,6 +79,9 @@ class GameDirector:
         self._lol = None
         self._sense = None
         self.manual_active: bool = False
+        self._fg_event = threading.Event()
+        self._fg_watcher = None
+        self._recent_windows: list[dict] = []
 
         # Game Awareness & Real-Time HUD Tracking
         try:
@@ -86,14 +89,26 @@ class GameDirector:
             self.hud_director = GameHudDirector(
                 on_event=lambda kind, detail: self.on_event(kind, detail, source="hud"),
                 on_state_update=self._on_hud_state_update,
-                fps=3.0,
+                fps=2.0,
+                is_hp_alerts_enabled=lambda: bool(self._get("game_hp_alerts", False)),
+                is_proactive_enabled=lambda: bool(self._get("game_proactive_enabled", False)),
+                is_game_focused=self._is_session_focused,
             )
         except Exception as e:
             log.warning("[games] HUD Director init error: %s", e)
             self.hud_director = None
 
+    def _is_session_focused(self) -> bool:
+        with self._lock:
+            s = self.session
+        if s is None:
+            return False
+        return (self.clock() - s.last_seen) <= 6.0
+
     def _on_hud_state_update(self, payload: dict):
         self.emit(payload)
+        if not bool(self._get("game_proactive_enabled", False)) or not self._is_session_focused():
+            return
         with self._lock:
             s = self.session
         if s is not None:
@@ -126,9 +141,24 @@ class GameDirector:
         t = threading.Thread(target=self._watch_loop, name="game-watch", daemon=True)
         t.start()
         self._threads.append(t)
+        if self._detect is None and os.name == "nt":
+            try:
+                from desktop.core.game_catalog import get_game_catalog
+                threading.Thread(target=get_game_catalog().refresh, name="game-catalog-scan", daemon=True).start()
+            except Exception:
+                pass
+            try:
+                from desktop.core.game_detect import ForegroundWinEventWatcher
+                self._fg_watcher = ForegroundWinEventWatcher(self._fg_event.set)
+                self._fg_watcher.start()
+            except Exception:
+                pass
 
     def stop(self):
         self._stop.set()
+        self._fg_event.set()
+        if self._fg_watcher is not None:
+            self._fg_watcher.stop()
         if self._gsi:
             self._gsi.stop()
         if self._lol:
@@ -157,7 +187,13 @@ class GameDirector:
 
     # ── слежение за активным окном ──
     def _watch_loop(self):
-        while not self._stop.wait(WATCH_S):
+        # Event-driven по SetWinEventHook (мгновенная реакция <= 200 мс) + редкий watchdog 5 с.
+        while not self._stop.is_set():
+            triggered = self._fg_event.wait(timeout=max(WATCH_S, 5.0))
+            if self._stop.is_set():
+                break
+            if triggered:
+                self._fg_event.clear()
             try:
                 self.tick()
             except Exception:  # noqa: BLE001
@@ -212,10 +248,20 @@ class GameDirector:
     def tick(self):
         now = self.clock()
         game, fg = self.detect()
+        if fg and fg.get("exe"):
+            exe_low = str(fg["exe"]).strip().lower()
+            if exe_low:
+                with self._lock:
+                    self._recent_windows = [w for w in self._recent_windows if w.get("exe") != exe_low]
+                    self._recent_windows.insert(0, {
+                        "exe": exe_low,
+                        "title": str(fg.get("title") or exe_low)[:80],
+                        "is_game": game is not None,
+                    })
+                    self._recent_windows = self._recent_windows[:6]
         with self._lock:
             s = self.session
-            auto_default = True if self.bus is None else False
-            auto_activate = bool(self._get("game_auto_activate", auto_default))
+            auto_activate = bool(self._get("game_auto_activate", True))
             allowed = auto_activate or self.manual_active
 
         if game is not None:
@@ -323,7 +369,16 @@ class GameDirector:
         self.emit({"type": "game_event", "event": kind, "text": detail or "", "source": source})
         if kind in AUTOCLIP_EVENTS and self._get("game_autoclip", True):
             threading.Thread(target=self._autoclip, args=(s, kind), daemon=True).start()
-        if s.gate.should_speak(s.level, kind, now):
+        # Жёсткий стоп спаму: проактивные реплики в игре по умолчанию выключены (game_proactive_enabled=False).
+        proactive_on = bool(self._get("game_proactive_enabled", False))
+        if not proactive_on:
+            return
+        # Если игра свёрнута / не в фокусе — не дёргаем LLM.
+        if not self._is_session_focused():
+            return
+        cooldown_s = max(120.0, float(self._get("game_proactive_cooldown_s", 120) or 120))
+        hp_alerts = bool(self._get("game_hp_alerts", False))
+        if s.gate.should_speak(s.level, kind, now, min_cooldown_s=cooldown_s, allow_hp_alerts=hp_alerts):
             self._send("game_event", s, {"event": kind, "event_text": SPEAK_TEXT.get(kind, kind), "detail": detail,
                                          "source": source})
 
@@ -360,7 +415,10 @@ class GameDirector:
         except Exception:  # noqa: BLE001
             return
         grabber = FastGrabber()
-        detector = GameSenseDetector(on_event=lambda ev: self.on_event(ev.kind, "", source="sense"))
+        detector = GameSenseDetector(
+            on_event=lambda ev: self.on_event(ev.kind, "", source="sense"),
+            enable_hp_alerts=bool(self._get("game_hp_alerts", False)),
+        )
         clip_every = 1.0 / CLIP_FPS
         sense_every = 1.0 / SENSE_FPS
         last_clip = last_sense = 0.0
@@ -456,21 +514,20 @@ class GameDirector:
         except Exception:  # noqa: BLE001
             return
         s.exclusive_warned = True
-        log.info("[games] %s — эксклюзивный полноэкранный режим (%s)", s.game.name, adv.get("fix"))
+        # КАТЕГОРИЧЕСКИ НЕ озвучиваем через TTS, НЕ пишем в чат и НЕ шлём в LLM!
+        # Только 1 раз за сессию тихая запись в лог и немой бейдж в интерфейсе.
+        log.info("[games] %s — эксклюзивный полноэкранный режим (тихий бейдж, без TTS/LLM, fix=%s)", s.game.name, adv.get("fix"))
         self.emit({"type": "fullscreen_hint", "game": s.game.name, "key": s.game.key, "path": s.game.path, **adv})
-        self.emit({"type": "notify", "text": adv["text"], "level": "warn"})
-        # Поверх эксклюзивной игры всплывашку не видно — совет голосом (один раз за сессию, кроме «Молчит»).
-        if s.level != "silent":
-            self._send("game_event", s, {"event": "fullscreen_blocked", "say": adv["text"]})
 
     def snapshot(self) -> dict:
         with self._lock:
             s = self.session
             manual = self.manual_active
-            auto = bool(self._get("game_auto_activate", False))
+            auto = bool(self._get("game_auto_activate", True))
+            recent = list(self._recent_windows)
         if s is None:
-            return {"active": False, "manual_mode": manual, "auto_activate": auto}
-        return {"active": True, "manual_mode": manual, "auto_activate": auto,
+            return {"active": False, "manual_mode": manual, "auto_activate": auto, "recent_windows": recent}
+        return {"active": True, "manual_mode": manual, "auto_activate": auto, "recent_windows": recent,
                 "game": s.game.name, "key": s.game.key, "level": s.level, "reason": s.game.reason,
                 "minutes": s.minutes(self.clock()), "stats": dict(s.stats)}
 

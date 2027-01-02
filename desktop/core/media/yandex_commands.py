@@ -64,10 +64,11 @@ def _who(t: dict) -> str:
 
 
 class YandexCommands:
-    def __init__(self, provider, emit, router):
+    def __init__(self, provider, emit, router, cache=None):
         self._provider = provider       # () → YandexProvider: провайдер пересоздаётся при смене токена
         self._emit = emit
         self._router = router
+        self._cache = cache             # YandexCache: локальный SQLite-кэш всех лайкнутых треков/плейлистов
         self.queue: list[dict] = []
         self.index = -1
         self.recent: deque[dict] = deque(maxlen=20)
@@ -105,10 +106,42 @@ class YandexCommands:
         self._send("ym_play", {"tracks": tracks, "station": station, "batch_id": batch_id, "shuffle": shuffle})
         return True, f"Включила {label}"
 
+    def _search_local_cache(self, q: str) -> list[dict]:
+        """Сначала ищем по локальному SQLite-кэшу (лайки/плейлисты) с фонетикой и fuzzy."""
+        if self._cache is None:
+            return []
+        try:
+            from .track_matcher import find_best_tracks
+            tracks = self._cache.get_all_tracks()
+            if not tracks:
+                return []
+            liked_ids = set(self._cache.get_liked_ids())
+            return find_best_tracks(q, tracks, liked_ids=liked_ids, limit=3, min_score=0.68)
+        except Exception as e:
+            log.debug("[yandex] ошибка локального поиска: %s", e)
+            return []
+
+    async def _search_smart(self, q: str, limit: int = 1) -> list[dict]:
+        """Умный поиск: 1) локальный кэш (фонетика+fuzzy), 2) внешний поиск ЯМ, 3) транслит-запрос в ЯМ."""
+        local_hits = await asyncio.to_thread(self._search_local_cache, q)
+        if local_hits:
+            log.info("[yandex] локальное совпадение для %r → %s", q, _who(local_hits[0]))
+            return local_hits[:limit]
+        hits = await asyncio.to_thread(self.y.search, q, max(limit, 5))
+        if hits:
+            return hits[:limit]
+        from .track_matcher import ru_to_latin_query
+        lat = ru_to_latin_query(q)
+        if lat and lat.lower() != q.lower():
+            hits = await asyncio.to_thread(self.y.search, lat, max(limit, 5))
+            if hits:
+                return hits[:limit]
+        return []
+
     async def _play_track(self, q: str):
         if not q:
             return False, "Какой трек включить?"
-        hits = await asyncio.to_thread(self.y.search, q, 1)
+        hits = await self._search_smart(q, 1)
         if not hits:
             return False, f"Не нашла трек «{q}»"
         tid = str(hits[0]["id"]).removeprefix("ym:")
@@ -160,7 +193,14 @@ class YandexCommands:
 
     async def _liked_tracks(self, arg: str):
         _, shuffle = self._shuffle(arg)
-        tracks = await asyncio.to_thread(self.y.liked)
+        tracks: list[dict] = []
+        if self._cache is not None:
+            tracks = await asyncio.to_thread(self._cache.get_liked)
+        if not tracks:
+            tracks = await asyncio.to_thread(self.y.liked)
+            if tracks and self._cache is not None:
+                await asyncio.to_thread(self._cache.upsert_tracks, tracks)
+                await asyncio.to_thread(self._cache.replace_liked_order, [t["id"] for t in tracks])
         return self._play(tracks, "«Мне нравится»", shuffle=shuffle)
 
     async def _station(self, q: str):
@@ -216,7 +256,7 @@ class YandexCommands:
             if artist:
                 return await asyncio.to_thread(self.y.artist_tracks, artist["id"], 20), artist["name"]
         else:
-            hits = await asyncio.to_thread(self.y.search, name, 1)
+            hits = await self._search_smart(name, 1)
             if hits:
                 return hits[:1], _who(hits[0])
         return [], name

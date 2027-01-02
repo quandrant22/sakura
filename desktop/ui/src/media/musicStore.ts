@@ -39,6 +39,7 @@ export interface MusicState {
   enqueue(tracks: Track[], next?: boolean): Promise<void>;
   setYandexShow(show: YandexShow | null): void;
   toggleLike(): Promise<void>;
+  toggleLikeTrack(t: Track): Promise<void>;
   showLyrics(): Promise<void>;
   playAt(index: number): Promise<void>;
   toggle(): Promise<void>;
@@ -59,6 +60,7 @@ export interface MusicState {
   remove(i: number): void;
   setCrossfade(s: number): void;
   setSinkId(id: string): Promise<void>;
+  hydrateFromSettings(s: { music_volume?: number; music_muted?: boolean; music_shuffle?: boolean; music_repeat?: "off" | "all" | "one"; crossfade_s?: number }): void;
   like(): Promise<void>;
   dislike(): Promise<void>;
   command(cmd: string, arg?: unknown): Promise<void>;
@@ -66,12 +68,48 @@ export interface MusicState {
 }
 
 const REPORT_EVERY_MS = 5000;
+const DEFAULT_MUSIC_VOLUME = 0.38;
+const VOLUME_SAVE_DEBOUNCE_MS = 300;
 
 export function createMusicStore(client: CoreClient, engine: AudioEngine) {
   let lastReport = 0;
   let nearEndArmed = true;
   let stationLoading = false;
   let likesLoaded = false;
+  let volSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingVol: number | null = null;
+
+  // Применяем безопасный дефолт (38%) к движку сразу до любого воспроизведения.
+  engine.setVolume(DEFAULT_MUSIC_VOLUME);
+  engine.setMuted(false);
+
+  const persistSetting = (key: string, value: unknown) => {
+    void client.call("media_settings", { key, value }).catch(() => {});
+  };
+  const flushVolumeSave = () => {
+    if (volSaveTimer) {
+      clearTimeout(volSaveTimer);
+      volSaveTimer = undefined;
+    }
+    if (pendingVol !== null) {
+      const v = pendingVol;
+      pendingVol = null;
+      persistSetting("music_volume", v);
+    }
+  };
+  const scheduleVolumeSave = (vol: number, immediate = false) => {
+    pendingVol = Math.round(vol * 1000) / 1000;
+    if (immediate) {
+      flushVolumeSave();
+      return;
+    }
+    if (volSaveTimer) clearTimeout(volSaveTimer);
+    volSaveTimer = setTimeout(flushVolumeSave, VOLUME_SAVE_DEBOUNCE_MS);
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", flushVolumeSave);
+    window.addEventListener("pagehide", flushVolumeSave);
+  }
 
   const store = createStore<MusicState>()((set, get) => {
     const current = () => {
@@ -167,6 +205,9 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       if (t.source === "yandex") void loadLikes();
       set({ queue: { ...q, index }, error: null, position: 0, duration: t.duration ?? 0 });
       try {
+        // Гарантируем применение актуальной громкости/mute к аудио-бэкенду ДО старта трека (0 мс хлопка).
+        engine.setVolume(get().volume);
+        engine.setMuted(get().muted);
         const { src, cover } = await srcFor(t);
         set({ cover });
         if (crossfade > 0 || get().status === "playing") await engine.switchTo(src, crossfade);
@@ -216,7 +257,7 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       status: "stopped",
       position: 0,
       duration: 0,
-      volume: 0.8,
+      volume: DEFAULT_MUSIC_VOLUME,
       muted: false,
       crossfade: 0,
       sinkId: "default",
@@ -259,6 +300,10 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       async toggleLike() {
         const t = current();
         if (!t || t.source !== "yandex") return get().like();
+        return get().toggleLikeTrack(t);
+      },
+      async toggleLikeTrack(t: Track) {
+        if (t.source !== "yandex") return;
         const on = !get().likedIds.has(t.id);
         markLiked(t.id, on);
         try {
@@ -350,20 +395,30 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
         const vol = Math.max(0, Math.min(1, v));
         engine.setVolume(vol);
         set({ volume: vol });
+        scheduleVolumeSave(vol, false);
       },
       volumeBy(pct) {
-        get().setVolume(get().volume + pct / 100);
+        const vol = Math.max(0, Math.min(1, get().volume + pct / 100));
+        engine.setVolume(vol);
+        set({ volume: vol });
+        scheduleVolumeSave(vol, true);
       },
       toggleMute() {
-        engine.setMuted(!get().muted);
-        set({ muted: !get().muted });
+        const next = !get().muted;
+        engine.setMuted(next);
+        set({ muted: next });
+        persistSetting("music_muted", next);
       },
       toggleShuffle() {
-        set({ queue: Q.setShuffle(get().queue, !get().queue.shuffle) });
+        const next = !get().queue.shuffle;
+        set({ queue: Q.setShuffle(get().queue, next) });
+        persistSetting("music_shuffle", next);
         void preloadNext();
       },
       cycleRepeat() {
-        set({ queue: { ...get().queue, repeat: Q.cycleRepeat(get().queue.repeat) } });
+        const next = Q.cycleRepeat(get().queue.repeat);
+        set({ queue: { ...get().queue, repeat: next } });
+        persistSetting("music_repeat", next);
         void preloadNext();
       },
       move(from, to) {
@@ -387,6 +442,34 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
         await engine.setSinkId(id);
         set({ sinkId: id });
       },
+      hydrateFromSettings(s) {
+        // Подтягиваем сохранённое состояние с ядра БЕЗ обратной отправки (защита от перезаписи дефолтом).
+        const patch: Partial<MusicState> = {};
+        if (typeof s.music_volume === "number" && Number.isFinite(s.music_volume)) {
+          const vol = Math.max(0, Math.min(1, s.music_volume));
+          engine.setVolume(vol);
+          patch.volume = vol;
+        }
+        if (typeof s.music_muted === "boolean") {
+          engine.setMuted(s.music_muted);
+          patch.muted = s.music_muted;
+        }
+        if (typeof s.crossfade_s === "number" && Number.isFinite(s.crossfade_s)) {
+          patch.crossfade = Math.max(0, Math.min(12, s.crossfade_s));
+        }
+        let nextQ = get().queue;
+        let qChanged = false;
+        if (typeof s.music_shuffle === "boolean" && s.music_shuffle !== nextQ.shuffle) {
+          nextQ = Q.setShuffle(nextQ, s.music_shuffle);
+          qChanged = true;
+        }
+        if (s.music_repeat && (s.music_repeat === "off" || s.music_repeat === "all" || s.music_repeat === "one") && s.music_repeat !== nextQ.repeat) {
+          nextQ = { ...nextQ, repeat: s.music_repeat };
+          qChanged = true;
+        }
+        if (qChanged) patch.queue = nextQ;
+        if (Object.keys(patch).length > 0) set(patch);
+      },
 
       async like() {
         const t = current();
@@ -406,9 +489,14 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
       async command(cmd, arg) {
         const s = get();
         switch (cmd) {
-          case "toggle": return s.toggle();
+          case "toggle":
+            if (s.queue.items.length === 0) return s.command("play_liked");
+            return s.toggle();
           case "pause": if (s.status === "playing") return s.toggle(); return;
-          case "play": if (s.status === "paused") return s.toggle(); return;
+          case "play":
+            if (s.queue.items.length === 0) return s.command("play_liked");
+            if (s.status === "paused") return s.toggle();
+            return;
           case "next": return s.next();
           case "prev": return s.prev();
           case "prevTrack": return s.prevTrack();
@@ -418,7 +506,13 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
           case "repeat": return s.cycleRepeat();
           case "mute": return s.toggleMute();
           case "volumeBy": return s.volumeBy(Number(arg) || 0);
-          case "volumeSet": return s.setVolume((Number(arg) || 0) / 100);
+          case "volumeSet": {
+            const vol = Math.max(0, Math.min(1, (Number(arg) || 0) / 100));
+            engine.setVolume(vol);
+            set({ volume: vol });
+            scheduleVolumeSave(vol, true);
+            return;
+          }
           case "ym_play": {
             const a = arg as YandexPlay;
             const shuffle = !!a.shuffle;
@@ -461,10 +555,19 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
   });
 
   // Ядру нужна очередь, чтобы Сакура могла ответить, что играет дальше и убрать трек по названию.
+  // При смене только индекса (переключение трека) не пересылаем тысячи элементов повторно.
   store.subscribe((s, prev) => {
-    if (s.queue.items === prev.queue.items && s.queue.index === prev.queue.index) return;
-    void client.call("media_queue", { index: s.queue.index,
-      items: s.queue.items.map((t) => ({ title: t.title, artist: t.artist })) }).catch(() => {});
+    const itemsChanged = s.queue.items !== prev.queue.items;
+    const indexChanged = s.queue.index !== prev.queue.index;
+    if (!itemsChanged && !indexChanged) return;
+    if (itemsChanged) {
+      void client.call("media_queue", {
+        index: s.queue.index,
+        items: s.queue.items.map((t) => ({ title: t.title, artist: t.artist })),
+      }).catch(() => {});
+    } else {
+      void client.call("media_queue", { index: s.queue.index }).catch(() => {});
+    }
   });
   return store;
 }

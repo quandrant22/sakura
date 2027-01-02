@@ -164,9 +164,11 @@ VOSK_STT_RATE   = 16000
 # (через transformers<5, без ffmpeg).
 # Откат на Vosk одной строкой в .env: STT_ENGINE=vosk
 STT_ENGINE    = os.getenv("STT_ENGINE", "gigaam").strip().lower()  # gigaam | vosk
-DEFAULT_GIGAAM_MODEL = "v4_ctc"
+DEFAULT_GIGAAM_MODEL = "v4_rnnt"
 GIGAAM_MODEL = os.getenv("GIGAAM_MODEL", "").strip().lower() or DEFAULT_GIGAAM_MODEL
 GIGAAM_DEVICE = os.getenv("GIGAAM_DEVICE", "cpu").strip().lower()  # НЕ cuda
+STT_MODE = os.getenv("STT_MODE", "vad_full").strip().lower()       # vad_full | streaming
+STT_RUNTIME = os.getenv("STT_RUNTIME", "auto").strip().lower()     # auto | onnx_int8 | torch_cpu
 # Легаси-переключатель (старый .env): GIGAAM_ENABLED=0 тоже отключает GigaAM.
 GIGAAM_ENABLED = os.getenv("GIGAAM_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
 

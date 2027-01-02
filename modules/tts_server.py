@@ -152,8 +152,9 @@ def _clean_tts_text(text: str) -> str:
     # Нормализация дат (08.12 → 8 декабря) и сокращений (ауд., м/с, °C) для живой озвучки
     from sakura_core.speech_format import humanize_dates_and_abbrevs
     text = humanize_dates_and_abbrevs(text)
-    # Убираем двойные пробелы
-    text = re.sub(r'\s+', ' ', text).strip()
+    # Убираем лишние горизонтальные пробелы, но СОХРАНЯЕМ переносы строк \n
+    # для корректного распознавания нумерованных списков в prepare_for_tts().
+    text = re.sub(r'[ \t]{2,}', ' ', text).strip()
     # Если после очистки текст пуст — берём первый непустой фрагмент исходного
     if not text:
         for frag in original.split('\n'):
@@ -1311,112 +1312,134 @@ def _split_speech(text: str) -> list[str]:
     return parts
 
 
+MAX_TTS_CHUNK_CHARS = 420
+
+
+def chunk_text_for_tts(text: str, max_chunk_chars: int = MAX_TTS_CHUNK_CHARS) -> list[str]:
+    """Разбивает длинный текст (1500+ символов) по предложениям на безопасные чанки
+    без обрезки и без потери последних фраз. Первый чанк короткий (для быстрого старта)."""
+    raw_parts = _split_speech(text)
+    if not raw_parts:
+        return []
+    parts = glue_first(raw_parts)
+    if len(parts) <= 1:
+        return parts
+    # Первый чанк держим отдельным для быстрого первого звука (<3с),
+    # остальные группируем в чанки до max_chunk_chars по границам предложений.
+    chunks: list[str] = [parts[0]]
+    cur = ""
+    for p in parts[1:]:
+        if not cur:
+            cur = p
+        elif len(cur) + 1 + len(p) <= max_chunk_chars:
+            cur = f"{cur} {p}"
+        else:
+            chunks.append(cur)
+            cur = p
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+async def _stream_multi_stage(
+    chunks: list[str],
+    websocket,
+    device_id: str,
+    emotion: str,
+    t0: float,
+    stop=None,
+    performance_mode: str = "speech",
+) -> tuple[int, int, str]:
+    """Последовательная FIFO-очередь для сколь угодно длинного текста с предгенерацией
+    следующего чанка в фоне (lookahead=1). Гарантирует отсутствие обрывов и потери
+    последних предложений. Возвращает (packets_sent, chunks_played, stop_reason)."""
+    send_audio = _make_audio_sender(websocket, device_id)
+    total_chunks = len(chunks)
+    if total_chunks == 0:
+        return 0, 0, "completed"
+
+    def _spawn_producer(idx: int) -> tuple[asyncio.Queue, asyncio.Task]:
+        q: asyncio.Queue = asyncio.Queue()
+        chunk_text = chunks[idx]
+
+        async def _prod():
+            log.info(f"[TTS] чанк {idx + 1}/{total_chunks}: старт (+{time.monotonic()-t0:.1f}с, {len(chunk_text)} симв)")
+            try:
+                synth = _live_synthesize_preferred if idx == 0 else _live_synthesize
+                kw = {"label": f"чанк {idx + 1}/{total_chunks}"}
+                if performance_mode != "speech":
+                    kw["performance_mode"] = performance_mode
+                await synth(chunk_text, emotion, q.put, **kw)
+            except Exception as e:
+                log.error(f"[TTS] ошибка синтеза чанка {idx + 1}/{total_chunks}: {e}")
+            finally:
+                await q.put(None)
+
+        return q, asyncio.create_task(_prod())
+
+    sent = 0
+    chunks_played = 0
+    first_logged = False
+    stop_reason = "completed"
+
+    cur_q, cur_task = _spawn_producer(0)
+    next_pair: tuple[asyncio.Queue, asyncio.Task] | None = _spawn_producer(1) if total_chunks > 1 else None
+
+    try:
+        for idx in range(total_chunks):
+            while True:
+                if stop is not None and stop():
+                    stop_reason = "barge_in"
+                    log.info(f"[TTS] multi-stage: чанк {idx + 1}/{total_chunks} — прервано по стоп-сигналу")
+                    return -1, chunks_played, stop_reason
+                try:
+                    data = await asyncio.wait_for(cur_q.get(), timeout=0.1)
+                except asyncio.TimeoutError:
+                    continue
+                if data is None:
+                    chunks_played += 1
+                    log.info(f"[TTS] чанк {idx + 1}/{total_chunks}: завершён (+{time.monotonic()-t0:.1f}с)")
+                    break
+                try:
+                    await send_audio(data)
+                except Exception as e:
+                    log.error(f"[TTS] Отправка чанка {idx + 1}/{total_chunks}: {e}")
+                    stop_reason = "error"
+                    return sent, chunks_played, stop_reason
+                sent += 1
+                if not first_logged:
+                    log.info(f"[TTS] первый звук за {time.monotonic()-t0:.1f}с")
+                    first_logged = True
+
+            # Переходим к уже предгенерированному следующему чанку и запускаем lookahead для idx+2
+            if idx + 1 < total_chunks and next_pair is not None:
+                cur_q, cur_task = next_pair
+                next_pair = _spawn_producer(idx + 2) if (idx + 2) < total_chunks else None
+            else:
+                next_pair = None
+    finally:
+        for pair in ((cur_q, cur_task), next_pair):
+            if pair is None:
+                continue
+            _, task = pair
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    return sent, chunks_played, stop_reason
+
+
 async def _stream_two_stage(first: str, rest: str, websocket, device_id: str,
                             emotion: str, t0: float,
                             stop=None, performance_mode: str = "speech") -> int:
-    """Гибрид быстрого старта БЕЗ пауз между предложениями.
-
-    Первое предложение синтезируется отдельной быстрой сессией и уходит
-    на устройство сразу; остальной текст стартует ВТОРОЙ сессией
-    ПАРАЛЛЕЛЬНО — её ранние пакеты буферизуются и вытекают строго после
-    пакетов первой, поэтому порядок сохранён. Каждый продюсер кладёт
-    sentinel None (в finally) — drain заканчивается сразу по концу потока.
-
-    stop — опциональный callable(): вызывается МЕЖДУ пакетами drain-а.
-    Вернул True → озвучка обрывается: продюсеры отменяются, пакеты не
-    отправляются, возвращаем -1 (означает «прервано»).
-    """
-
-    send_audio = _make_audio_sender(websocket, device_id)
-
-    q_first: asyncio.Queue = asyncio.Queue()
-    q_rest: asyncio.Queue = asyncio.Queue()
-
-    async def _produce(text: str, q: "asyncio.Queue", stage: int) -> None:
-        """Продюсер стадии: синтез + гарантированный sentinel конца потока."""
-        log.info(f"[TTS] стадия {stage}: старт (+{time.monotonic()-t0:.1f}с от начала, {len(text)} симв)")
-        try:
-            # Стадия 1 — из предбанника (п.3): коннект открыт заранее,
-            # первая стадия не платит за handshake.
-            synth = (_live_synthesize_preferred if stage == 1
-                     else _live_synthesize)
-            kw = {"label": f"стадия {stage}"}
-            if performance_mode != "speech":
-                kw["performance_mode"] = performance_mode
-            await synth(text, emotion, q.put, **kw)
-        finally:
-            await q.put(None)
-
-    task_first = asyncio.create_task(_produce(first, q_first, 1))
-    task_rest  = asyncio.create_task(_produce(rest,  q_rest, 2))
-
-    sent = 0
-    first_logged = False
-
-    async def drain(q: "asyncio.Queue", stage: int) -> bool:
-        """Выкачивает очередь стадии на устройство до sentinel-а конца.
-
-        Раньше выход по таймауту БРОСАЛ остаток очереди, а заблокированное
-        ожидание не замечало завершения продюсера — отсюда лишние секунды
-        после «синтез за …» обеих стадий. Теперь конец потока приходит
-        sentinel-ом немедленно.
-        → True — стадия дочитана; False — прервана (stop=True)."""
-        nonlocal sent, first_logged
-        warned = False
-        while True:
-            if stop is not None and stop():
-                log.info(f"[TTS] two-stage: стадия {stage} — прервано по стоп-сигналу")
-                return False
-            try:
-                data = await asyncio.wait_for(q.get(), timeout=0.1)
-            except asyncio.TimeoutError:
-                # Poll stop-а и тихий повтор; от длинного wait_for отказались,
-                # чтобы «стоп» срабатывал быстро. Продюсер, завернившись,
-                # всегда ставит sentinel — конец потока не теряется.
-                continue
-            if data is None:
-                log.info(f"[TTS] стадия {stage}: поток завершён (+{time.monotonic()-t0:.1f}с)")
-                return True
-            try:
-                await send_audio(data)
-            except Exception as e:
-                log.error(f"[TTS] Отправка: {e}")
-                return True
-            sent += 1
-            if not first_logged:
-                log.info(f"[TTS] первый звук за {time.monotonic()-t0:.1f}с")
-                first_logged = True
-
-    # Фаза 1: первая сессия (быстрый старт); Фаза 2 — вторая.
-    ok1 = await drain(q_first, 1)
-    ok2 = await drain(q_rest, 2)
-
-    # Прервано по стоп-сигналу — снимаем продюсеров и возвращаем -1.
-    stopped = (stop is not None) and stop()
-    if not (ok1 and ok2) or stopped:
-        for t in (task_first, task_rest):
-            if not t.done():
-                t.cancel()
-            try:
-                await t
-            except asyncio.CancelledError:
-                pass
-            except Exception as e:
-                log.debug(f"[TTS] producer: {e}")
-        return -1
-
-    # Нормальный путь: оба продюсера уже завершены (sentinel приходит из
-    # их finally). Если вышли раньше (ошибка отправки) — снимаем задачи,
-    # чтобы не дожидаться зависшую сессию.
-    for t in (task_first, task_rest):
-        if not t.done():
-            t.cancel()
-        try:
-            await t
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            log.debug(f"[TTS] producer: {e}")
+    """Совместимая обёртка над _stream_multi_stage (для существующих тестов и вызовов)."""
+    chunks = [first] + chunk_text_for_tts(rest) if rest else [first]
+    sent, _played, _reason = await _stream_multi_stage(
+        chunks, websocket, device_id, emotion, t0, stop=stop, performance_mode=performance_mode
+    )
     return sent
 
 
@@ -1552,30 +1575,42 @@ async def stream_tts_to_device(
         return
 
     t0 = time.monotonic()
-    # В чат/журнал уходит красивое «8 декабря» (text), а в синтез речи — «восьмого декабря» (tts_text).
+    # В чат/журнал уходит чистый текст (text), а в синтез речи — нормализованные списки и даты (tts_text).
     tts_text = _prepare_tts_speech(text)
-    parts = [] if is_short_reply(tts_text) else glue_first(_split_speech(tts_text))
+    chunks = [] if is_short_reply(tts_text) else chunk_text_for_tts(tts_text)
     sent = 0
-    if len(parts) <= 1:
+    chunks_total = max(1, len(chunks))
+    chunks_played = 0
+    stop_reason = "completed"
+    if len(chunks) <= 1:
         if mode != "speech":
             sent = await _synthesize_and_stream(tts_text, websocket, device_id, emotion, performance_mode=mode)
         else:
             sent = await _synthesize_and_stream(tts_text, websocket, device_id, emotion)
+        chunks_played = 1 if (isinstance(sent, int) and sent > 0) else 0
+        if sent == -1:
+            stop_reason = "barge_in"
     else:
         if mode != "speech":
             sent = await _stream_two_stage(
-                parts[0], " ".join(parts[1:]), websocket, device_id, emotion, t0, stop, performance_mode=mode)
+                chunks[0], " ".join(chunks[1:]), websocket, device_id, emotion, t0, stop, performance_mode=mode
+            )
         else:
             sent = await _stream_two_stage(
-                parts[0], " ".join(parts[1:]), websocket, device_id, emotion, t0, stop)
+                chunks[0], " ".join(chunks[1:]), websocket, device_id, emotion, t0, stop
+            )
+        if sent == -1:
+            stop_reason = "barge_in"
+        else:
+            chunks_played = chunks_total if (isinstance(sent, int) and sent > 0) else 0
     delivered = False
     if reply_kind:
         delivered = await send_spoken_reply(text, websocket, device_id, reply_kind)
     await _send_end(websocket, device_id, listen=listen)
-    if sent == -1:
-        log.info(f"[TTS] Озвучка прервана по стоп-сигналу | {device_id}")
-    else:
-        log.info(f"[TTS] Готово за {time.monotonic()-t0:.1f}с | {sent} пакетов")
+    log.info(
+        "[TTS] tts_chars=%d chunks_total=%d chunks_played=%d stop_reason=%s elapsed=%.1fс packets=%s | %s",
+        len(tts_text), chunks_total, chunks_played, stop_reason, time.monotonic() - t0, sent, device_id,
+    )
     return delivered or (isinstance(sent, int) and sent > 0)
 
 

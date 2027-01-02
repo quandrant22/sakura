@@ -108,6 +108,8 @@ export interface SakuraBridge {
     toggle(): Promise<boolean>;
     show(): Promise<boolean>;
     hide(): Promise<boolean>;
+    setAlwaysVisible(on: boolean): Promise<boolean>;
+    setGameMode(on: boolean, opts?: { enabled?: boolean; position?: string }): Promise<{ gameMode: boolean; enabled: boolean; position: string }>;
     setSize(preset: "S" | "M" | "L"): Promise<{ visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }>;
     focusMain(): Promise<void>;
     getState(): Promise<{ visible: boolean; size: "S" | "M" | "L"; side: "left" | "right" }>;
@@ -166,6 +168,8 @@ const fallback: SakuraBridge = {
     toggle: async () => false,
     show: async () => false,
     hide: async () => false,
+    setAlwaysVisible: async (on) => on,
+    setGameMode: async (on, opts) => ({ gameMode: on, enabled: opts?.enabled ?? true, position: opts?.position ?? "top-center" }),
     setSize: async (size) => ({ visible: false, size, side: "left" }),
     focusMain: async () => {},
     getState: async () => ({ visible: false, size: "M", side: "left" }),

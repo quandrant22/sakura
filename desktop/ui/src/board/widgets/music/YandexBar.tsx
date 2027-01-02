@@ -191,17 +191,25 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
       )}
       {lyrics && (
         <div role="dialog" aria-label="Текст песни"
-             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto whitespace-pre-wrap rounded-xl p-3 text-xs leading-relaxed text-ink shadow-soft">
-          <button type="button" aria-label="Закрыть текст" onClick={() => setLyrics(null)} className="float-right"><X size={14} /></button>
-          {lyrics}
+             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 flex flex-col rounded-xl p-3 text-xs leading-relaxed text-ink shadow-soft">
+          <div className="mb-1.5 flex shrink-0 items-center justify-between font-medium">
+            <span>Текст песни</span>
+            <button type="button" aria-label="Закрыть текст" onClick={() => setLyrics(null)}><X size={14} /></button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap pr-1">{lyrics}</div>
         </div>
       )}
       {queue && (
         <div role="dialog" aria-label="Очередь"
-             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 overflow-auto rounded-xl p-3 text-xs text-ink shadow-soft">
-          <button type="button" aria-label="Закрыть очередь" onClick={() => setQueue(null)} className="float-right"><X size={14} /></button>
-          <ol className="space-y-0.5">{queue.map((q, i) => (
-            <li key={i} aria-current={q.current || undefined} className={"flex items-center gap-2 truncate rounded-lg px-2 py-1 " + (q.current ? "bg-accent/15 text-accent-light font-medium" : "")}>
+             className="liquid-glass absolute inset-x-3 bottom-2 top-2 z-20 flex flex-col rounded-xl p-3 text-xs text-ink shadow-soft">
+          <div className="mb-1 flex shrink-0 items-center justify-between font-medium">
+            <span>Очередь ({queue.length})</span>
+            <button type="button" aria-label="Закрыть очередь" onClick={() => setQueue(null)}><X size={14} /></button>
+          </div>
+          <ol className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overflow-x-hidden pr-1">{queue.map((q, i) => (
+            <li key={i} aria-current={q.current || undefined}
+                title={`${q.title} — ${q.artist}`}
+                className={"flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 " + (q.current ? "bg-accent/15 text-accent-light font-medium" : "")}>
               {q.current && (
                 <span className="inline-flex h-2.5 items-end gap-[2px] shrink-0" aria-hidden>
                   <span className="eq-bar h-full w-[2px] rounded-full bg-accent-light" style={{ animationDelay: "0ms" }} />
@@ -209,7 +217,7 @@ export function YandexBar({ onMenu }: { onMenu?(): void }) {
                   <span className="eq-bar h-full w-[2px] rounded-full bg-purple-neural" style={{ animationDelay: "320ms" }} />
                 </span>
               )}
-              <span className="truncate">{q.title} <span className="text-ink-dim">— {q.artist}</span></span>
+              <span className="min-w-0 flex-1 truncate">{q.title} <span className="text-ink-dim">— {q.artist}</span></span>
             </li>))}</ol>
         </div>
       )}
